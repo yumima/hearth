@@ -1068,7 +1068,38 @@ def cmd_status(args: argparse.Namespace) -> int:
                   "they leave this machine.")
     except httpx.HTTPError:
         pass
+    warnings = _placement_warnings(cfg)
+    if warnings:
+        print()
+        for w in warnings:
+            print(w)
     return 0
+
+
+def _placement_warnings(cfg, probe=None) -> list[str]:
+    """Models Ollama has loaded that are not (wholly) in GPU memory. Ollama falls
+    back to the CPU without saying so — when the GPU is off or its driver gone —
+    and a reply then takes minutes. Only what is loaded can be told about."""
+    warnings = []
+    for b in cfg.backends.values():
+        if b.type != "ollama":
+            continue
+        try:
+            loaded = httpx.get(f"{b.base_url.rstrip('/')}/api/ps", timeout=3.0).json().get("models") or []
+        except (httpx.HTTPError, ValueError):
+            continue
+        for m in loaded:
+            size, vram = m.get("size") or 0, m.get("size_vram") or 0
+            if size <= 0 or vram >= size:
+                continue
+            where = ("on the CPU only" if vram <= 0
+                     else f"partly on the CPU ({vram * 100 // size}% in GPU memory)")
+            warnings.append(f"⚠ {m.get('name') or m.get('model')} is running {where} — replies will be slow")
+    if warnings and (probe or hardware.probe)().best_gpu() is None:
+        warnings.append("  no GPU a model can use was found: its driver is not answering, "
+                        "or the GPU is switched off (check `nvidia-smi`, or the laptop's GPU mode); "
+                        "restart hearth once it is back")
+    return warnings
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
