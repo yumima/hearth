@@ -457,3 +457,45 @@ def test_a_remote_ollama_is_marked(conf, monkeypatch, capsys):
     assert cli.main(["model", "list"]) == 0
     out = capsys.readouterr().out
     assert "⚠ ollama" in out and "leaves this computer" in out
+
+
+def _ps(*models):
+    return lambda url, **kw: httpx.Response(200, json={"models": list(models)})
+
+
+class _Hw:
+    def __init__(self, gpu):
+        self.gpu = gpu
+
+    def best_gpu(self):
+        return self.gpu
+
+
+def test_status_warns_of_a_model_on_the_cpu(conf, monkeypatch):
+    monkeypatch.setattr(cli.httpx, "get", _ps({"name": "q:2b", "size": 100, "size_vram": 0},
+                                              {"name": "e:1b", "size": 100, "size_vram": 40},
+                                              {"name": "g:7b", "size": 100, "size_vram": 100}))
+    out = cli._placement_warnings(conf.load(), probe=lambda: _Hw(None))
+    assert "q:2b is running on the CPU only" in out[0]
+    assert "e:1b is running partly on the CPU (40% in GPU memory)" in out[1]
+    assert len(out) == 3 and "no GPU a model can use" in out[2]
+
+
+def test_status_says_nothing_of_models_in_gpu_memory_or_of_none_loaded(conf, monkeypatch):
+    probed = []
+    for loaded in ([{"name": "g:7b", "size": 100, "size_vram": 100}], []):
+        monkeypatch.setattr(cli.httpx, "get", _ps(*loaded))
+        assert cli._placement_warnings(conf.load(), probe=lambda: probed.append(1)) == []
+    assert probed == []  # the hardware is only probed to explain a warning
+
+
+def test_status_with_a_gpu_does_not_blame_the_gpu(conf, monkeypatch):
+    monkeypatch.setattr(cli.httpx, "get", _ps({"name": "q:2b", "size": 100, "size_vram": 0}))
+    assert len(cli._placement_warnings(conf.load(), probe=lambda: _Hw(object()))) == 1
+
+
+def test_status_survives_an_ollama_that_does_not_answer(conf, monkeypatch):
+    def refuse(url, **kw):
+        raise httpx.ConnectError("no")
+    monkeypatch.setattr(cli.httpx, "get", refuse)
+    assert cli._placement_warnings(conf.load()) == []
