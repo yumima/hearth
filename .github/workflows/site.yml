@@ -50,8 +50,13 @@ jobs:
           v=$(jq -r '.tagName | ltrimstr("v")' release.json)
           d=$(date -u -d "$(jq -r .publishedAt release.json)" '+%-d %B %Y')
           n=$(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq '.[].assets[] | select(.name | test("^hearth-.*[.]whl$")) | .download_count' | jq -s 'add // 0')
-          clones=$(sed -n 's/.*data-clones="\([0-9]*\)".*/\1/p' site/index.html)
-          sed -i "s/@VERSION@/$v/; s/@DATE@/$d/; s/@DOWNLOADS@/$n/; s/@TOTAL@/$((clones + n))/" site/index.html
+          # All clones: the record yumima/site keeps (GitHub gives 14 days, to the
+          # owner only), else what the served page shows.
+          clones=$(curl -fsS --retry 3 https://yumima.github.io/hearth-clones.json | jq -er '.clones | numbers') ||
+            { echo "::warning::no /hearth-clones.json; the served page's clones are kept"
+              clones=$(curl -fsS --retry 3 https://yumima.github.io/hearth/ | sed -n 's/.*data-clones="\([0-9]*\)".*/\1/p'); }
+          [ -n "${clones}" ] || { echo "::error::no clone count"; exit 1; }
+          sed -i "s/@VERSION@/$v/; s/@DATE@/$d/; s/@CLONES@/$clones/; s/@DOWNLOADS@/$n/; s/@TOTAL@/$((clones + n))/" site/index.html
           ! grep -n "@[A-Z]*@" site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
