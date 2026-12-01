@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hearth — local AI engine</title>
 <meta name="description" content="Local AI engine. Open-weight models (e.g. Qwen) on Ollama, fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.">
-<link rel="stylesheet" href="style.css">
+<!-- ?v=: raise it with a change of the stylesheet — a browser holding the earlier one would show the new page unstyled. -->
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <nav aria-label="Projects"><a href="/">yumima</a><a href="/finterm/">finterm</a><a href="/hearth/" aria-current="page">hearth</a></nav>
@@ -46,9 +47,9 @@
   <section aria-labelledby="install">
     <h2 id="install">Install</h2>
     <p>Linux (x86-64), macOS (Apple Silicon):</p>
-    <pre><code>curl -fsSL https://yumima.github.io/hearth/install.sh | sh</code></pre>
+    <div class="cmd"><code tabindex="0" data-prompt="$">curl -fsSL https://yumima.github.io/hearth/install.sh | sh</code><button type="button" class="cmd-copy" hidden aria-label="Copy the command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
     <p>Windows (PowerShell):</p>
-    <pre><code>irm https://yumima.github.io/hearth/install.ps1 | iex</code></pre>
+    <div class="cmd"><code tabindex="0" data-prompt="PS&gt;">irm https://yumima.github.io/hearth/install.ps1 | iex</code><button type="button" class="cmd-copy" hidden aria-label="Copy the command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
     <p class="dim">Per-user, single folder, no administrator rights. Existing Ollama, Python and hearth installations are not modified. Disk: engine up to 2&nbsp;GB, model 3–18&nbsp;GB. <a href="install.sh">Install script</a>.</p>
   </section>
 
@@ -89,5 +90,51 @@
     <p><a href="https://github.com/yumima/hearth">Source</a> · <a href="https://github.com/yumima/hearth/releases">Releases</a> · <a href="https://github.com/yumima/hearth/blob/main/THIRD_PARTY.md">Third-party components and licences</a> · Apache-2.0</p>
   </section>
 </main>
+<script>
+// The copy button of a command bar: copies the command, says so for a moment.
+// Shown only here — without scripts the command is there to select, with no button that does nothing.
+(function () {
+  function copy(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (done, failed) { // (an older browser, or a page not served over https)
+      var box = document.createElement("textarea");
+      box.value = text;
+      box.setAttribute("readonly", "");
+      box.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+      document.body.appendChild(box);
+      box.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(box);
+      if (ok) done(); else failed();
+    });
+  }
+  function select(code) { // what the user copies by hand when the browser refuses
+    var range = document.createRange();
+    range.selectNodeContents(code);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  var bars = document.querySelectorAll(".cmd");
+  for (var i = 0; i < bars.length; i++) (function (bar) {
+    var code = bar.querySelector("code"), button = bar.querySelector(".cmd-copy"), said = bar.querySelector(".cmd-said");
+    if (!code || !button) return;
+    var timer = 0;
+    function say(state, words) {
+      bar.setAttribute("data-state", state);
+      said.textContent = words;
+      clearTimeout(timer);
+      timer = setTimeout(function () { bar.removeAttribute("data-state"); said.textContent = ""; }, 2000);
+    }
+    button.hidden = false;
+    button.addEventListener("click", function () {
+      copy(code.textContent).then(
+        function () { say("copied", "Copied"); },
+        function () { select(code); say("failed", "Press Ctrl+C"); });
+    });
+  })(bars[i]);
+})();
+</script>
 </body>
 </html>

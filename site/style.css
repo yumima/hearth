@@ -1,5 +1,5 @@
-:root{color-scheme:light dark;--bg:#f7f5f2;--ink:#23201d;--dim:#6d665f;--line:#e2dcd5;--accent:#b4541a;--code:#efe9e2}
-@media (prefers-color-scheme:dark){:root{--bg:#171513;--ink:#ece7e1;--dim:#a49b92;--line:#38332e;--accent:#e08b4f;--code:#221f1b}}
+:root{color-scheme:light dark;--bg:#f7f5f2;--ink:#23201d;--dim:#6d665f;--line:#e2dcd5;--accent:#b4541a;--code:#efe9e2;--frame:#a1978c}
+@media (prefers-color-scheme:dark){:root{--bg:#171513;--ink:#ece7e1;--dim:#a49b92;--line:#38332e;--accent:#e08b4f;--code:#221f1b;--frame:#766d64}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
 nav{display:flex;flex-wrap:wrap;gap:4px 22px;padding:14px 16px;border-bottom:1px solid var(--line);font-size:15px}
@@ -22,3 +22,14 @@ th{font-size:14px;color:var(--dim);font-weight:600}
 .cards a{display:block;border:1px solid var(--line);border-radius:12px;padding:20px;text-decoration:none;color:var(--ink)}
 .cards a:hover{border-color:var(--accent)}
 .cards b{display:block;font-size:20px;margin-bottom:4px}.cards span{color:var(--dim);font-size:15px}
+/* A command to paste in a terminal: a framed bar with a copy button. */
+.cmd{display:flex;align-items:stretch;margin:12px 0;background:var(--code);border:1.5px solid var(--frame);border-radius:8px;overflow:hidden}
+.cmd:focus-within{border-color:var(--accent)}
+.cmd>code{flex:1;min-width:0;padding:12px 14px;background:none;border-radius:0;font-size:14px;line-height:1.5;white-space:nowrap;overflow-x:auto;overflow-wrap:normal;outline:0;scrollbar-width:thin}
+.cmd>code::before{content:attr(data-prompt) " ";color:var(--dim);user-select:none;-webkit-user-select:none}
+.cmd-copy{flex:none;display:flex;align-items:center;justify-content:center;gap:6px;min-width:44px;padding:0 13px;border:0;border-left:1.5px solid var(--frame);background:none;color:var(--ink);font:600 13px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+.cmd-copy:hover,.cmd-copy:focus-visible{background:var(--bg);outline:0}
+.cmd-copy .i-done,.cmd[data-state=copied] .i-copy{display:none}
+.cmd[data-state=copied] .i-done{display:block}
+.cmd[data-state=copied] .cmd-copy{color:var(--accent)}
+.cmd-said:empty{display:none}
