@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`5e36dd6`](https://github.com/yumima/hearth/commit/5e36dd6) site: the install commands in a framed bar with a copy button
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
