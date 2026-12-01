@@ -14,6 +14,8 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`a0f122d`](https://github.com/yumima/hearth/commit/a0f122d) status: say when a loaded model runs on the CPU
+- [`5ff81d9`](https://github.com/yumima/hearth/commit/5ff81d9) site: all clones, from the record yumima/site keeps (/hearth-clones.json)
 - [`5e36dd6`](https://github.com/yumima/hearth/commit/5e36dd6) site: the install commands in a framed bar with a copy button
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
