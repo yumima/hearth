@@ -135,3 +135,117 @@ def test_first_line_compresses_http_status_errors():
     err = httpx.HTTPStatusError("Client error '429 Too Many Requests' for url 'https://x'",
                                 request=req, response=resp)
     assert websearch._first_line(err) == "HTTP 429 Too Many Requests"
+
+
+# ── the connection goes where the check said (DNS rebinding) ─────────────────
+
+import asyncio  # noqa: E402
+import socket  # noqa: E402
+import threading  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+import pytest  # noqa: E402
+
+_real_getaddrinfo = socket.getaddrinfo
+
+
+@pytest.fixture
+def local_page():
+    """A page on 127.0.0.1 standing in for Ollama, ComfyUI or hearth's own API."""
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"secret local data"
+            self.send_response(200)
+            self.send_header("content-type", "text/plain")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+
+
+def _dns(monkeypatch, *answers):
+    """Names under .test resolve to `answers` in turn (the last one repeats)."""
+    left = list(answers)
+
+    def fake(host, *a, **k):
+        name = host.decode() if isinstance(host, bytes) else str(host)  # the HTTP client asks in bytes
+        if name.endswith(".test"):
+            ip = left.pop(0) if len(left) > 1 else left[0]
+            return _real_getaddrinfo(ip, *a, **k)
+        return _real_getaddrinfo(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+def test_a_name_that_turns_local_after_the_check_is_not_reached(monkeypatch, local_page):
+    _dns(monkeypatch, "93.184.215.14", "127.0.0.1")  # public to the check, loopback to the connection
+    r = asyncio.run(websearch.fetch(f"http://rebind.test:{local_page}/", SearchConfig()))
+    assert "secret" not in str(r) and "error" in r
+
+
+def test_the_checked_address_is_the_one_connected_to(monkeypatch, local_page):
+    _dns(monkeypatch, "127.0.0.1")
+    r = asyncio.run(websearch.fetch(f"http://svc.test:{local_page}/", SearchConfig(allow_localhost=True)))
+    assert r.get("text") == "secret local data", r
+
+
+def test_each_checked_address_is_tried(monkeypatch, local_page):
+    """A name with an address that doesn't answer (an IPv6 with no route, a dead
+    round-robin member) still loads from the next one."""
+    real = socket.getaddrinfo
+
+    def two(host, *a, **k):
+        name = host.decode() if isinstance(host, bytes) else str(host)
+        if name.endswith(".test"):
+            return real("127.0.0.2", *a, **k)[:1] + real("127.0.0.1", *a, **k)[:1]  # nothing listens on .2
+        return real(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", two)
+    r = asyncio.run(websearch.fetch(f"http://svc.test:{local_page}/", SearchConfig(allow_localhost=True)))
+    assert r.get("text") == "secret local data", r
+
+
+def test_with_a_proxy_set_fetch_says_it_is_off(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    r = asyncio.run(websearch.fetch("https://example.com/", SearchConfig()))
+    assert "proxy" in r["error"] and "HTTPS_PROXY" in r["error"]
+
+
+def test_a_name_that_does_not_resolve_is_said_so(monkeypatch):
+    r = asyncio.run(websearch.fetch("http://no-such-host.invalid/", SearchConfig()))
+    assert "could not be resolved" in r["error"]
+
+
+def test_the_opt_in_covers_the_users_own_networks():
+    for ip in ("127.0.0.1", "192.168.1.5", "100.101.102.103"):
+        assert websearch.host_is_blocked(ip, allow_local=True) is False, ip
+    assert websearch.host_is_blocked("169.254.169.254", allow_local=True) is True
+
+
+def test_an_unguardable_httpx_refuses_to_build_a_client(monkeypatch):
+    monkeypatch.setattr(websearch.httpx.AsyncHTTPTransport, "__init__",
+                        lambda self, **k: setattr(self, "_pool", object()))
+    with pytest.raises(RuntimeError, match="can't be guarded"):
+        websearch.guarded_client()
+
+
+@pytest.mark.parametrize("ip", ["100.64.1.1", "100.100.100.100", "192.0.2.1", "198.18.0.1", "::ffff:127.0.0.1",
+                                "fd00::1", "fe80::1", "0.0.0.0", "224.0.0.1", "240.0.0.1", "::1"])
+def test_only_public_addresses(ip):
+    assert websearch.host_is_blocked(ip) is True
+
+
+def test_a_public_address_is_allowed():
+    assert websearch.address_is_blocked(websearch.ipaddress.ip_address("93.184.215.14")) is False
+
+
+def test_the_refusal_does_not_tell_the_model_how_to_lift_it(monkeypatch):
+    r = asyncio.run(websearch.fetch("http://127.0.0.1:1/", SearchConfig()))
+    assert "refused" in r["error"] and "allow_localhost" not in r["error"]

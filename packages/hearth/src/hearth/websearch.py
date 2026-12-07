@@ -36,13 +36,17 @@ import asyncio
 import html as _html
 import ipaddress
 import json
+import os
 import re
 import socket
+import ssl
 import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import quote_plus, urlparse
 
+import anyio
+import httpcore
 import httpx
 
 from . import searxng
@@ -86,37 +90,130 @@ class SearchError(RuntimeError):
 
 # ── SSRF guard ────────────────────────────────────────────────────────────────
 
-def host_is_blocked(host: str, allow_local: bool = False) -> bool:
-    """Block hosts resolving to private/loopback/link-local/reserved space.
+_SHARED = ipaddress.ip_network("100.64.0.0/10")  # carrier-grade NAT; Tailscale's addresses
 
-    On this box Ollama, hearth, its window and finterm all listen on loopback, and
-    cloud metadata sits at 169.254.169.254 — a model-driven fetch must not reach
-    them by default. ``allow_local`` is the operator's explicit opt-in (config
-    ``search.allow_localhost``) for the "let it debug my local services" case;
-    even then link-local metadata stays blocked. Unresolvable → blocked.
+
+def address_is_blocked(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, allow_local: bool = False) -> bool:
+    """Whether a model-driven fetch may not connect to this address.
+
+    On this box Ollama, hearth, its window, ComfyUI, SearXNG and finterm all
+    listen on loopback, and cloud metadata sits at 169.254.169.254: a fetch must
+    not reach them. Only public addresses are allowed (``is_global``: not
+    private, loopback, link-local, carrier-grade NAT / Tailscale 100.64/10,
+    documentation, benchmarking or reserved space). ``allow_local`` is the
+    operator's opt-in (config ``search.allow_localhost``) to reach their own
+    machine and networks (private, loopback, 100.64/10); link-local metadata
+    stays blocked even then.
     """
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    if addr.is_multicast or addr.is_unspecified or addr.is_link_local:
+        return True
+    if addr.is_global:
+        return False
+    return not (allow_local and (addr.is_private or addr.is_loopback or addr in _SHARED))
+
+
+class Refused(Exception):
+    """A fetch that may not, or cannot, go where it was asked to."""
+
+
+def resolve_allowed(host: str, allow_local: bool = False) -> list[str]:
+    """The addresses of ``host`` a fetch may connect to, in the resolver's order.
+    Every address the name has must be allowed: a name that also points somewhere
+    private is refused, not tried on its public half. Raises Refused, saying why."""
     if not host:
-        return True
+        raise Refused("no host")
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, ValueError):
-        return True
+        raise Refused(f"{host!r} could not be resolved") from None
+    found: list[str] = []
     for info in infos:
         try:
-            addr = ipaddress.ip_address(info[4][0])
+            addr = ipaddress.ip_address(str(info[4][0]).split("%")[0])
         except ValueError:
-            return True
-        if addr.is_multicast or addr.is_unspecified:
-            return True
-        # 169.254.0.0/16 carries cloud instance-metadata credentials. It is
-        # never a service the user meant to debug, so it stays blocked even
-        # under allow_local.
-        if addr.is_link_local:
-            return True
-        if addr.is_private or addr.is_loopback or addr.is_reserved:
-            if not allow_local:
-                return True
-    return False
+            raise Refused(f"{host!r} resolved to something that is not an address") from None
+        if address_is_blocked(addr, allow_local):
+            raise Refused(f"{host!r} is not a public address on the internet")
+        if str(addr) not in found:
+            found.append(str(addr))
+    if not found:
+        raise Refused(f"{host!r} could not be resolved")
+    return found
+
+
+def host_is_blocked(host: str, allow_local: bool = False) -> bool:
+    """Whether ``host`` resolves to any address a fetch may not reach.
+    Unresolvable → blocked."""
+    try:
+        resolve_allowed(host, allow_local)
+        return False
+    except Refused:
+        return True
+
+
+class _PinnedBackend(httpcore.AsyncNetworkBackend):
+    """Connects only to addresses that were checked, from the same lookup.
+    Checking a name and then letting the HTTP client resolve it again is open to
+    DNS rebinding: a name with a zero TTL answers a public address to the check
+    and 127.0.0.1 to the connection. Each checked address is tried in turn, as a
+    resolver's order would be. TLS still verifies the certificate against the
+    name (httpcore passes the URL's host as the server name)."""
+
+    def __init__(self, allow_local: bool) -> None:
+        self._inner = httpcore.AnyIOBackend()
+        self._allow_local = allow_local
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            ips = await anyio.to_thread.run_sync(resolve_allowed, host, self._allow_local)
+        except Refused as e:
+            raise httpcore.ConnectError(f"refused: {e}") from None
+        last: Exception | None = None
+        for ip in ips:
+            try:
+                return await self._inner.connect_tcp(ip, port, timeout=timeout, local_address=local_address,
+                                                     socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as e:
+                last = e
+        raise last or httpcore.ConnectError(f"could not connect to {host!r}")
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise httpcore.ConnectError("refused: no unix sockets")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+def proxy_in_use() -> str | None:
+    """A proxy set in the environment. Fetches don't go through one: a proxy
+    resolves the name itself, out of the check's reach."""
+    return next((v for v in _PROXY_VARS if os.environ.get(v)), None)
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """The default CA bundle, or the one SSL_CERT_FILE / SSL_CERT_DIR name (a
+    network that inspects TLS hands out its own)."""
+    cafile, capath = os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR")
+    if cafile or capath:
+        return ssl.create_default_context(cafile=cafile, capath=capath)
+    return httpx.create_ssl_context()
+
+
+def guarded_client(allow_local: bool = False, **kwargs) -> httpx.AsyncClient:
+    """An HTTP client for model-driven fetches: every connection goes to an
+    address checked by ``address_is_blocked``, and no proxy is used."""
+    transport = httpx.AsyncHTTPTransport(verify=_ssl_context())
+    pool = getattr(transport, "_pool", None)
+    if not isinstance(pool, httpcore.AsyncConnectionPool) or not hasattr(pool, "_network_backend"):
+        # httpx or httpcore changed shape: refuse to fetch rather than fetch unguarded.
+        raise RuntimeError("web fetch is unavailable: this httpx/httpcore can't be guarded")
+    pool._network_backend = _PinnedBackend(allow_local)
+    return httpx.AsyncClient(transport=transport, trust_env=False, **kwargs)
 
 
 # ── HTML → text ───────────────────────────────────────────────────────────────
@@ -398,17 +495,17 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
             target = "http://" + target
         else:
             return {"error": "only http(s) URLs are supported"}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0),
-                                 follow_redirects=False,
-                                 headers={"User-Agent": _UA}) as client:
+    if proxy_in_use():
+        return {"error": f"fetch is off: a proxy is set ({proxy_in_use()}), and fetches don't go "
+                         "through one (it would choose where the request goes, past hearth's checks)"}
+    async with guarded_client(cfg.allow_localhost, timeout=httpx.Timeout(30.0, connect=5.0),
+                              follow_redirects=False, headers={"User-Agent": _UA}) as client:
         for _ in range(_MAX_REDIRECTS + 1):
             host = urlparse(target).hostname or ""
-            if host_is_blocked(host, cfg.allow_localhost):
-                hint = ("" if cfg.allow_localhost else
-                        " (set search.allow_localhost: true to let the agent "
-                        "reach services on this machine)")
-                return {"error": f"refused: {host!r} resolves to a private/loopback/"
-                                 f"reserved address{hint}"}
+            try:
+                await anyio.to_thread.run_sync(resolve_allowed, host, cfg.allow_localhost)
+            except Refused as e:
+                return {"error": f"refused: {e}"}
             try:
                 r = await client.get(target)
             except httpx.HTTPError as e:

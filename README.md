@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`40ed4a8`](https://github.com/yumima/hearth/commit/40ed4a8) code: one task without asking does only what needs no asking
 - [`f55d0f8`](https://github.com/yumima/hearth/commit/f55d0f8) window: a reply can't put markup in the page
 - [`bda7a71`](https://github.com/yumima/hearth/commit/bda7a71) **docs:** the design for parity with Claude and Gemini, and the plan to get there
 - [`8cc92a4`](https://github.com/yumima/hearth/commit/8cc92a4) chat: no presence penalty on a request with tools
