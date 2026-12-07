@@ -134,13 +134,38 @@ def _read_text(p: Path) -> str | None:
 
 
 # ── core operations (importable for tests; tools below just format these) ─────
+def _roots() -> list[Path]:
+    """The folders the model may have indexed: HEARTH_RAG_ROOTS (separated by
+    the system's path separator), else ~/Documents. The model chooses what to
+    index, and what it reads may tell it to index ~/.ssh: it can't."""
+    raw = os.environ.get("HEARTH_RAG_ROOTS")
+    roots = [Path(r).expanduser() for r in raw.split(os.pathsep) if r.strip()] if raw else [Path.home() / "Documents"]
+    return [r.resolve() for r in roots]
+
+
+def _allowed(p: Path, roots: list[Path]) -> bool:
+    """Inside one of the roots (links followed), and not in a hidden folder or a
+    hidden file there (.ssh, .gnupg, .env, a project's .git)."""
+    rp = p.resolve()
+    for r in roots:
+        if rp == r or r in rp.parents:
+            return not any(part.startswith(".") for part in rp.relative_to(r).parts)
+    return False
+
+
 def _do_index(path: str) -> dict:
+    roots = _roots()
     root = Path(path).expanduser()
+    if not root.is_absolute() and roots:
+        root = roots[0] / root
+    if not _allowed(root, roots):
+        return {"error": f"refused: {path} is not in a folder the index may read ("
+                         + ", ".join(str(r) for r in roots) + "; hidden files and folders never)"}
     if root.is_file():
         files = [root]
     elif root.is_dir():
         files = [p for p in root.rglob("*")
-                 if p.is_file() and p.suffix.lower() in _INDEXABLE]
+                 if p.is_file() and p.suffix.lower() in _INDEXABLE and _allowed(p, roots)]
     else:
         return {"error": f"no such path: {path}"}
 
@@ -148,6 +173,9 @@ def _do_index(path: str) -> dict:
     indexed = skipped = total_chunks = 0
     try:
         for p in files:
+            p = p.resolve()  # read what was checked, not where a link points by then
+            if not _allowed(p, roots):
+                continue
             try:
                 st = p.stat()
             except OSError:
@@ -194,7 +222,10 @@ def _do_search(query: str, k: int = 5) -> list[dict]:
     finally:
         con.close()
     scored = []
+    roots = _roots()
     for src, idx, text, blob in rows:
+        if not _allowed(Path(src), roots):
+            continue  # indexed before the index had bounds, or the bounds were narrowed: not shown
         try:
             v = _unpack(blob)
         except (ValueError, TypeError):
@@ -254,7 +285,8 @@ def search(query: str, k: int = 5) -> str:
 @mcp.tool()
 def index(path: str) -> str:
     """Index a file or directory into the RAG store (chunk + embed) so `search`
-    can retrieve from it. PATH is a filesystem path (~ and absolute ok). Re-indexing
+    can retrieve from it. PATH is a filesystem path (~ and absolute ok) inside the
+    folders the user allowed (by default ~/Documents); hidden ones never. Re-indexing
     skips files unchanged since last time. Supports text files, PDF, and DOCX."""
     r = _do_index(path)
     if "error" in r:

@@ -305,19 +305,19 @@ def _example_mcp_servers() -> dict:
     """Safe, **disabled** servers to seed the config: two Node/npx examples plus
     the client's built-in RAG server (local embeddings-backed search over your files)."""
     from .mcp_host import ServerConfig
-    home = str(Path.home())
+    docs = cfgmod.files_folder()  # not the whole home folder (cfgmod.files_folder says why)
     return {
         "filesystem": ServerConfig(
-            command="npx", args=["-y", "@modelcontextprotocol/server-filesystem", home],
+            command="npx", args=cfgmod.seed_args("filesystem", docs),
             enabled=False, auto_approve=["read_*", "list_*", "directory_*", "search_*"]),
         "memory": ServerConfig(
-            command="npx", args=["-y", "@modelcontextprotocol/server-memory"],
+            command="npx", args=cfgmod.seed_args("memory"),
             enabled=False, auto_approve=["*"]),
         # Built-in: RAG over the user's files via the backend's embeddings.
         # sys.executable is the venv python running this → `import hearth_client` works.
         "rag": ServerConfig(
             command=sys.executable, args=["-m", "hearth_client.mcp_servers.rag"],
-            enabled=False, auto_approve=["*"]),
+            env={"HEARTH_RAG_ROOTS": docs}, enabled=False, auto_approve=["*"]),
         # Built-in: fetch a web page/API by URL (readable text).
         "web": ServerConfig(
             command=sys.executable, args=["-m", "hearth_client.mcp_servers.web"],

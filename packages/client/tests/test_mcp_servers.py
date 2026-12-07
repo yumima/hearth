@@ -69,3 +69,79 @@ def test_web_fetch_connects_where_the_check_said(monkeypatch):
 def test_web_only_public_addresses():
     for h in ["100.64.1.1", "192.0.2.1", "::ffff:127.0.0.1", "fd00::1"]:
         assert web._host_is_blocked(h) is True, h
+
+
+def test_rag_indexes_only_allowed_folders_and_never_hidden_ones(tmp_path, monkeypatch):
+    docs, secret = tmp_path / "docs", tmp_path / "home" / ".ssh"
+    (docs / ".git").mkdir(parents=True)
+    secret.mkdir(parents=True)
+    (docs / "notes.md").write_text("ok")
+    (docs / ".env").write_text("TOKEN=x")
+    (docs / ".git" / "config").write_text("x")
+    (secret / "id_rsa").write_text("key")
+    try:
+        (docs / "link.md").symlink_to(secret / "id_rsa")
+    except OSError:  # Windows without the privilege to make links
+        (docs / "link.md").write_text("x")
+        (docs / "link.md").unlink()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    roots = rag._roots()
+    assert rag._allowed(docs / "notes.md", roots)
+    for p in (secret, secret / "id_rsa", docs / ".env", docs / ".git" / "config", docs / "link.md", tmp_path):
+        assert not rag._allowed(p, roots), p
+    r = rag._do_index(str(secret))
+    assert "refused" in r["error"] and str(docs) in r["error"]
+    assert "refused" in rag._do_index("~/.ssh")["error"]
+
+
+def test_seeded_servers_are_pinned_and_not_rooted_at_home():
+    from pathlib import Path
+
+    from hearth_client import cli
+    seeds = cli._example_mcp_servers()
+    for name in ("filesystem", "memory"):
+        pkg = next(a for a in seeds[name].args if a.startswith("@modelcontextprotocol/"))
+        assert "@" in pkg[1:], pkg  # a version
+    assert str(Path.home()) not in [a.rstrip("/") for a in seeds["filesystem"].args]
+    assert seeds["rag"].env["HEARTH_RAG_ROOTS"] == seeds["filesystem"].args[-1]
+    assert not any(s.enabled for s in seeds.values())
+
+
+def test_an_old_seed_is_upgraded_and_a_changed_one_is_not(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import yaml
+
+    from hearth_client import config as cfgmod
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    home = str(tmp_path / "home")
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.safe_dump({"mcp_servers": {
+        "filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", home]},
+        "memory": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]},
+        "rag": {"command": "python", "args": ["-m", "hearth_client.mcp_servers.rag"]},
+        "myfiles": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", home]}}}))
+    monkeypatch.setattr(cfgmod, "config_path", lambda: p)
+    cfg = cfgmod.load()
+    docs = str(tmp_path / "home" / "Documents")
+    assert cfg.mcp_servers["filesystem"].args == ["-y", cfgmod._PINS["filesystem"], docs]
+    assert Path(docs).is_dir()  # made: the file server won't start on a folder that isn't there
+    assert cfg.mcp_servers["memory"].args == ["-y", cfgmod._PINS["memory"]]
+    assert cfg.mcp_servers["rag"].env["HEARTH_RAG_ROOTS"] == docs
+    assert cfg.mcp_servers["myfiles"].args[-1] == home  # not a seed: someone's own
+
+
+def test_search_does_not_show_what_is_outside_the_bounds(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(rag, "_embed", lambda texts: [[1.0, 0.0] for _ in texts])
+    con = rag._db()
+    for src in (str(docs / "a.md"), str(tmp_path / "home" / ".ssh" / "config"), str(docs / ".env")):
+        con.execute("INSERT INTO chunks(source,chunk_idx,text,dim,vec,mtime) VALUES(?,?,?,?,?,?)",
+                    (src, 0, "t", 2, rag._pack([1.0, 0.0]), 0))
+    con.commit()
+    con.close()
+    assert [h["source"] for h in rag._do_search("q", 10)] == [str(docs / "a.md")]
