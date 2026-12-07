@@ -313,3 +313,27 @@ def test_the_lesson_assessment_is_never_put_on_the_web(monkeypatch):
     turns = [{"role": "user", "content": "ciao"}, {"role": "assistant", "content": "ciao"}] * 2
     _client().post("/api/tutor/it/assess", json={"messages": turns})
     assert sent["web_search"] is False
+
+
+def test_the_chats_are_the_owners(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    import pytest
+
+    if os.name != "posix":
+        pytest.skip("POSIX permissions")
+    from hearth_client import app as appmod
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    old = os.umask(0o022)
+    try:
+        con = appmod._open_chats_db()
+        con.execute("INSERT INTO conversations VALUES ('a','t',0,0)")
+        con.commit()
+    finally:
+        os.umask(old)
+    d = tmp_path / "hearth-client"
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+    for f in d.iterdir():
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600, f
+    con.close()

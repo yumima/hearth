@@ -18,6 +18,64 @@ def home() -> Path:
     return Path(os.environ.get("HEARTH_HOME") or "~/.hearth").expanduser()
 
 
+_HEARTHS_FILES = ("config.yaml", "trusted.json", "measured.json", "secrets.env")
+_HEARTHS_SUFFIXES = (".log", ".pid", ".tmp")
+_child_umask: int | None = None  # the umask the engine was started with, for what it starts
+
+
+def make_private() -> None:
+    """Keep what the engine writes to its owner. Its folder holds the config
+    (with API keys or their names), the logs (with prompts in them) and the
+    folders it trusts: other accounts on the computer shouldn't read them. New
+    files from this process are private (umask 077, set by `hearth serve`);
+    what it starts — Ollama, ComfyUI, SearXNG — gets the umask it had
+    (child_umask), since they may write to stores others share. Of what is
+    already there, hearth's own files are made private, and its folders when
+    they are the usual ones."""
+    global _child_umask
+    if os.name != "posix":
+        return
+    if _child_umask is None:
+        _child_umask = os.umask(0o077)
+    from . import config as cfgmod  # its folder may be elsewhere (HEARTH_CONFIG)
+    default_home = Path("~/.hearth").expanduser()
+    state = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "hearth"
+    for d in {home(), state, cfgmod.config_path().parent}:
+        try:
+            if not d.is_dir():
+                continue
+            if d in (default_home, state):
+                d.chmod(0o700)
+            for f in d.iterdir():
+                if f.is_file() and not f.is_symlink() and (
+                        f.name.startswith(_HEARTHS_FILES) or any(x in f.name for x in _HEARTHS_SUFFIXES)):
+                    f.chmod(0o600)
+        except OSError:
+            pass
+
+
+def child_umask() -> dict:
+    """Popen arguments: the umask the engine was started with (see make_private)."""
+    return {"umask": _child_umask} if _child_umask is not None and os.name == "posix" else {}
+
+
+def write_private(p: Path, text: str) -> None:
+    """Write a file only its owner can read, from its first byte: a temporary
+    file made 0600 at creation, then moved into place."""
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if os.name == "posix":
+            os.fchmod(fd, 0o600)  # an older .tmp kept its mode
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(text)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    tmp.replace(p)
+
+
 def data_dir() -> Path:
     """finterm's HearthService::install_dir() is this folder, too: it finds
     hearth's program in bin/ there. An installed hearth is in it, wherever it was

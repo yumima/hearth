@@ -212,9 +212,12 @@ def save(cfg: Config) -> Path:
                 "enabled": s.enabled, "auto_approve": s.auto_approve}
             for n, s in cfg.mcp_servers.items()
         }
-    p.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    try:
-        p.chmod(0o600)  # may hold provider API keys → owner-only
-    except OSError:
-        pass
+    # may hold provider API keys → owner-only, from the first byte
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.name == "posix":
+        os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(yaml.safe_dump(data, sort_keys=False))
+    tmp.replace(p)
     return p

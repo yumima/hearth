@@ -325,8 +325,7 @@ def load(create: bool = True) -> Config:
 def save(cfg: Config) -> Path:
     p = cfg.path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(yaml.safe_dump(cfg.to_yaml_dict(), sort_keys=False))
-    tmp.replace(p)  # atomic
+    from . import paths  # API keys or their names, the folders it may reach: the owner's
+    paths.write_private(p, yaml.safe_dump(cfg.to_yaml_dict(), sort_keys=False))  # atomic
     cfg.path = p
     return p

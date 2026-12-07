@@ -186,9 +186,23 @@ def _open_chats_db() -> sqlite3.Connection:
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     d = Path(base) / "hearth-client"
     d.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(d / "chats.db", timeout=10.0, check_same_thread=False)
+    db = d / "chats.db"
+    if os.name == "posix":  # every chat: the owner's to read
+        try:
+            d.chmod(0o700)
+            db.touch(mode=0o600)
+            db.chmod(0o600)
+        except OSError:  # not ours to change (made by another account): opened as it is
+            pass
+    con = sqlite3.connect(db, timeout=10.0, check_same_thread=False)
     con.execute("PRAGMA busy_timeout=5000")
     con.execute("PRAGMA journal_mode=WAL")  # better concurrent read/write behavior
+    if os.name == "posix":  # SQLite gives its side files the database's mode; older ones may differ
+        for f in (d / "chats.db-wal", d / "chats.db-shm"):
+            try:
+                f.chmod(0o600)
+            except OSError:
+                pass
     con.execute("CREATE TABLE IF NOT EXISTS conversations("
                 "id TEXT PRIMARY KEY, title TEXT, created REAL, updated REAL)")
     con.execute("CREATE TABLE IF NOT EXISTS messages("

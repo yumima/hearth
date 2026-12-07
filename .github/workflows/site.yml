@@ -33,7 +33,7 @@ jobs:
       pages: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: The install scripts, as released
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,8 +66,8 @@ jobs:
           sed -i "s/@VERSION@/$v/; s/@DATE@/$d/; s/@CLONES@/$clones/; s/@UNIQUE@/$unique/; s/@DOWNLOADS@/$n/;
                   s/@TOTAL@/$((clones + n))/; s/@UNIQUE_TOTAL@/$((unique + n))/" site/index.html
           ! grep -n "@[A-Z]*@" site/index.html
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
         with:
           path: site
 
@@ -89,18 +89,18 @@ jobs:
     steps:
       - id: try1
         continue-on-error: true
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
         with: { timeout: 360000 }
       - if: steps.try1.outcome == 'failure'
         run: sleep 20
       - id: try2
         if: steps.try1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
         with: { timeout: 360000 }
       - if: steps.try2.outcome == 'failure'
         run: sleep 60
       - id: try3
         if: steps.try2.outcome == 'failure'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
         with: { timeout: 360000 }

@@ -94,4 +94,5 @@ def own_group() -> dict:
     """Popen arguments for a child that a Ctrl-C at our terminal does not reach."""
     if sys.platform == "win32":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
-    return {"start_new_session": True}
+    from . import paths
+    return {"start_new_session": True, **paths.child_umask()}
