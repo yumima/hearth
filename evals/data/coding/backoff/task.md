@@ -1,0 +1,1 @@
+Add retries to get_with_retry in client.py: on a ConnectionError retry up to `retries` times, sleeping base * 2**attempt seconds (capped at `cap`) between tries via the injected sleep function. Re-raise the last error when all tries fail. Don't retry other exceptions.

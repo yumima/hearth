@@ -64,7 +64,22 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 
 ### C. M0 measure
 
-M0.1 coding suite · M0.2 RAG suite · M0.3 citation suite · M0.4 tool checks (+ presence-penalty regression) · M0.5 latency budgets · M0.10 result records + merge gate · M0.11 hardware A/B → then 1.17 tuning — `todo`. M0.6 reference runs in Claude/Gemini products — `user`. M0.7 Terminal-Bench subset · M0.8 local harness-parity run (Claude Code driving local Qwen4) · M0.9 vision, memory, injection canaries, finterm contract, UX checklist — `todo`.
+The harness is `evals/` (`python -m evals`, [evals/README.md](../evals/README.md)): records with the full environment, a noise-aware gate, ten suites, all judged by something that runs.
+
+| ID | Item | Status |
+|---|---|---|
+| M0.1 | Coding: 20 repo tasks with hidden tests (each proven against a reference solution), via `hearth code -p` | done |
+| M0.2 | RAG: top-5 and top-1 over a 24-file corpus with distractors, through the window's own index | done |
+| M0.3 | Citations: quotes checked word for word against the cited source; unanswerable said | done |
+| M0.4 | Tool checks (choice, exact figures and code, no needless call); the presence-penalty regression is the exact-copy tasks without thinking | done |
+| M0.5 | Latency: warm/cold TTFT, prefill, decode, TTS first audio, STT. Voice end-of-speech→audio and barge-in need a live microphone: in the UX checklist | done |
+| M0.6 | Reference runs in Claude's and Gemini's own products | user |
+| M0.7 | Terminal-Bench subset: needs Docker and Harbor, not on this machine | user |
+| M0.8 | Harness parity: `HEARTH_EVAL_AGENT=claude` runs the coding suite with Claude Code on the local model. Runs Claude Code with permissions skipped (in throwaway folders), so the user starts it | user |
+| M0.9 | Vision, long memory, injection canaries, finterm contract suites; UX checklist (evals/UX_CHECKLIST.md) for a person | done |
+| M0.10 | Result records (commit, versions, digest, quant, sampling, options, GPU) + gate (repeated-run spread, else binomial bound / 15% per measure; per suite version) | done |
+| M0.11 | Hardware A/B: num_batch 512 vs 2048 (prefill 717 → 1,470 tok/s, 20% less energy), 64K vs 128K, MTP depth 0-3. Quant builds via HEARTH_EVAL_MODELS (downloads) | done |
+| 1.17 | From M0.11: MTP off (depth 0: 43-46 tok/s against 37-43 at depth 1, three trials each), num_batch 2048 kept, one option set per request (already so) | done |
 
 ### D-G. Phases 2-5
 

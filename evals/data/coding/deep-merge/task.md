@@ -1,0 +1,1 @@
+merge() in settings.py changes the defaults dict it is given, so a second call sees the first call's overrides. Make it leave its inputs unchanged, and return a result that shares no nested dict or list with them; behaviour otherwise as documented.

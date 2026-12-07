@@ -371,7 +371,7 @@ def test_a_mixture_of_experts_keeps_its_context_with_experts_in_system_memory(pr
     assert job.stage == "done", job.message
     assert prov.cfg.roles["primary_chat"].context == 65536 and "experts in system memory" in job.message
     assert {c["options"]["num_ctx"] for c in ollama.chats} == {65536}
-    assert all(c["options"]["draft_num_predict"] == 1 and c["options"]["num_batch"] == 2048 for c in ollama.chats)  # loaded alike every time
+    assert all(c["options"]["draft_num_predict"] == 0 and c["options"]["num_batch"] == 2048 for c in ollama.chats)  # loaded alike every time
 
 
 def test_on_the_processor_it_is_not_kept_busy_for_minutes(prov, ollama):

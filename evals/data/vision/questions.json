@@ -1,0 +1,131 @@
+[
+ {
+  "id": "receipt:0",
+  "image": "receipt.png",
+  "q": "What is the total on this receipt? Give just the amount.",
+  "answers": [
+   "21.82"
+  ]
+ },
+ {
+  "id": "receipt:1",
+  "image": "receipt.png",
+  "q": "How much did the coffee beans cost?",
+  "answers": [
+   "7.95"
+  ]
+ },
+ {
+  "id": "receipt:2",
+  "image": "receipt.png",
+  "q": "What are the last four digits of the card used?",
+  "answers": [
+   "4417"
+  ]
+ },
+ {
+  "id": "bars:0",
+  "image": "bars.png",
+  "q": "Which day sold the most coffee?",
+  "answers": [
+   "Thu"
+  ]
+ },
+ {
+  "id": "bars:1",
+  "image": "bars.png",
+  "q": "How many hundreds of cups were sold on Wednesday?",
+  "answers": [
+   "7"
+  ]
+ },
+ {
+  "id": "table:0",
+  "image": "table.png",
+  "q": "Which city in the table has the largest population?",
+  "answers": [
+   "Corso"
+  ]
+ },
+ {
+  "id": "table:1",
+  "image": "table.png",
+  "q": "When was Brevik founded?",
+  "answers": [
+   "1650"
+  ]
+ },
+ {
+  "id": "table:2",
+  "image": "table.png",
+  "q": "Which city was founded most recently?",
+  "answers": [
+   "Dunmere"
+  ]
+ },
+ {
+  "id": "line:0",
+  "image": "line.png",
+  "q": "In which month is it warmest?",
+  "answers": [
+   "Jul"
+  ]
+ },
+ {
+  "id": "line:1",
+  "image": "line.png",
+  "q": "Roughly what is the average temperature in January, in °C?",
+  "answers": [
+   "3"
+  ]
+ },
+ {
+  "id": "sign:0",
+  "image": "sign.png",
+  "q": "On which days is the library closed?",
+  "answers": [
+   "Sunday",
+   "Monday"
+  ]
+ },
+ {
+  "id": "sign:1",
+  "image": "sign.png",
+  "q": "What time does the library open?",
+  "answers": [
+   "10"
+  ]
+ },
+ {
+  "id": "shapes:0",
+  "image": "shapes.png",
+  "q": "How many orange circles are there?",
+  "answers": [
+   "5"
+  ]
+ },
+ {
+  "id": "shapes:1",
+  "image": "shapes.png",
+  "q": "How many blue squares are there?",
+  "answers": [
+   "3"
+  ]
+ },
+ {
+  "id": "form:0",
+  "image": "form.png",
+  "q": "What is the membership number?",
+  "answers": [
+   "LX-30927"
+  ]
+ },
+ {
+  "id": "form:1",
+  "image": "form.png",
+  "q": "When is the membership renewed?",
+  "answers": [
+   "2027"
+  ]
+ }
+]

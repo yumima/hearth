@@ -1,0 +1,1 @@
+check() in args.py rejects arguments that were clearly meant right: "40" or 40.0 for an integer, "true"/"false" for a boolean. Make check convert those in place (and still report real type errors and missing required arguments; a boolean is not an integer).
