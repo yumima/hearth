@@ -435,3 +435,13 @@ def test_a_model_with_fixed_options_always_takes_the_native_path():
     client.app.state.cfg.roles["primary_chat"].model = "qwen4:35b-a3b"
     client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": [{"role": "user", "content": "hi"}]})
     assert backend.last_payload["_options"]["num_batch"] == 2048 and backend.last_think is False
+
+
+def test_a_request_with_tools_is_not_penalised_for_copying_text():
+    client, backend = _client()
+    client.app.state.cfg.roles["coding"].model = "qwen4:35b-a3b"
+    tool = {"type": "function", "function": {"name": "edit_file", "parameters": {"type": "object", "properties": {}}}}
+    client.post("/v1/chat/completions", json={"model": "coding", "tools": [tool],
+                                               "messages": [{"role": "user", "content": "hi"}]})
+    assert backend.last_payload["_options"]["presence_penalty"] == 0.0
+    assert backend.last_payload["_options"]["temperature"] == 0.7  # the rest of Qwen's sampling stays

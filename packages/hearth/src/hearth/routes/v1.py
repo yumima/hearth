@@ -142,7 +142,13 @@ async def chat_completions(request: Request):
     if use_native:
         # The model's makers' sampling for this mode, and the options it is
         # always loaded with; what the request sets itself wins.
-        if base := {**catalog.options(concrete), **catalog.sampling(concrete, bool(think))}:
+        base = {**catalog.options(concrete), **catalog.sampling(concrete, bool(think))}
+        # A presence penalty (Qwen's no-thinking 1.5) keeps prose from repeating
+        # itself, and works against copying text exactly: what a tool call does
+        # (the coding agent's edit_file old_string, a path, a figure).
+        if payload.get("tools") and "presence_penalty" in base:
+            base["presence_penalty"] = 0.0
+        if base:
             payload["_options"] = base
 
     scfg = cfg.search
