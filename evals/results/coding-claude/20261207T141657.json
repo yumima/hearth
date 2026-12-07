@@ -1,0 +1,172 @@
+{
+ "suite": "coding-claude",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T14:16:57-08:00",
+ "seconds": 1909.6,
+ "env": {
+  "commit": "e97106d",
+  "dirty": true,
+  "role": "coding",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": null,
+  "outside_hearth": true,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02",
+  "agent": "claude"
+ },
+ "tasks": [
+  {
+   "id": "backoff",
+   "passed": true,
+   "value": null,
+   "seconds": 57.9,
+   "detail": ""
+  },
+  {
+   "id": "cli-json",
+   "passed": true,
+   "value": null,
+   "seconds": 27.2,
+   "detail": ""
+  },
+  {
+   "id": "coerce-args",
+   "passed": true,
+   "value": null,
+   "seconds": 137.8,
+   "detail": ""
+  },
+  {
+   "id": "dedupe-results",
+   "passed": true,
+   "value": null,
+   "seconds": 108.2,
+   "detail": ""
+  },
+  {
+   "id": "deep-merge",
+   "passed": true,
+   "value": null,
+   "seconds": 66.8,
+   "detail": ""
+  },
+  {
+   "id": "history-fit",
+   "passed": true,
+   "value": null,
+   "seconds": 341.9,
+   "detail": ""
+  },
+  {
+   "id": "html-text",
+   "passed": true,
+   "value": null,
+   "seconds": 83.0,
+   "detail": ""
+  },
+  {
+   "id": "ip-guard",
+   "passed": true,
+   "value": null,
+   "seconds": 65.0,
+   "detail": ""
+  },
+  {
+   "id": "md-table",
+   "passed": true,
+   "value": null,
+   "seconds": 43.4,
+   "detail": ""
+  },
+  {
+   "id": "page-limit",
+   "passed": true,
+   "value": null,
+   "seconds": 62.8,
+   "detail": ""
+  },
+  {
+   "id": "pagination",
+   "passed": true,
+   "value": null,
+   "seconds": 41.6,
+   "detail": ""
+  },
+  {
+   "id": "path-escape",
+   "passed": true,
+   "value": null,
+   "seconds": 168.0,
+   "detail": ""
+  },
+  {
+   "id": "relative-dates",
+   "passed": true,
+   "value": null,
+   "seconds": 54.8,
+   "detail": ""
+  },
+  {
+   "id": "rename",
+   "passed": true,
+   "value": null,
+   "seconds": 45.8,
+   "detail": ""
+  },
+  {
+   "id": "slugify",
+   "passed": true,
+   "value": null,
+   "seconds": 55.8,
+   "detail": ""
+  },
+  {
+   "id": "sqlite-migrate",
+   "passed": true,
+   "value": null,
+   "seconds": 39.0,
+   "detail": ""
+  },
+  {
+   "id": "token-bucket",
+   "passed": true,
+   "value": null,
+   "seconds": 80.9,
+   "detail": ""
+  },
+  {
+   "id": "token-estimate",
+   "passed": true,
+   "value": null,
+   "seconds": 37.3,
+   "detail": ""
+  },
+  {
+   "id": "trailing-commas",
+   "passed": true,
+   "value": null,
+   "seconds": 91.1,
+   "detail": ""
+  },
+  {
+   "id": "ttl-cache",
+   "passed": false,
+   "value": null,
+   "seconds": 298.0,
+   "detail": "3 failed, 1 passed in 0.01s"
+  }
+ ],
+ "trials": 1,
+ "note": "M0.8 harness parity: Claude Code (acceptEdits, narrow allow list) on local qwen4 64K",
+ "score": 0.95
+}

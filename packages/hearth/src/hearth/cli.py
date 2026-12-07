@@ -31,6 +31,7 @@ from . import config as cfgmod
 from . import catalog, hardware, ollama_supervisor, paths, procs
 from .background import gateway_identity as _gateway_identity
 from .term import ask
+from .code_agent import MODES
 
 
 def _admin_base(cfg: cfgmod.Config) -> str:
@@ -880,6 +881,9 @@ _CODE_HELP = """\
   /add <file>     pin a file into the conversation context
   /model [name]   show/switch the model or role (default: coding)
   /auto           toggle auto-approve for edits, commands and the web (off by default)
+  /mode [m]       default · accept_edits · plan · bypass (no name: the next, bypass left out)
+  /plan           plan mode: read and plan only, then approve the plan
+  /rules          the deny / ask / allow rules in force (~/.hearth/agent/rules.json)
   /chat           talk without files (/code comes back here)
   /clear          forget the conversation (keep the project context)
   /image <file>   show a picture with your next request
@@ -990,7 +994,9 @@ def _code_mode(args: argparse.Namespace) -> int:
         return 1
     # `hearth -p` without --yolo works only where the person has said they trust
     # the folder — asked before anything is started.
-    if prompt and not getattr(args, "yolo", False) and _trusted(root) is not None:
+    # (plan mode changes nothing, so it needs no trust: it reads and answers with a plan)
+    if prompt and not getattr(args, "yolo", False) and getattr(args, "mode", None) != "plan" \
+            and _trusted(root) is not None:
         wide = root == Path.home() or root in Path.home().parents
         print(f"hearth -p changes files only in a folder you trust; {root} is " + (
             "all you have, which is never trusted once and for all: use a project's folder"
@@ -1015,7 +1021,7 @@ def _code_mode(args: argparse.Namespace) -> int:
     # done: in a folder the person trusts, edits — but not to files that run by
     # themselves — and no commands, no web. --yolo is all of it, unasked.
     if prompt:
-        yolo = bool(getattr(args, "yolo", False))
+        yolo = bool(getattr(args, "yolo", False)) or getattr(args, "mode", None) == "bypass"
         fmt = getattr(args, "output_format", None) or "text"
         if fmt != "text" and CodeAgent.__name__ != "RemoteAgent":
             print("hearth: --output-format needs the agent core (unset HEARTH_AGENT_CORE=0)", file=sys.stderr)
@@ -1045,6 +1051,8 @@ def _code_mode(args: argparse.Namespace) -> int:
             return 1
         if fmt != "text":
             agent.output = fmt
+        if getattr(args, "mode", None) not in (None, "bypass"):
+            agent.mode = args.mode
         out = agent.ask(prompt, images) if images else agent.ask(prompt)
         if args.quiet and out and fmt == "text":
             print(out)
@@ -1066,11 +1074,14 @@ def _code_mode(args: argparse.Namespace) -> int:
                 agent = args.agent = CodeAgent(str(root), base, model, session=sid)
                 print(f"\033[2m(going on with: {agent.title or sid})\033[0m")
             else:
-                agent = args.agent = CodeAgent(str(root), base, model, auto=bool(getattr(args, "yolo", False)),
+                agent = args.agent = CodeAgent(str(root), base, model, auto=bool(getattr(args, "yolo", False))
+                                               or getattr(args, "mode", None) == "bypass",
                                                max_rounds=getattr(args, "max_rounds", 60))
         except httpx.HTTPError as e:
             print(f"hearth: the agent core didn't start a session: {e}", file=sys.stderr)
             return 1
+        if getattr(args, "mode", None):
+            agent.mode = args.mode
 
     pending_images: list[str] = []
     bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
@@ -1110,6 +1121,29 @@ def _code_mode(args: argparse.Namespace) -> int:
         if user == "/auto":
             agent.auto = not agent.auto
             print(f"{dim}(auto-approve {'ON' if agent.auto else 'OFF'}){reset}")
+            continue
+        if user in ("/mode", "/plan") or user.startswith("/mode "):
+            arg = "plan" if user == "/plan" else user[len("/mode"):].strip().replace("-", "_")
+            if not arg:  # the next one round; bypass only by name (/mode bypass, /auto, --yolo)
+                cycle = [m for m in MODES if m != "bypass"]
+                arg = cycle[(cycle.index(agent.mode) + 1) % len(cycle)] if agent.mode in cycle else "default"
+            try:
+                agent.mode = arg
+                print(f"{dim}(mode: {agent.mode}){reset}")
+            except ValueError as e:
+                print(f"{dim}({e}){reset}")
+            continue
+        if user == "/rules":
+            r = getattr(agent, "rules", None)
+            if r is None:
+                print(f"{dim}(rules live in ~/.hearth/agent/rules.json and {agent.root}/.hearth/rules.json){reset}")
+            else:
+                for k in ("deny", "ask", "allow"):
+                    print(f"{dim}{k:>6}: {', '.join(getattr(r, k)) or '—'}{reset}")
+                for prob in r.problems:
+                    print(f"{dim}(not read: {prob}){reset}")
+                if r.ignored:
+                    print(f"{dim}(ignored, a project can't allow: {', '.join(r.ignored)}){reset}")
             continue
         if user == "/model" or user.startswith("/model "):
             arg = user[len("/model"):].strip()
@@ -1935,6 +1969,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--core", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--output-format", choices=("text", "json", "stream-json"), help=argparse.SUPPRESS)
     p.add_argument("--image", action="append", metavar="FILE", help=argparse.SUPPRESS)
+    p.add_argument("--mode", choices=MODES, help=argparse.SUPPRESS)
     p.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
                    help="go on with the last coding session in this folder (or the one named)")
     sub = p.add_subparsers(dest="cmd", prog="hearth", metavar="command", help=argparse.SUPPRESS, required=False)
@@ -2046,6 +2081,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--output-format", choices=("text", "json", "stream-json"),
                    help="with -p: the answer as text (default), one JSON result, or every event as a JSON line")
     s.add_argument("--image", action="append", metavar="FILE", help="with -p: a picture to show with the task")
+    s.add_argument("--mode", choices=MODES, help="default (ask), accept_edits, plan (read and plan only) or bypass (= --yolo)")
     s.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
                    help="go on with a session of the agent core (default: the last one in this folder)")
     s.add_argument("--core", action="store_true",

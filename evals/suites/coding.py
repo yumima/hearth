@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -26,14 +27,36 @@ TIMEOUT = 900
 AGENT = os.environ.get("HEARTH_EVAL_AGENT") or ("hearth-inprocess" if os.environ.get("HEARTH_AGENT_CORE") == "0" else "hearth")
 
 
+OLLAMA = "http://127.0.0.1:11434"
+CTX = 65536
+CLAUDE_MODEL = "hearth-eval-qwen4:64k"
+
+
+@functools.cache
+def _claude_model() -> str:
+    """Ollama's Anthropic API takes no options, so the model is given hearth's own (context, batch,
+    MTP off) as an alias: the same model and settings hearth code gets."""
+    import httpx
+    httpx.post(f"{OLLAMA}/api/create", timeout=600, json={
+        "model": CLAUDE_MODEL, "from": "qwen4:35b-a3b", "stream": False,
+        "parameters": {"num_ctx": CTX, "num_batch": 2048, "draft_num_predict": 0}}).raise_for_status()
+    return CLAUDE_MODEL
+
+
 def _agent_cmd(prompt: str, work: Path) -> tuple[list[str], dict | None]:
     if AGENT == "claude":
-        model = os.environ.get("HEARTH_EVAL_MODEL", "qwen4:35b-a3b")
-        env = {**os.environ, "ANTHROPIC_BASE_URL": "http://127.0.0.1:11434", "ANTHROPIC_AUTH_TOKEN": "ollama",
+        model = os.environ.get("HEARTH_EVAL_MODEL") or _claude_model()
+        window = {"CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(CTX)} if model == CLAUDE_MODEL else {}
+        env = {**os.environ, "ANTHROPIC_BASE_URL": OLLAMA, "ANTHROPIC_AUTH_TOKEN": "ollama",
                "ANTHROPIC_API_KEY": "", "ANTHROPIC_MODEL": model, "ANTHROPIC_SMALL_FAST_MODEL": model,
+               **window,  # it doesn't know the alias's window
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1"}
+        # Claude Code's own permission checks stay on: edits are accepted, and of commands only python
+        # and pytest are allowed (hearth code gets --yolo in the same throwaway folder; the tasks need
+        # no other command, so the difference is in what each may try, not in what a task needs).
         return [shutil.which("claude") or "claude", "-p", prompt, "--model", model,
-                "--dangerously-skip-permissions"], env
+                "--permission-mode", "acceptEdits",
+                "--allowedTools", "Read,Edit,Write,MultiEdit,Grep,Glob,LS,Bash(python:*),Bash(python3:*),Bash(pytest:*)"], env
     return [str(HEARTH), "code", "-p", prompt, "-q", "--yolo", str(work)], None
 
 

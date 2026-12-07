@@ -121,6 +121,11 @@ async def settings(request: Request, sid: str):
     d = await _body(request)
     if "auto" in d:
         s.auto = bool(d["auto"])
+    if "mode" in d:
+        try:
+            s.mode = str(d["mode"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
     if d.get("model"):
         s.model = str(d["model"])
     if not s.busy:

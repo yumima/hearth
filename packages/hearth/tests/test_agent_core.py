@@ -121,7 +121,7 @@ def test_resume_and_fork_from_the_transcript(env):
 def test_an_interrupt_while_asking_ends_the_turn(env):
     client, root, script, h = env
     sid = client.post("/agent/v1/sessions", headers=h, json={"root": str(root)}).json()["id"]
-    script += [("", [_call("run_shell", command="echo hi")])]
+    script += [("", [_call("run_shell", command="touch made-by-agent")])]
 
     def stop():
         for _ in range(500):
@@ -189,7 +189,7 @@ def test_a_session_deleted_mid_turn_stays_deleted(env):
     client, root, script, h = env
     sid = client.post("/agent/v1/sessions", headers=h, json={"root": str(root)}).json()["id"]
     client.post(f"/agent/v1/sessions/{sid}/messages", headers=h, json={"text": "first"})
-    script += [("", [_call("run_shell", command="echo x")])]
+    script += [("", [_call("run_shell", command="touch made-by-agent")])]
 
     def delete_when_asked():
         for _ in range(500):

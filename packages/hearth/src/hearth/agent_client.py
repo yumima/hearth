@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 
 from . import agent_core
-from .code_agent import CodeAgent
+from .code_agent import MODES, CodeAgent
 
 
 def last_session(base: str, root: Path) -> str | None:
@@ -41,6 +41,7 @@ class RemoteAgent:
             got = self._call("GET", f"/sessions/{session}")
             self.root = Path(got["root"])
             self._model, self._auto, self.unattended = got["model"], bool(got["auto"]), bool(got["unattended"])
+            self._mode = got.get("mode") or ("bypass" if self._auto else "default")
             self.title = got.get("title") or ""
             self.id = got["id"]
         else:
@@ -89,6 +90,18 @@ class RemoteAgent:
     def auto(self, on: bool) -> None:
         if self._try("auto-approve", lambda: self._call("POST", f"/sessions/{self.id}/settings", json={"auto": bool(on)})):
             self._auto = bool(on)
+            self._mode = "bypass" if on else "default"
+
+    @property
+    def mode(self) -> str:
+        return getattr(self, "_mode", "bypass" if self._auto else "default")
+
+    @mode.setter
+    def mode(self, m: str) -> None:
+        if m not in MODES:
+            raise ValueError(f"mode is one of {', '.join(MODES)}")
+        if self._try("mode", lambda: self._call("POST", f"/sessions/{self.id}/settings", json={"mode": m})):
+            self._mode, self._auto = m, m == "bypass"
 
     def undo(self) -> str:
         out: list[str] = []
@@ -144,6 +157,12 @@ class RemoteAgent:
             return self._result("")
 
     def _result(self, final: str) -> str:
+        try:  # the turn may have changed the mode (a plan approved)
+            got = self._call("GET", f"/sessions/{self.id}")
+            if got.get("mode"):
+                self._mode, self._auto = got["mode"], bool(got.get("auto"))
+        except (httpx.HTTPError, ValueError, KeyError):
+            pass
         if self.output in ("json", "stream-json"):
             print(json.dumps({"type": "result", "result": final, "session_id": self.id,
                               "is_error": self._failed or not final, "usage": self._usage,
@@ -169,7 +188,7 @@ class RemoteAgent:
             if self.output != "text" and kind != "approval":
                 continue
             if kind == "approval":
-                ans = CodeAgent._prompt(self, evt.get("text", ""), evt.get("shown", ""), evt.get("always"))
+                ans = CodeAgent._prompt(self, evt.get("text", ""), evt.get("shown", ""), evt.get("always"), evt.get("keep") or "")
                 self._call("POST", f"/approvals/{evt['id']}", json={"answer": ans})
             elif kind not in ("tool_result", "usage", "thinking"):
                 self._show(kind, evt.pop("text", ""), **evt)

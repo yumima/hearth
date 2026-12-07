@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`e97106d`](https://github.com/yumima/hearth/commit/e97106d) agent: checkpoints and /undo, --resume, JSON output, pictures (2.6, 2.16)
 - [`8c19604`](https://github.com/yumima/hearth/commit/8c19604) agent: tasks, multi_edit with read-before-edit, ripgrep search (2.3, 2.4, 2.7)
 - [`e9f0770`](https://github.com/yumima/hearth/commit/e9f0770) agent core: coding sessions in the engine, /agent/v1, hearth code its first client (2.1)
 - [`d11b672`](https://github.com/yumima/hearth/commit/d11b672) evals: M0, the suites and the gate; MTP off (1.17)
