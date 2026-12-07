@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`2cca424`](https://github.com/yumima/hearth/commit/2cca424) cli: the help test knows a command can have a hyphen
 - [`75800dd`](https://github.com/yumima/hearth/commit/75800dd) comfyui: refuse a request for a name that isn't this machine's
 - [`4fd4cad`](https://github.com/yumima/hearth/commit/4fd4cad) web fetch: connect to the address that was checked
 - [`40ed4a8`](https://github.com/yumima/hearth/commit/40ed4a8) code: one task without asking does only what needs no asking

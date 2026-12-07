@@ -141,8 +141,50 @@ def load() -> Config:
                 enabled=bool(v.get("enabled", False)),
                 auto_approve=list(v.get("auto_approve") or []),
             )
+        _upgrade_seeds(out)
         cfg.mcp_servers = out
     return cfg
+
+
+# The folder the model's file tools may read (the file server's and the RAG
+# index's): not the whole home folder, which holds ~/.ssh and every key and
+# token. ~/Documents, made if it isn't there (a file server won't start on a
+# folder that doesn't exist). npm packages are pinned: npx would otherwise fetch
+# whatever is newest on each start. Both ask for Node 24 (they run on 22 with a
+# warning).
+_PINS = {"filesystem": "@modelcontextprotocol/server-filesystem@2.4.2",
+         "memory": "@modelcontextprotocol/server-memory@2.2.3"}
+
+
+def files_folder() -> str:
+    d = Path.home() / "Documents"
+    try:
+        d.mkdir(exist_ok=True)
+    except OSError:
+        pass
+    return str(d)
+
+
+def seed_args(name: str, folder: str | None = None) -> list[str]:
+    """The args of the seeded npx servers, as this version writes them."""
+    if name == "filesystem":
+        return ["-y", _PINS["filesystem"], folder or files_folder()]
+    return ["-y", _PINS[name]]
+
+
+def _upgrade_seeds(servers: dict) -> None:
+    """Seeds that earlier versions wrote, untouched, become what they are now:
+    the file server reached the whole home folder, npx fetched the newest
+    version on each start, and the RAG index had no bounds. Only the seeded
+    names, and only args exactly as they were written: what someone changed is
+    theirs."""
+    fs, mem, rag = servers.get("filesystem"), servers.get("memory"), servers.get("rag")
+    if fs and fs.args == ["-y", "@modelcontextprotocol/server-filesystem", str(Path.home())]:
+        fs.args = seed_args("filesystem")
+    if mem and mem.args == ["-y", "@modelcontextprotocol/server-memory"]:
+        mem.args = seed_args("memory")
+    if rag and not rag.env.get("HEARTH_RAG_ROOTS") and fs and fs.args[:2] == seed_args("filesystem", "x")[:2]:
+        rag.env["HEARTH_RAG_ROOTS"] = os.pathsep.join(a for a in fs.args[2:] if not a.startswith("-"))
 
 
 def save(cfg: Config) -> Path:
