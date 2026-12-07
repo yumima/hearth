@@ -1,9 +1,9 @@
 name: ci
 
+# On demand only (Actions → ci → Run workflow, or `gh workflow run ci.yml`):
+# a run per commit made too many runs and artifacts. Run it before a release.
 on:
-  push:
-    branches: [main, engine]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
