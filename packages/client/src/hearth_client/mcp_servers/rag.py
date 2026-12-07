@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 import os
 import sqlite3
+import sys
 from array import array
 from pathlib import Path
 
@@ -32,6 +33,31 @@ MAX_FILE_BYTES = 20 * 1024 * 1024
 CHUNK_CHARS = 1000
 CHUNK_OVERLAP = 150
 EMBED_BATCH = 64
+# nomic-embed-text (hearth's `embedding` role) was trained with a task prefix on
+# every text, and retrieves worse without one: "search_document: " on what is
+# stored, "search_query: " on what is asked. Another model gets none
+# (HEARTH_CLIENT_EMBED_PREFIXES=none, or =nomic for a nomic model by another name).
+_NOMIC = {"document": "search_document: ", "query": "search_query: "}
+
+
+def _prefixes() -> dict[str, str]:
+    how = os.environ.get("HEARTH_CLIENT_EMBED_PREFIXES", "").strip().lower()
+    if how not in ("", "none", "nomic"):
+        print(f"rag: HEARTH_CLIENT_EMBED_PREFIXES={how!r} is not none or nomic; using none", file=sys.stderr)
+        return {}
+    if how == "none":
+        return {}
+    if how == "nomic" or EMBED_MODEL == "embedding" or EMBED_MODEL.startswith("nomic-embed-text"):
+        return _NOMIC
+    return {}
+
+
+def _scheme() -> str:
+    """What a stored vector was made with (kept per chunk): one made another way
+    can't be compared with a query made this way, and is made again. A model
+    swapped behind the same name shows as a change of length (see _do_search)."""
+    return f"{EMBED_MODEL}|{_prefixes().get('document', '')}"
+
 
 _TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".yaml", ".yml", ".log",
@@ -40,6 +66,7 @@ _TEXT_EXTS = {
     ".xml", ".sql", ".r", ".lua", ".pl", ".kt", ".swift", ".rst", ".tex",
 }
 _INDEXABLE = _TEXT_EXTS | {".pdf", ".docx"}
+
 
 
 def _db_path() -> Path:
@@ -59,11 +86,55 @@ def _db() -> sqlite3.Connection:
         "dim INTEGER, vec BLOB, mtime REAL)"
     )
     con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source)")
+    if "scheme" not in {r[1] for r in con.execute("PRAGMA table_info(chunks)")}:
+        con.execute("ALTER TABLE chunks ADD COLUMN scheme TEXT")
+        if not _prefixes():  # made before schemes were kept, the way they are made now
+            con.execute("UPDATE chunks SET scheme=?", (_scheme(),))
+        con.commit()
     return con
 
 
+# How many stale chunks one search makes again: the rest wait for later searches
+# or the next index, so a question isn't held up for minutes after an upgrade.
+REEMBED_PER_SEARCH = 256
+
+
+def _reembed(con: sqlite3.Connection, limit: int | None = None, dim: int | None = None) -> int:
+    """Make again the vectors made another way (another scheme, or a length
+    other than `dim`), from the stored text: no file is read. Rows the index may
+    no longer show are deleted, not sent to the embedder again. One batch at a
+    time, each committed, so a failure costs that batch only (it is tried again
+    later) and the database isn't held. Returns how many were made again."""
+    roots = _roots()
+    gone = [(cid,) for cid, src in con.execute("SELECT id, source FROM chunks") if not _allowed(Path(src), roots)]
+    if gone:
+        con.executemany("DELETE FROM chunks WHERE id=?", gone)
+        con.commit()
+    q = "SELECT id, text FROM chunks WHERE scheme IS NOT ?" + (" OR dim != ?" if dim else "")
+    rows = con.execute(q + (f" LIMIT {int(limit)}" if limit else ""),
+                       (_scheme(), dim) if dim else (_scheme(),)).fetchall()
+    done = 0
+    for i in range(0, len(rows), EMBED_BATCH):
+        part = rows[i:i + EMBED_BATCH]
+        try:
+            vecs = _embed([t for _, t in part], "document")
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            print(f"rag: re-embedding skipped a batch ({e}); it is tried again later", file=sys.stderr)
+            continue
+        if len(vecs) != len(part):
+            continue
+        con.executemany("UPDATE chunks SET vec=?, dim=?, scheme=? WHERE id=?",
+                        [(_pack(_normalize(v)), len(v), _scheme(), cid) for (cid, _), v in zip(part, vecs)])
+        con.commit()
+        done += len(part)
+    return done
+
+
 # ── embeddings + vector math (pure-Python; numpy not required) ────────────────
-def _embed(texts: list[str]) -> list[list[float]]:
+def _embed(texts: list[str], kind: str = "document") -> list[list[float]]:
+    """Vectors for texts that are stored ("document") or asked ("query")."""
+    pre = _prefixes().get(kind, "")
+    texts = [pre + t for t in texts]
     out: list[list[float]] = []
     with httpx.Client(timeout=120.0) as client:
         for i in range(0, len(texts), EMBED_BATCH):
@@ -196,29 +267,34 @@ def _do_index(path: str) -> dict:
             if not chunks:
                 skipped += 1
                 continue
-            vecs = _embed(chunks)
+            vecs = _embed(chunks, "document")
             if len(vecs) != len(chunks):  # never store misaligned text↔vector pairs
                 skipped += 1
                 continue
             con.execute("DELETE FROM chunks WHERE source=?", (src,))
             con.executemany(
-                "INSERT INTO chunks(source,chunk_idx,text,dim,vec,mtime) VALUES(?,?,?,?,?,?)",
-                [(src, idx, c, len(v), _pack(_normalize(v)), st.st_mtime)
+                "INSERT INTO chunks(source,chunk_idx,text,dim,vec,mtime,scheme) VALUES(?,?,?,?,?,?,?)",
+                [(src, idx, c, len(v), _pack(_normalize(v)), st.st_mtime, _scheme())
                  for idx, (c, v) in enumerate(zip(chunks, vecs))],
             )
             indexed += 1
             total_chunks += len(chunks)
         con.commit()
+        remade = _reembed(con)  # after the files: what they didn't replace, made the new way
     finally:
         con.close()
-    return {"files": indexed, "chunks": total_chunks, "skipped": skipped, "candidates": len(files)}
+    out = {"files": indexed, "chunks": total_chunks, "skipped": skipped, "candidates": len(files)}
+    return {**out, "remade": remade} if remade else out
 
 
 def _do_search(query: str, k: int = 5) -> list[dict]:
-    q = _normalize(_embed([query])[0])
+    q = _normalize(_embed([query], "query")[0])
     con = _db()
     try:
-        rows = con.execute("SELECT source, chunk_idx, text, vec FROM chunks").fetchall()
+        _reembed(con, REEMBED_PER_SEARCH, len(q))
+        # only vectors made the way the query was: another way can't be compared
+        rows = con.execute("SELECT source, chunk_idx, text, vec FROM chunks WHERE scheme IS ? AND dim = ?",
+                           (_scheme(), len(q))).fetchall()
     finally:
         con.close()
     scored = []
