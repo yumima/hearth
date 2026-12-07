@@ -390,7 +390,7 @@ class CodeAgent:
 
     def _rel(self, p: Path) -> str:
         try:
-            return str(p.relative_to(self.root))
+            return p.relative_to(self.root).as_posix()  # src/a.py on Windows too: as the model and rules write it
         except ValueError:
             return str(p)
 
@@ -1196,7 +1196,7 @@ def _git_state(root: Path) -> str:
     # A repository's config may also name programs status runs on files (clean
     # filters); reading the config runs nothing, so a repository that names
     # any isn't asked for its status.
-    if run("config", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"):
+    if run("config", "--local", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"):
         return "(git status not read: this repository configures filter programs)"
     status = run("status", "--short", "--branch").splitlines()
     if len(status) > 41:

@@ -168,9 +168,8 @@ def _outside(word: str, root: Path) -> bool:
     for piece in {word, word.split("=", 1)[-1], word[2:] if re.match(r"^-[A-Za-z]", word) else word}:
         if piece.startswith(("/", "~")) or ".." in Path(piece).parts:
             return True
-        p = root / piece
-        try:
-            if piece and (p.is_symlink() or p.exists()) and not p.resolve().is_relative_to(root.resolve()):
+        try:  # resolving follows any link on the way, whether or not what it points at exists
+            if piece and not (root / piece).resolve().is_relative_to(root.resolve()):
                 return True
         except (OSError, ValueError):
             return True
@@ -204,7 +203,9 @@ def _flags_ok(prog: str, words: list[str]) -> bool:
 def _git_config_risky(root: Path) -> bool:
     import subprocess
     try:
-        r = subprocess.run(["git", "config", "--get-regexp", _GIT_RISKY], cwd=root, capture_output=True,
+        # the repository's own config only: the person's global and system config are theirs
+        # (git LFS sets filter programs there), a project's .git/config is the project's
+        r = subprocess.run(["git", "config", "--local", "--get-regexp", _GIT_RISKY], cwd=root, capture_output=True,
                            text=True, timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return True

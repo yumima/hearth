@@ -285,3 +285,8 @@ def test_the_system_prompt_knows_an_unattended_run_can_run_what_rules_allow(tmp_
     _rules(__import__("pathlib").Path(os.environ["HEARTH_HOME"]), allow=["run(pytest:*)"])
     a = CodeAgent(str(tmp_path), "http://127.0.0.1:1", "coding", unattended=True, quiet=True)
     assert "only the commands the user's rules allow" in a.messages[0]["content"]
+
+
+def test_a_link_to_something_missing_outside_is_caught(tmp_path):
+    (tmp_path / "out").symlink_to(tmp_path.parent / "no-such-dir-anywhere")
+    assert permissions.read_only("cat out/x", tmp_path) is False
