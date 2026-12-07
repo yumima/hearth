@@ -388,6 +388,7 @@ class Provisioner:
             raise Problem(f"{job.what} runs, but " + "; ".join(res.failed) + ". It was not chosen for chat.")
 
         job.stage = "assign"
+        cfgmod.remember_roles(self.cfg)  # `hearth model rollback` goes back to what was before
         roles = [*CHAT_ROLES, *(["vision"] if offer and offer.vision else [])]
         for role in roles:
             self.cfg.roles[role] = cfgmod.RoleBinding(model=job.what, backend=self.ollama().name, context=res.context)

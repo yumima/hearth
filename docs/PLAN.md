@@ -60,7 +60,7 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | 1.14 | read_file: 400 lines, whole lines only, a cut over-long line said | done |
 | 1.15 | Compaction counts and shrinks tool-call arguments (write_file's file) | done |
 | 1.16 | web_fetch refuses binary bodies (by type, else by bytes) with a plain explanation | done |
-| 1.18 | Config drift in `hearth status`, digest pinning, rollback | todo |
+| 1.18 | `hearth status`: settings that differ from defaults (risky ones marked), each model checked against the tested build's digest; `hearth model rollback` restores the whole set of roles from before the last change (and undoes itself), applied to the running engine in one reload | done |
 
 ### C. M0 measure
 
