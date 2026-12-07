@@ -58,6 +58,33 @@ _FILE_MAX_BYTES = 20_000_000
 _DIFF_LINES = 60
 _DIFF_CHARS = 8000
 
+# Files that run something, or decide what runs, without anyone typing their name:
+# git's config and hooks (on the next `git status`; a file named .git points git
+# at a folder of its own), direnv, editor and CI settings, test-runner config
+# (pytest loads plugins named there), Python's startup hooks, other agents'
+# instructions and MCP settings. A change to one is asked about each time —
+# "always" doesn't cover it — and `hearth -p` doesn't make it without --yolo.
+# The list is best-effort: any source file runs when its tests do. Confining
+# what a command can reach is the sandbox's job (DESIGN.md 2.11).
+_RUNS_BY_ITSELF_DIRS = {".git", ".hg", ".svn", ".vscode", ".idea", ".devcontainer", ".github", ".gitlab",
+                        ".claude", ".cursor", ".windsurf", ".gemini", ".hearth", ".husky", ".circleci"}
+_RUNS_BY_ITSELF_NAMES = {".envrc", ".mcp.json", "conftest.py", "sitecustomize.py", "usercustomize.py",
+                         "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml", "noxfile.py",
+                         ".pre-commit-config.yaml", ".gitmodules", ".gitattributes", ".gitlab-ci.yml",
+                         ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".dir-locals.el", ".exrc", ".nvimrc",
+                         ".gdbinit", ".pdbrc", ".lldbinit", ".bashrc", ".bash_profile", ".zshrc", ".profile",
+                         "agents.md", "claude.md", "gemini.md", ".cursorrules", ".windsurfrules"}
+
+
+def runs_by_itself(path: str | Path) -> bool:
+    """Whether a path (best given absolute) is one of those files, or in one of
+    those folders. Case is ignored: on macOS and Windows .GIT is .git."""
+    parts = [x.lower() for x in Path(path).parts]
+    name = parts[-1] if parts else ""
+    return (any(x in _RUNS_BY_ITSELF_DIRS for x in parts) or name in _RUNS_BY_ITSELF_NAMES
+            or name.startswith(".env") or name.endswith(".pth"))
+
+
 _FILE_TOOLS = [
     {"type": "function", "function": {
         "name": "list_files",
@@ -181,11 +208,14 @@ def _read_text(p: Path) -> str:
 
 class CodeAgent:
     def __init__(self, root: str, base: str, model: str, auto: bool = False,
-                 max_rounds: int = 60, quiet: bool = False):
+                 max_rounds: int = 60, quiet: bool = False, unattended: bool = False):
         self.root = Path(root).resolve()
         self.base = base.rstrip("/")
         self.model = model
         self.auto = auto
+        # With nobody to ask (`hearth -p` without --yolo): edits go ahead, except to
+        # files that run by themselves; there are no commands and no web.
+        self.unattended = unattended and not auto
         self.max_rounds = max_rounds
         self.quiet = quiet
         self.search_cfg = cfgmod.load().search
@@ -195,6 +225,9 @@ class CodeAgent:
         # implementation, and every call resolves here where the loop sees it.
         self.tools = _FILE_TOOLS + (
             webtools.tool_specs(self.search_cfg) if self.search_cfg.enabled else [])
+        if self.unattended:
+            self.tools = [t for t in self.tools if t["function"]["name"] not in
+                          ("run_shell", "web_search", "web_fetch")]
         self.messages: list[dict] = [{"role": "system", "content": self._system()}]
         self._always: set[str] = set()  # what was answered with "always", this session
 
@@ -208,11 +241,13 @@ class CodeAgent:
             "copied from what you read, and change only what the task requires.\n"
             "- Match the surrounding code: its naming, its idioms, its comment density. Do "
             "not add explanatory comments the codebase would not have.\n"
-            "- Verify your work by running the project's own tests or build with run_shell. "
-            "Read the output — an exit code of 0 from a script that ran no tests proves "
-            "nothing. If you did not verify something, say so plainly.\n"
+            + ("- Verify your work by running the project's own tests or build with run_shell. "
+               "Read the output — an exit code of 0 from a script that ran no tests proves "
+               "nothing. If you did not verify something, say so plainly.\n" if not self.unattended else "")
             + ("- Use web_search/web_fetch when you need current documentation or an API you "
-               "are unsure about, rather than guessing.\n" if self.search_cfg.enabled else "")
+               "are unsure about, rather than guessing.\n" if self.search_cfg.enabled and not self.unattended else "")
+            + ("- You can't run commands or use the web in this run: say what should be run to "
+               "verify your changes.\n" if self.unattended else "")
             + "- Keep explanations short. Report what you changed and what you verified.\n\n"
             "All tool paths are relative to the project root; you cannot touch files outside it.")
 
@@ -229,9 +264,22 @@ class CodeAgent:
         except ValueError:
             return str(p)
 
-    def _approve(self, what: str, shown: str = "", always: str = "", always_is: str = "") -> bool:
+    def _approve(self, what: str, shown: str = "", always: str = "", always_is: str = "",
+                 by_itself: bool = False) -> bool:
         """Asked of the person, once for `always` if they say so. `shown` is what
-        it comes to, in full."""
+        it comes to, in full. A change to a file that runs by itself is asked
+        about each time, and never made unattended."""
+        if by_itself and not self.auto:
+            if self.unattended:
+                return False
+            always = ""
+            what += " — a file that runs things by itself"
+        if self.unattended and always == "edit":
+            if not self.quiet:
+                print(f"  {_DIM}↳ {_plain(what)}{_RST}")
+            return True
+        if self.unattended:
+            return False
         if self.auto or (always and always in self._always):
             if not self.quiet:
                 print(f"  {_DIM}↳ {_plain(what)}{_RST}")
@@ -248,6 +296,12 @@ class CodeAgent:
             self._always.add(always)
             return True
         return ans in ("y", "yes")
+
+    def _denied(self, p: Path) -> str:
+        if self.unattended and runs_by_itself(p):
+            return (f"DENIED: {self._rel(p)} runs things by itself (git, editor, CI, environment or agent "
+                    "settings); it isn't changed without someone to ask")
+        return "DENIED by user"
 
     def _walk(self, base: Path):
         for dp, dns, fns in os.walk(base):
@@ -353,8 +407,8 @@ class CodeAgent:
                     "Include surrounding lines to make it unique, or set replace_all.")
         rel = self._rel(p)
         if not self._approve(f"edit {rel} ({count} occurrence{'s' if count > 1 else ''})", _diff(text, after, rel),
-                             "edit", "edits"):
-            return "DENIED by user"
+                             "edit", "edits", by_itself=runs_by_itself(p)):
+            return self._denied(p)
         if _read_text(p) != text:
             return "ERROR: the file changed meanwhile — read it again"
         p.write_bytes(after.encode("utf-8"))
@@ -371,8 +425,8 @@ class CodeAgent:
         except ValueError:
             before = ""  # not a text: it is replaced as a whole, and that is what is asked
         if not self._approve(f"{verb} {rel} ({_fmt_size(len(content))} bytes)", _diff(before, content, rel),
-                             "edit", "edits"):
-            return "DENIED by user"
+                             "edit", "edits", by_itself=runs_by_itself(p)):
+            return self._denied(p)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(content.encode("utf-8"))
         return f"{verb}d {rel} ({len(content)} bytes)"

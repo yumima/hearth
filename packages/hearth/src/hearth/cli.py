@@ -920,13 +920,19 @@ def _trusted_path() -> Path:
     return cfgmod.config_path().parent / "trusted.json"
 
 
-def _trusts(root: Path) -> bool:
-    """Whether the person said so, of this folder or one it is in; asked if not."""
+def _trusted(root: Path) -> list[str] | None:
+    """The folders the person trusts, if this is one of them or in one; else None."""
     try:
         known = [str(p) for p in json.loads(_trusted_path().read_text(encoding="utf-8"))]
     except (OSError, ValueError, TypeError):
         known = []
-    if any(root == Path(k) or Path(k) in root.parents for k in known):
+    return None if any(root == Path(k) or Path(k) in root.parents for k in known) else known
+
+
+def _trusts(root: Path) -> bool:
+    """Whether the person said so, of this folder or one it is in; asked if not."""
+    known = _trusted(root)
+    if known is None:
         return True
     wide = root == Path.home() or root in Path.home().parents
     print(f"hearth will work in {root}" + (
@@ -964,6 +970,15 @@ def _code_mode(args: argparse.Namespace) -> int:
         return 2
     if not prompt and not hasattr(args, "agent") and not _trusts(root):
         return 1
+    # `hearth -p` without --yolo works only where the person has said they trust
+    # the folder — asked before anything is started.
+    if prompt and not getattr(args, "yolo", False) and _trusted(root) is not None:
+        wide = root == Path.home() or root in Path.home().parents
+        print(f"hearth -p changes files only in a folder you trust; {root} is " + (
+            "all you have, which is never trusted once and for all: use a project's folder"
+            if wide else "not one: run `hearth` there once and say so")
+            + " (or add --yolo, which also runs commands and uses the web)", file=sys.stderr)
+        return 1
     if hasattr(args, "agent"):
         cfg = cfgmod.load()  # come back to: what was said stays, whatever became of the engine
         base = _engine_ready(cfg, "coding", args.agent.model) or _admin_base(cfg)
@@ -974,11 +989,13 @@ def _code_mode(args: argparse.Namespace) -> int:
 
     from .code_agent import CodeAgent
     model = args.model or "coding"
-    # Non-interactive mode: one task, then exit. This is what makes the agent
-    # scriptable — usable from a Makefile, a git hook, or another agent — and
-    # it implies auto-approve because there is nobody at the terminal to ask.
+    # Non-interactive mode: one task, then exit, for a Makefile, a git hook or
+    # another agent. There is nobody to ask, so only what needs no asking is
+    # done: in a folder the person trusts, edits — but not to files that run by
+    # themselves — and no commands, no web. --yolo is all of it, unasked.
     if prompt:
-        agent = CodeAgent(str(root), base, model, auto=True,
+        yolo = bool(getattr(args, "yolo", False))
+        agent = CodeAgent(str(root), base, model, auto=yolo, unattended=not yolo,
                           max_rounds=args.max_rounds, quiet=bool(args.quiet))
         out = agent.ask(prompt)
         if args.quiet and out:
@@ -1743,6 +1760,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_code, model=None, path=".", yolo=False, max_rounds=60)
     p.add_argument("-p", "--prompt", help=argparse.SUPPRESS)
     p.add_argument("-q", "--quiet", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--yolo", action="store_true", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="cmd", prog="hearth", metavar="command", help=argparse.SUPPRESS, required=False)
 
     def group(name: str, what: str):
@@ -1840,7 +1858,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("code", description="The coding agent, as plain `hearth`, for a folder: it reads, and asks "
                                            "before it changes a file, runs a command or goes to the web.")
     s.add_argument("path", nargs="?", default=".", help="the folder (default: this one)")
-    s.add_argument("-p", "--prompt", help="one task, without asking; its answer, and exit")
+    s.add_argument("-p", "--prompt", help="one task, without asking, and its answer: edits in a trusted "
+                                          "folder, no commands or web unless --yolo")
     s.add_argument("-q", "--quiet", action="store_true", help="with -p: only the final answer, no tool trace")
     s.add_argument("--model", help="role alias or model id (default: coding)")
     s.add_argument("--max-rounds", type=int, default=60,

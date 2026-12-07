@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`f55d0f8`](https://github.com/yumima/hearth/commit/f55d0f8) window: a reply can't put markup in the page
 - [`bda7a71`](https://github.com/yumima/hearth/commit/bda7a71) **docs:** the design for parity with Claude and Gemini, and the plan to get there
 - [`8cc92a4`](https://github.com/yumima/hearth/commit/8cc92a4) chat: no presence penalty on a request with tools
 
@@ -62,8 +63,8 @@ it. What was in use stays in use if that fails.
 
 | Command | What it does |
 |---|---|
-| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another |
-| `hearth -p "…"` | one task, without asking, and the answer; for scripts |
+| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another |
+| `hearth -p "…"` | one task and its answer, for scripts: in a folder you trust, it edits without asking — not files that run things by themselves (git config and hooks, `.envrc`, editor, CI and test settings) — and runs no commands and uses no web. `--yolo` does all of it unasked |
 | `hearth chat` | chat in the terminal, without files (`/chat` and `/code` go from one to the other) |
 | `hearth client` | the chat window, with the engine started. `client install` builds it and adds **Hearth** to the app menu, `client uninstall` takes it out; `client --help` has its own commands |
 | `hearth setup` | install the model that suits this computer, and natural voices |
