@@ -1,0 +1,164 @@
+{
+ "suite": "vision",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T12:20:27-08:00",
+ "seconds": 44.0,
+ "env": {
+  "commit": "79415e6",
+  "dirty": true,
+  "role": "vision",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02"
+ },
+ "tasks": [
+  {
+   "id": "receipt:0",
+   "passed": true,
+   "value": null,
+   "seconds": 2.9,
+   "detail": ""
+  },
+  {
+   "id": "receipt:1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "receipt:2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "bars:0",
+   "passed": true,
+   "value": null,
+   "seconds": 2.9,
+   "detail": ""
+  },
+  {
+   "id": "bars:1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.7,
+   "detail": ""
+  },
+  {
+   "id": "table:0",
+   "passed": true,
+   "value": null,
+   "seconds": 3.3,
+   "detail": ""
+  },
+  {
+   "id": "table:1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "table:2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.8,
+   "detail": ""
+  },
+  {
+   "id": "line:0",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "line:1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "sign:0",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "sign:1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "shapes:0",
+   "passed": true,
+   "value": null,
+   "seconds": 4.1,
+   "detail": ""
+  },
+  {
+   "id": "shapes:1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "form:0",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "form:1",
+   "passed": true,
+   "value": null,
+   "seconds": 3.4,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "baseline, MTP off",
+ "score": 1.0
+}

@@ -197,6 +197,6 @@ def test_sampling_and_options_are_qwens_own():
     assert catalog.sampling(MOE, True)["temperature"] == 1.0 and catalog.sampling(MOE, True)["top_p"] == 0.95
     no = catalog.sampling(MOE, False)
     assert (no["temperature"], no["top_p"], no["presence_penalty"]) == (0.7, 0.8, 1.5)
-    assert catalog.options(MOE) == {"draft_num_predict": 1, "num_batch": 2048}
+    assert catalog.options(MOE) == {"draft_num_predict": 0, "num_batch": 2048}
     assert catalog.sampling(BIT2, True) == {} and catalog.options("somebody/elses:1b") == {}
     assert catalog.splits(MOE) and not catalog.splits(BIT2)

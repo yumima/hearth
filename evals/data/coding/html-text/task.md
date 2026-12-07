@@ -1,0 +1,1 @@
+html_to_text in readable.py returns script and style contents as if they were text, and runs words together across block tags. Fix both: drop <script>/<style> contents, and put a newline at block boundaries (p, div, li, br, h1-h6, tr), collapsing runs of blank lines to one.

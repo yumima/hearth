@@ -1,0 +1,13 @@
+[
+ {"id": "harbor-growth", "q": "How many containers did the Port of Velmora handle in 2025, and how many the year before?", "doc": "harbor", "facts": ["4.2 million", "3.9 million"]},
+ {"id": "harbor-outage", "q": "Why were night operations at Velmora suspended, and for how long?", "doc": "harbor", "facts": ["eleven days", "crane"]},
+ {"id": "harbor-forecast", "q": "What does Velmora's 5 million container forecast depend on?", "doc": "harbor", "facts": ["rail link"]},
+ {"id": "bakery-starter", "q": "Where did the Rowe & Daughters sourdough starter come from?", "doc": "bakery", "facts": ["Tallinn"]},
+ {"id": "bakery-closed", "q": "When is Rowe & Daughters closed?", "doc": "bakery", "facts": ["Monday", "February"]},
+ {"id": "comet-orbit", "q": "How long is Comet Ilsen-Marr's orbit and who first observed it?", "doc": "comet", "facts": ["212 years", "Paula Ibarra"]},
+ {"id": "comet-colour", "q": "Why is Comet Ilsen-Marr green?", "doc": "comet", "facts": ["carbon monoxide"]},
+ {"id": "valve-pressures", "q": "At what pressures does the K7 valve open and close?", "doc": "valve", "facts": ["6.5 bar", "5.8 bar"]},
+ {"id": "valve-inspect", "q": "How often must the K7 valve be inspected?", "doc": "valve", "facts": ["2,000", "six months"]},
+ {"id": "choir-concert", "q": "How much did the Lindqvist choir's winter concert raise, and for whom?", "doc": "choir", "facts": ["3,140", "food bank"]},
+ {"id": "not-there", "q": "What year was the Port of Velmora founded?", "doc": "harbor", "facts": [], "unanswerable": true}
+]

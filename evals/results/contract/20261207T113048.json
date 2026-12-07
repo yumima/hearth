@@ -1,0 +1,136 @@
+{
+ "suite": "contract",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T11:30:48-08:00",
+ "seconds": 54.7,
+ "env": {
+  "commit": "56e4010",
+  "dirty": false,
+  "role": "fast_chat",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 1,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02"
+ },
+ "tasks": [
+  {
+   "id": "version",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": ""
+  },
+  {
+   "id": "json_schema",
+   "passed": true,
+   "value": null,
+   "seconds": 24.0,
+   "detail": ""
+  },
+  {
+   "id": "json_object",
+   "passed": true,
+   "value": null,
+   "seconds": 3.5,
+   "detail": ""
+  },
+  {
+   "id": "stop",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "tool_choice-none",
+   "passed": true,
+   "value": null,
+   "seconds": 5.7,
+   "detail": ""
+  },
+  {
+   "id": "tool_choice-named",
+   "passed": true,
+   "value": null,
+   "seconds": 3.5,
+   "detail": ""
+  },
+  {
+   "id": "tool_choice-required",
+   "passed": true,
+   "value": null,
+   "seconds": 3.2,
+   "detail": ""
+  },
+  {
+   "id": "max_tokens",
+   "passed": true,
+   "value": null,
+   "seconds": 1.2,
+   "detail": ""
+  },
+  {
+   "id": "usage-stream",
+   "passed": true,
+   "value": null,
+   "seconds": 0.5,
+   "detail": ""
+  },
+  {
+   "id": "no-web-unasked",
+   "passed": true,
+   "value": null,
+   "seconds": 2.9,
+   "detail": ""
+  },
+  {
+   "id": "think-level",
+   "passed": true,
+   "value": null,
+   "seconds": 6.6,
+   "detail": ""
+  },
+  {
+   "id": "think-unset-is-off",
+   "passed": true,
+   "value": null,
+   "seconds": 1.3,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "",
+ "score": 1.0
+}

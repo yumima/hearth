@@ -1,0 +1,1 @@
+merge_results in search.py should merge result lists from several providers: interleaved as its docstring says (first of each list, then second of each, ...), dropping later duplicates by URL (ignoring a trailing slash, the scheme and a leading www.), at most `limit`. It currently only concatenates. Implement it.

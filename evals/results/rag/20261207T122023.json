@@ -1,0 +1,396 @@
+{
+ "suite": "rag",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T12:20:23-08:00",
+ "seconds": 3.6,
+ "env": {
+  "commit": "79415e6",
+  "dirty": true,
+  "role": "embedding",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "nomic-embed-text",
+  "context": 8192,
+  "ollama": "0.40.21",
+  "sampling": {
+   "think": {},
+   "no_think": {}
+  },
+  "options": {},
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02"
+ },
+ "tasks": [
+  {
+   "id": "top5:port-2025",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:port-2025",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:port-crane",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:port-crane",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:port-channel",
+   "passed": false,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "top 5: harbor-port-karst.md, velmora-rail.md, valve-k7.md, valve-k9.md, valve-k5.md"
+  },
+  {
+   "id": "top1:port-channel",
+   "passed": false,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "top 5: harbor-port-karst.md, velmora-rail.md, valve-k7.md, valve-k9.md, valve-k5.md"
+  },
+  {
+   "id": "top5:rail-tunnel",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:rail-tunnel",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:rail-delay",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:rail-delay",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:rail-opening",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:rail-opening",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:bakery-starter",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:bakery-starter",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:bakery-oven",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:bakery-oven",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:bakery-closed",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:bakery-closed",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:bakery-cake",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:bakery-cake",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:comet-who",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:comet-who",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:comet-colour",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top1:comet-colour",
+   "passed": false,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top5:k7-open",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:k7-open",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:k7-spring",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top1:k7-spring",
+   "passed": false,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top5:k9-interval",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:k9-interval",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:choir-when",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top1:choir-when",
+   "passed": false,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top5:choir-conductor",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top1:choir-conductor",
+   "passed": false,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 2"
+  },
+  {
+   "id": "top5:tomato-rot",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:tomato-rot",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:compost-temp",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:compost-temp",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:tax-jan",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:tax-jan",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:car-sold",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:car-sold",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:lisbon-flight",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:lisbon-flight",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:lisbon-hotel",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:lisbon-hotel",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:dal-water",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:dal-water",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:chain-stretch",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:chain-stretch",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top5:ghost-shift",
+   "passed": true,
+   "value": null,
+   "seconds": 0.14,
+   "detail": "rank 1"
+  },
+  {
+   "id": "top1:ghost-shift",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": "rank 1"
+  }
+ ],
+ "trials": 1,
+ "note": "baseline, MTP off",
+ "score": 0.8846153846153846
+}

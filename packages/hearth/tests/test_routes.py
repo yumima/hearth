@@ -390,7 +390,7 @@ def test_qwen4_gets_its_makers_sampling_under_the_requests_own():
     client.post("/v1/chat/completions", json={"model": "primary_chat", "think": False, "temperature": 0.1,
                                                "messages": [{"role": "user", "content": "hi"}]})
     sent = backend.last_payload
-    assert sent["_options"]["presence_penalty"] == 1.5 and sent["_options"]["draft_num_predict"] == 1
+    assert sent["_options"]["presence_penalty"] == 1.5 and sent["_options"]["draft_num_predict"] == 0
     assert sent["temperature"] == 0.1  # the request's own, which the backend lays over _options
     client.post("/v1/chat/completions", json={"model": "primary_chat", "think": True,
                                                "messages": [{"role": "user", "content": "hi"}]})
@@ -426,7 +426,7 @@ def test_warm_chat_loads_a_model_with_its_fixed_options(monkeypatch, tmp_path):
 
     monkeypatch.setattr(v1.httpx, "AsyncClient", FakeClient)
     asyncio.run(v1._warm_chat(cfg))
-    assert sent["options"] == {"draft_num_predict": 1, "num_batch": 2048, "num_ctx": 65536}
+    assert sent["options"] == {"draft_num_predict": 0, "num_batch": 2048, "num_ctx": 65536}
 
 
 def test_a_model_with_fixed_options_always_takes_the_native_path():

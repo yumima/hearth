@@ -13,9 +13,9 @@
    "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
    "license": "Apache-2.0",
    "vision": true,
-   "tested": "42 tokens/s, 1066 a second reading a 21K prompt, 64K context; RTX 5070 Ti Laptop 12 GB + 32 GB RAM",
+   "tested": "43-46 tokens/s (MTP off), 1,470 a second reading a 12K prompt, 64K context; RTX 5070 Ti Laptop 12 GB + 32 GB RAM",
    "options": {
-    "draft_num_predict": 1,
+    "draft_num_predict": 0,
     "num_batch": 2048
    },
    "sampling": {

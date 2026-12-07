@@ -1,0 +1,1 @@
+store.py's open_db must also work on databases made by older versions, whose notes table has no `pinned` column. Add a migration in open_db that adds pinned (INTEGER, default 0) when it is missing; running it twice must be harmless.
