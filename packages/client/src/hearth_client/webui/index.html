@@ -706,17 +706,31 @@ Words they have met before (use them freely): ${known.join(", ")}.` : ""}`;
 // single-braced run of words as a target-language phrase too.
 function normBraces(s){ return s.replace(/(^|[^{])\{([\p{L}][\p{L}\p{M}' .,!?¿¡-]{0,60})\}(?!\})/gu, "$1{{$2}}"); }
 function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
+// inlineMd takes text that escapeHtml has already escaped. Every element it
+// makes is put aside as a placeholder (\u0000n\u0000) the moment it is made, so
+// no later pattern ever runs over markup — a URL can't eat an attribute's
+// closing quote — and the placeholders go back in at the end. Placeholder
+// characters never match a URL or a {{phrase}}.
 function inlineMd(s){
-  // Transform outside inline code only, so `{{x}}` in code stays literal.
-  return s.split(/(`[^`]+`)/g).map((part, i) => {
-    if (i % 2) return `<code class="inline">${part.slice(1, -1)}</code>`;
-    part = normBraces(part).replace(/\{\{([^{}]+?)\}\}/g, (_, t) => `<span class="tl" data-say="${t}" title="Click to hear it">${t}</span>`);
-    part = part.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    part = part.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-    part = part.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-    part = part.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
-    return part;
+  const made = [];
+  const keep = html => `\u0000${made.push(html) - 1}\u0000`;
+  const emph = t => t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  const out = s.replace(/\u0000/g, "").split(/(`[^`]+`)/g).map((part, i) => {
+    if (i % 2) return keep(`<code class="inline">${part.slice(1, -1)}</code>`);
+    part = normBraces(part).replace(/\{\{([^{}\u0000]+?)\}\}/g, (_, t) => keep(`<span class="tl" data-say="${t}" title="Click to hear it">${t}</span>`));
+    // A link is one piece, its text included: no link inside it, no bold across its edge.
+    part = part.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s\u0000]+)\)/g, (_, t, u) => keep(`<a href="${u}" target="_blank" rel="noopener">${emph(t)}</a>`));
+    // A bare URL ends before markdown and the punctuation that ends a sentence.
+    part = part.replace(/(^|[\s(])(https?:\/\/[^\s<)*\u0000]+)/g, (_, pre, u) => {
+      const tail = u.match(/(?:[.,;:!?]|&#39;|&quot;)*$/)[0];   // quotes arrive escaped
+      u = u.slice(0, u.length - tail.length);
+      return pre + keep(`<a href="${u}" target="_blank" rel="noopener">${u}</a>`) + tail;
+    });
+    return emph(part);
   }).join("");
+  let html = out;
+  while (html.includes("\u0000")) html = html.replace(/\u0000(\d+)\u0000/g, (_, n) => made[+n]);
+  return html;
 }
 function _tableCells(line){
   const t = line.trim().replace(/^\|/, "").replace(/\|$/, "");

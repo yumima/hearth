@@ -15,10 +15,13 @@ configured the loop runs once → it's a plain streaming chat.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import inspect
 import io
 import json
 import os
+import re
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -95,6 +98,23 @@ def _index_html() -> str | None:
         return resources.files("hearth_client").joinpath("webui/index.html").read_text(encoding="utf-8")
     except (FileNotFoundError, OSError, ModuleNotFoundError):
         return None
+
+
+def _csp(html: str) -> str:
+    """The page's Content-Security-Policy: only its own inline script runs (pinned
+    by hash), so markup that slips into a rendered reply can't run code: no
+    injected <script>, no on…= handler, no javascript: URL. Requests go to this
+    server only; images and audio may also be data: or blob: (pasted images, the
+    microphone worklet)."""
+    hashes = " ".join(
+        "'sha256-" + base64.b64encode(hashlib.sha256(m.encode()).digest()).decode() + "'"
+        for m in re.findall(r"<script(?![^>]*\bsrc)[^>]*>(.*?)</script>", html, re.S))
+    return ("default-src 'self'; "
+            f"script-src 'self' {hashes} blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' data: blob:; "
+            "connect-src 'self'; worker-src 'self' blob:; "
+            "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 def _build_host(cfg: cfgmod.Config):
@@ -348,7 +368,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if html is None:
             return HTMLResponse("<h1>Hearth</h1><p>UI asset missing from this install.</p>",
                                 status_code=500)
-        return HTMLResponse(html)
+        return HTMLResponse(html, headers={"Content-Security-Policy": _csp(html)})
 
     @app.post("/api/shutdown", include_in_schema=False)
     async def shutdown() -> JSONResponse:

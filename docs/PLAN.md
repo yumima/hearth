@@ -32,7 +32,7 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | ID | Item | Status |
 |---|---|---|
 | 1.6 | allow_localhost false in the live config | done (config; verified) |
-| 1.19 | Window renderer: escape while tokenizing, no regex over generated HTML; strict CSP | todo |
+| 1.19 | Window renderer: escape while tokenizing, no regex over generated HTML; strict CSP | done |
 | 1.20 | `hearth -p`: trusted folder required; shell and web off unless `--yolo` | todo |
 | 1.21 | Re-ask for `.git/**`, hooks, rc/config, `conftest.py`, `.envrc`; "always" per file | todo |
 | 1.22 | SSRF: connect to the validated IP; block all non-global addresses; client `web` server too | todo |
