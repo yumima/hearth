@@ -32,10 +32,10 @@ import uuid
 from pathlib import Path
 
 from . import paths
-from .code_agent import CodeAgent
+from .code_agent import MODES, CodeAgent
 
 TOKEN_HEADER = "x-hearth-agent-token"
-_ANSWERS = {"y": "y", "yes": "y", "a": "a", "always": "a", "n": "n", "no": "n"}
+_ANSWERS = {"y": "y", "yes": "y", "a": "a", "always": "a", "p": "p", "project": "p", "n": "n", "no": "n"}
 
 
 def folder() -> Path:
@@ -93,11 +93,11 @@ class Session(CodeAgent):
         if q is not None:
             q.put({"type": kind, **({"text": text} if text else {}), **data})
 
-    def _prompt(self, what: str, shown: str, always_is: str | None) -> str:
+    def _prompt(self, what: str, shown: str, always_is: str | None, keep: str = "") -> str:
         aid = uuid.uuid4().hex[:12]
         done, answer = threading.Event(), []
         self._pending[aid] = (done, answer)
-        self._out("approval", what, id=aid, shown=shown, always=always_is)
+        self._out("approval", what, id=aid, shown=shown, always=always_is, keep=keep)
         try:
             while not done.wait(0.25):
                 if self._stop.is_set():
@@ -161,7 +161,8 @@ class Session(CodeAgent):
         return super().ask(user_text, images)
 
     def settings(self) -> dict:
-        return {"model": self.model, "auto": self.auto, "unattended": self.unattended, "max_rounds": self.max_rounds}
+        return {"model": self.model, "auto": self.auto, "mode": self.mode, "unattended": self.unattended,
+                "max_rounds": self.max_rounds}
 
     def undo(self) -> str:
         n = len(self.checkpoints)
@@ -175,7 +176,7 @@ class Session(CodeAgent):
 
     def summary(self) -> dict:
         return {"id": self.id, "root": str(self.root), "model": self.model, "title": self.title,
-                "auto": self.auto, "unattended": self.unattended, "created": self.created,
+                "auto": self.auto, "mode": self.mode, "unattended": self.unattended, "created": self.created,
                 "messages": len(self.messages) - 1, "busy": self.busy}
 
 
@@ -279,6 +280,8 @@ class Sessions:
                     auto=bool(head.get("auto")), unattended=bool(head.get("unattended")),
                     max_rounds=int(head.get("max_rounds") or 60))
         s.created = head.get("created") or s.created
+        if head.get("mode") in MODES:
+            s._mode = head["mode"]  # as it was, no note: the conversation already says so
         s.messages += msgs
         s._saved = len(s.messages)
         s.checkpoints = [(c, at + 1) for c, at in head.get("checkpoints", [])]

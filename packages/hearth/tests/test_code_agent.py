@@ -193,9 +193,9 @@ def test_always_is_for_that_and_for_this_session(tmp_path, monkeypatch):
         assert "created" in a._exec_tool("write_file", {"path": name, "content": "y"})
     assert len(asked) == 1  # edits
     for _ in range(2):
-        assert "[exit 0]" in _inside(a._exec_tool("run_shell", {"command": "echo hi"}))
+        assert "[exit 0]" in _inside(a._exec_tool("run_shell", {"command": "touch t"}))
     assert len(asked) == 2  # that command…
-    assert _inside(a._exec_tool("run_shell", {"command": "echo hi; echo more"})) == "DENIED by user"  # …and no other
+    assert _inside(a._exec_tool("run_shell", {"command": "touch t; touch u"})).startswith("DENIED by user")  # …and no other
     b, asked2 = _asking(tmp_path, monkeypatch, "n")
     assert b._exec_tool("write_file", {"path": "d", "content": "y"}) == "DENIED by user"
 
