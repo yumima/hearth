@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`30bd489`](https://github.com/yumima/hearth/commit/30bd489) release prep: the window says local, evals tidy up after themselves, R.1 suites
 - [`c104e46`](https://github.com/yumima/hearth/commit/c104e46) agent: permission rules, modes and plan mode (2.8, 2.10); harness parity measured (M0.8)
 - [`e97106d`](https://github.com/yumima/hearth/commit/e97106d) agent: checkpoints and /undo, --resume, JSON output, pictures (2.6, 2.16)
 - [`8c19604`](https://github.com/yumima/hearth/commit/8c19604) agent: tasks, multi_edit with read-before-edit, ripgrep search (2.3, 2.4, 2.7)

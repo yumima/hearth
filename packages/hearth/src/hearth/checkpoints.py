@@ -131,7 +131,8 @@ def _prune(root: Path) -> None:
     """The newest KEEP checkpoints stay; older refs go (and their objects, at a gc)."""
     refs = _git(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/hearth/").split()
     if len(refs) > KEEP:
-        _git(root, "update-ref", "--stdin", input="".join(f"delete {r}\n" for r in refs[KEEP:]))
+        # NUL-separated: no newline for Windows' text mode to turn into \r\n
+        _git(root, "update-ref", "--stdin", "-z", input="".join(f"delete {r}\0\0" for r in refs[KEEP:]))
         try:
             _git(root, "gc", "--auto", "--quiet")
         except Unavailable:

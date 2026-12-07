@@ -7,6 +7,7 @@ and Origin, 200 for 127.0.0.1)."""
 
 from __future__ import annotations
 
+import json
 import asyncio
 import importlib
 import sys
@@ -55,7 +56,7 @@ def test_comfyui_is_started_with_the_guard(tmp_path, monkeypatch):
     cfg = comfy_supervisor.guard_config()
     node = tmp_path / "comfyui" / "custom_nodes" / "hearth_host_guard" / "__init__.py"
     assert "hearth_host_guard" in node.read_text() and "custom_nodes: custom_nodes" in cfg.read_text()
-    assert str(tmp_path / "comfyui") in cfg.read_text()
+    assert json.dumps(str(tmp_path / "comfyui")) in cfg.read_text()  # quoted, as YAML (Windows' \ escaped)
 
     started = []
     monkeypatch.setattr(comfy_supervisor, "_resolve_dir", lambda: tmp_path)
