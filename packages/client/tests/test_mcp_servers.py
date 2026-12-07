@@ -29,3 +29,43 @@ def test_rag_chunk_boundaries():
     big = rag._chunk("word " * 600)            # well over CHUNK_CHARS
     assert len(big) >= 2
     assert all(c.strip() for c in big)         # no empty/whitespace chunks
+
+
+def test_web_fetch_connects_where_the_check_said(monkeypatch):
+    """DNS rebinding: a name that is public to the check and 127.0.0.1 to the
+    connection must not reach what listens on loopback."""
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("content-length", "6")
+            self.end_headers()
+            self.wfile.write(b"secret")
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    real, answers = socket.getaddrinfo, ["93.184.215.14", "127.0.0.1"]
+
+    def fake(host, *a, **k):
+        name = host.decode() if isinstance(host, bytes) else str(host)
+        if name.endswith(".test"):
+            return real(answers.pop(0) if len(answers) > 1 else answers[0], *a, **k)
+        return real(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    try:
+        r = web._do_fetch(f"http://rebind.test:{srv.server_address[1]}/")
+    finally:
+        srv.shutdown()
+    assert "secret" not in str(r) and "error" in r
+
+
+def test_web_only_public_addresses():
+    for h in ["100.64.1.1", "192.0.2.1", "::ffff:127.0.0.1", "fd00::1"]:
+        assert web._host_is_blocked(h) is True, h
