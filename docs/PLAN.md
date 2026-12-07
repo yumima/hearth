@@ -50,7 +50,7 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | 1.2 | Window drops its `web` server (found by module) when the engine's tools are on | done |
 | 1.3 | One budget for all of an answer's tool results (60% of the window; the last that fits shrunk, fenced), page size the model can lower but not raise | done |
 | 1.4 | After the last round of calls, one round with no engine tools that answers from what was found (a client's own calls still go back to it; length kept; a dropped call said) | done |
-| 1.7 | nomic prefixes + re-index | todo |
+| 1.7 | nomic task prefixes (search_document / search_query); vectors made another way are made again from the stored text, per chunk, in committed batches (a slice per search, the rest at index); out-of-bounds rows deleted | done |
 | 1.8 | Images keep thinking | todo |
 | 1.9 | Thinking levels by default | todo |
 | 1.10 | Default system prompt (window, `hearth chat`) | todo |
