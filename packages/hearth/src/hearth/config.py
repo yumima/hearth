@@ -322,6 +322,66 @@ def load(create: bool = True) -> Config:
     )
 
 
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def previous_roles_path(config_file: Path | None = None) -> Path:
+    return (config_file or config_path()).with_name("roles.previous.yaml")
+
+
+def remember_roles(cfg: Config) -> None:
+    """Before a person's change to the roles (`hearth model use`, a model
+    install, a role set over the admin API): what they are, for
+    `hearth model rollback`. Once per change, not per save, so a change that
+    saves several times is undone whole."""
+    from . import paths
+    roles = cfg.to_yaml_dict().get("roles") or {}
+    if roles:
+        p = previous_roles_path(cfg.path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        paths.write_private(p, yaml.safe_dump(roles, sort_keys=False))
+
+
+def previous_roles(cfg: Config) -> tuple[dict[str, RoleBinding] | None, str]:
+    """(the roles before the last change, "") or (None, why not)."""
+    try:
+        raw = yaml.safe_load(previous_roles_path(cfg.path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "nothing to roll back to: the roles haven't changed since hearth began keeping them"
+    except (OSError, yaml.YAMLError) as e:
+        return None, f"the saved roles can't be read ({e})"
+    if not isinstance(raw, dict) or not raw:
+        return None, "the saved roles can't be read (not a list of roles)"
+    out = {}
+    for name, r in raw.items():
+        if not isinstance(r, dict) or not r.get("model"):
+            return None, f"the saved roles can't be read (role {name!r} names no model)"
+        try:
+            out[name] = RoleBinding(model=str(r["model"]), backend=str(r.get("backend") or "ollama"),
+                                    context=int(r.get("context") or 0))
+        except (TypeError, ValueError):
+            return None, f"the saved roles can't be read (role {name!r})"
+    return out, ""
+
+
+def drift(cfg: Config) -> list[tuple[str, object, object, bool]]:
+    """Settings that differ from hearth's defaults: (key, live, default, risky).
+    Roles, backends and keys are this machine's own and not listed; `risky`
+    marks a difference that widens what can reach hearth or what it reaches."""
+    live, dflt = cfg.to_yaml_dict(), default_config().to_yaml_dict()
+    out = []
+    for section in ("bind", "search"):
+        for k, v in (live.get(section) or {}).items():
+            if "key" in k:
+                continue
+            d = (dflt.get(section) or {}).get(k)
+            if v != d:
+                risky = (section, k) in (("search", "allow_localhost"),) and bool(v) or \
+                        (section, k) == ("bind", "host") and v not in LOOPBACK
+                out.append((f"{section}.{k}", v, d, risky))
+    return out
+
+
 def save(cfg: Config) -> Path:
     p = cfg.path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)

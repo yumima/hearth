@@ -37,7 +37,7 @@ def _admin_base(cfg: cfgmod.Config) -> str:
     return f"http://{cfg.bind_host}:{cfg.bind_port}"
 
 
-_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+_LOOPBACK = cfgmod.LOOPBACK
 
 
 def _pid_path() -> Path:
@@ -742,6 +742,7 @@ def cmd_model_use(args: argparse.Namespace) -> int:
         return 2
     if not args.roles and provider == ollama and args.context is None:
         return _run_job("model", args.model, args.anyway)
+    cfgmod.remember_roles(cfg)  # once, before all the roles change: rollback undoes the whole of it
     return max(_bind(cfg, role, args.model, provider, args.context) for role in (args.roles or CHAT_ROLES))
 
 
@@ -776,7 +777,7 @@ def _bind(cfg: cfgmod.Config, role: str, model: str, backend: str, ctx_arg: int 
     try:
         r = httpx.put(
             f"{base}/admin/roles/{role}",
-            json={"model": model, "backend": backend,
+            json={"model": model, "backend": backend, "remember": False,
                   "context": int(ctx_arg or 0)}, timeout=3.0,
         )
     except httpx.HTTPError:
@@ -1110,11 +1111,86 @@ def cmd_status(args: argparse.Namespace) -> int:
                   "they leave this machine.")
     except httpx.HTTPError:
         pass
+    builds = _model_builds(cfg)
+    if builds:
+        print()
+        for line in builds:
+            print(line)
+    differs = cfgmod.drift(cfg)
+    if differs:
+        print("\nsettings changed from hearth's defaults:")
+        for key, live, dflt, risky in differs:
+            print(f"  {'⚠ ' if risky else '  '}{key}: {live!r} (default {dflt!r})")
     warnings = _placement_warnings(cfg)
     if warnings:
         print()
         for w in warnings:
             print(w)
+    return 0
+
+
+def _model_builds(cfg) -> list[str]:
+    """For each model a role uses: is it the build hearth tested (its digest,
+    catalog.json), another build of the same name, or not installed."""
+    out = []
+    seen = set()
+    for b in cfg.backends.values():
+        if b.type != "ollama":
+            continue
+        try:
+            tags = httpx.get(f"{b.base_url}/api/tags", timeout=3.0).json().get("models", [])
+        except (httpx.HTTPError, ValueError):
+            continue
+        have = {t.get("name"): t.get("digest", "") for t in tags}
+        for r in cfg.roles.values():
+            if r.backend != b.name or r.model in seen:
+                continue
+            seen.add(r.model)
+            name = r.model if ":" in r.model else r.model + ":latest"
+            want = catalog.digest_of(r.model)
+            got = have.get(name, have.get(r.model))
+            if got is None:
+                out.append(f"  ⚠ {r.model}: not installed (`hearth model install {r.model}`)")
+            elif want and got != want:
+                out.append(f"  ⚠ {r.model}: not the build hearth tested ({got[:12]}, tested {want[:12]})")
+            elif want:
+                out.append(f"  ✓ {r.model}: the build hearth tested ({got[:12]})")
+    return out
+
+
+def cmd_model_rollback(args: argparse.Namespace) -> int:
+    """The roles as they were before they last changed, all of them (run it
+    again to undo)."""
+    cfg = cfgmod.load()
+    prev, why = cfgmod.previous_roles(cfg)
+    if prev is None:
+        print(why)
+        return 1
+    gone = sorted({r.backend for r in prev.values()} - set(cfg.backends))
+    if gone:
+        print(f"can't roll back: the roles then used provider {', '.join(gone)}, which is no longer set up "
+              f"(`hearth provider add` it again first)", file=sys.stderr)
+        return 1
+    if prev == cfg.roles:
+        print("the roles are already as they were before the last change")
+        return 0
+    cfgmod.remember_roles(cfg)  # what they are now: a second rollback comes back here
+    for role in sorted(set(cfg.roles) | set(prev)):
+        old, new = cfg.roles.get(role), prev.get(role)
+        if old != new:
+            print(f"{role}: {old.model if old else '(none)'} -> "
+                  f"{(new.model + ' (' + new.backend + (f', context {new.context}' if new.context else '') + ')') if new else '(none)'}")
+    cfg.roles = dict(prev)
+    cfgmod.save(cfg)
+    try:
+        r = httpx.post(f"{_admin_base(cfg)}/admin/roles/reload", timeout=5.0)
+        print("(applied to the running engine)" if r.is_success
+              else f"warning: saved, but the running engine refused it (HTTP {r.status_code}); restart it to apply")
+    except httpx.HTTPError:
+        print("(the engine isn't running: this applies when it starts)")
+    for line in _model_builds(cfg):
+        if "not installed" in line:
+            print(line)
     return 0
 
 
@@ -1769,7 +1845,7 @@ AI on your own computer.
   hearth client               the chat window; `client install` puts it in the app menu
 
   hearth setup                the model that suits this computer, and natural voices
-  hearth model …              list · suggest · install · use · remove
+  hearth model …              list · suggest · install · use · rollback · remove
   hearth voice …              list · install · remove
   hearth provider …           list · add · remove: cloud or other servers
 
@@ -1837,6 +1913,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--anyway", action="store_true", help="use it although it changed, or failed a check")
     s.add_argument("--download-only", action="store_true", help="neither check nor use it")
     s.set_defaults(func=cmd_model_install)
+    m.add_parser("rollback", help="the roles' models as they were before the last change (again to undo)"
+                 ).set_defaults(func=cmd_model_rollback)
     s = m.add_parser("use", help="which model answers (the chat and the agent, or --for a role)")
     s.add_argument("model")
     s.add_argument("--for", dest="roles", action="append", choices=cfgmod.ROLE_NAMES, metavar="ROLE",

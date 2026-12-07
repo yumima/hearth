@@ -162,10 +162,25 @@ async def put_role(role: str, request: Request):
         return JSONResponse({"error": "'context' must be an integer"}, 400)
     if context < 0:
         return JSONResponse({"error": "'context' must be >= 0"}, 400)
+    if body.get("remember", True):  # the CLI, applying what it saved, says false
+        cfgmod.remember_roles(cfg)
     cfg.roles[role] = cfgmod.RoleBinding(model=model, backend=backend, context=context)
     cfgmod.save(cfg)
     return {"role": role, "model": model, "backend": backend, "context": context,
             "remote": cfg.role_is_remote(role)}
+
+
+@router.post("/roles/reload")
+async def reload_roles(request: Request):
+    """Take the roles from config.yaml, all at once (`hearth model rollback`
+    saved them there). A role on a provider the engine doesn't have is refused."""
+    cfg = _cfg(request)
+    disk = cfgmod.load()
+    bad = [n for n, r in disk.roles.items() if r.backend not in cfg.backends]
+    if bad:
+        return JSONResponse({"error": "no such provider for " + ", ".join(bad)}, 400)
+    cfg.roles = dict(disk.roles)
+    return {"roles": {n: {"model": r.model, "backend": r.backend, "context": r.context} for n, r in cfg.roles.items()}}
 
 
 # ── setting up: models and voices (provision.py) ──────────────────────────────

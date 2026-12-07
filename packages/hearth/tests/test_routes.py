@@ -474,3 +474,16 @@ def test_a_remote_role_does_not_claim_ollamas_window():
     cfg.roles["primary_chat"].backend, cfg.roles["primary_chat"].context = "cloud", 0
     assert _role_context(cfg, "primary_chat") is None
     assert _role_context(cfg, "fast_chat")  # an Ollama role: its window
+
+
+def test_roles_reload_from_disk(tmp_path, monkeypatch):
+    from hearth import config as cfgmod
+    p = tmp_path / "config.yaml"
+    monkeypatch.setenv("HEARTH_CONFIG", str(p))
+    disk = cfgmod.default_config()
+    disk.path = p
+    disk.roles["primary_chat"] = cfgmod.RoleBinding(model="from-disk", backend="ollama")
+    cfgmod.save(disk)
+    client, _ = _client()
+    assert client.post("/admin/roles/reload").json()["roles"]["primary_chat"]["model"] == "from-disk"
+    assert client.app.state.cfg.roles["primary_chat"].model == "from-disk"
