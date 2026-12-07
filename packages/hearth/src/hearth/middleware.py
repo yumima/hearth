@@ -24,6 +24,7 @@ check here.
 
 from __future__ import annotations
 
+import hmac
 from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers
@@ -83,7 +84,7 @@ class SecurityMiddleware:
         if self.api_key is not None:
             auth = headers.get("authorization", "")
             token = auth[7:] if auth.lower().startswith("bearer ") else ""
-            if token != self.api_key:
+            if not hmac.compare_digest(token.encode(), self.api_key.encode()):  # in constant time
                 await self._reject(scope, receive, send, 401, "invalid api key", "unauthorized")
                 return
 

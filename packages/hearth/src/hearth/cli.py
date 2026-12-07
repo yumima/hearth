@@ -109,7 +109,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                                      lambda: _systemctl("is-active", "--quiet", _UNIT_NAME) == 0
                                      or _unit_is("activating"))
     elif cfg.bind_host not in _LOOPBACK:
-        print("an address others can reach is for `hearth serve --unsafe-bind --api-key …`", file=sys.stderr)
+        print("an address others can reach is for `hearth serve --unsafe-bind` with a key in HEARTH_API_KEY", file=sys.stderr)
         return 2
     # This interpreter, as it was called: not _hearth_exec_argv(), which keeps
     # the launcher link — starting the engine must not change what is installed.
@@ -136,20 +136,34 @@ def _unit_is(state: str) -> bool:
     return r.stdout.strip() == state
 
 
+def _api_key(args: argparse.Namespace) -> str | None:
+    """The key for an engine others can reach (--unsafe-bind): from the
+    environment, where other accounts can't read it; on the command line it is in
+    every process listing, which is said. A loopback engine takes none, even with
+    HEARTH_API_KEY set: hearth's own tools don't send one."""
+    if args.api_key:
+        print("note: a key given with --api-key can be read by other accounts here (ps); "
+              "HEARTH_API_KEY keeps it out of sight", file=sys.stderr)
+    if not getattr(args, "unsafe_bind", False):
+        return args.api_key or None
+    return args.api_key or os.environ.get("HEARTH_API_KEY") or None
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     """The engine itself, in the foreground: what a service runs."""
+    paths.make_private()
     cfg = cfgmod.load()
     if args.bind:
         host, _, port = args.bind.rpartition(":")
         cfg.bind_host, cfg.bind_port = host or cfg.bind_host, int(port)
 
     allow_any_host = bool(args.unsafe_bind)
-    api_key = args.api_key
+    api_key = _api_key(args)
     if allow_any_host and not api_key:
-        print("--unsafe-bind requires --api-key (off-loopback exposure)", file=sys.stderr)
+        print("--unsafe-bind requires a key: HEARTH_API_KEY (or --api-key, which others here can see)", file=sys.stderr)
         return 2
     if cfg.bind_host not in _LOOPBACK and not allow_any_host:
-        print(f"{cfg.bind_host} can be reached by others: that takes --unsafe-bind and --api-key", file=sys.stderr)
+        print(f"{cfg.bind_host} can be reached by others: that takes --unsafe-bind and a key in HEARTH_API_KEY", file=sys.stderr)
         return 2
 
     import uvicorn
@@ -948,9 +962,8 @@ def _trusts(root: Path) -> bool:
     if not wide:  # home is asked for each time, and does not answer for what is in it
         p = _trusted_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps([*known, str(root)], indent=1), encoding="utf-8")
-        tmp.replace(p)
+        # which folders an agent may change without asking: the owner's to say
+        paths.write_private(p, json.dumps([*known, str(root)], indent=1))
     return True
 
 
@@ -1788,8 +1801,8 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--no-manage", action="store_true", help="don't start/stop Ollama")
         s.add_argument("--log-level", default="info")
         if name == "serve":
-            s.add_argument("--unsafe-bind", action="store_true", help="allow non-loopback Host (requires --api-key)")
-            s.add_argument("--api-key", help="bearer token required when --unsafe-bind")
+            s.add_argument("--unsafe-bind", action="store_true", help="allow non-loopback Host (requires a key: HEARTH_API_KEY or --api-key)")
+            s.add_argument("--api-key", help="bearer token required when --unsafe-bind (HEARTH_API_KEY keeps it out of the process list)")
         else:
             s.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how apps say it
         s.set_defaults(func=func)

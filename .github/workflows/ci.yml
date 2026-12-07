@@ -33,8 +33,8 @@ jobs:
       PYTHONUTF8: "1"
       PYTHONFAULTHANDLER: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
       - name: The lock file is current
@@ -75,8 +75,8 @@ jobs:
       PYTHONUTF8: "1"
       UV_PYTHON: "3.12"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
       - name: Everything a release needs has a wheel for this system, and works
         run: |
           python3 tools/release.py out || python tools/release.py out
@@ -117,8 +117,8 @@ jobs:
       PYTHONUTF8: "1"
       UV_PYTHON: "3.12"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
       - name: Install with Ollama, get a model, ask it, remove everything
         run: |
           uv sync --frozen --package hearth --extra dev

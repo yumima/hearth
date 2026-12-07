@@ -390,7 +390,7 @@ def test_others_do_not_reach_it_without_a_key(engine, host, monkeypatch, capsys)
     cfg.bind_host = host
     monkeypatch.setattr(cli.cfgmod, "load", lambda *a, **k: cfg)
     monkeypatch.setattr(cli, "_listen_socket", lambda *a: pytest.fail("listened"))
-    assert cli.main(["serve"]) == 2 and "--api-key" in capsys.readouterr().err
+    assert cli.main(["serve"]) == 2 and "HEARTH_API_KEY" in capsys.readouterr().err
 
 
 def test_a_service_may_have_an_address_others_can_reach(engine, conf, monkeypatch, capsys):

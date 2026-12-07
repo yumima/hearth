@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`f4abc88`](https://github.com/yumima/hearth/commit/f4abc88) window: the model's file tools see a folder, not the whole home
 - [`2cca424`](https://github.com/yumima/hearth/commit/2cca424) cli: the help test knows a command can have a hyphen
 - [`75800dd`](https://github.com/yumima/hearth/commit/75800dd) comfyui: refuse a request for a name that isn't this machine's
 - [`4fd4cad`](https://github.com/yumima/hearth/commit/4fd4cad) web fetch: connect to the address that was checked
@@ -141,8 +142,10 @@ second at 64K of context, where the 2-bit 27B managed 22 at 24K.
 Single-user, single-host, **loopback-bound by default**. A Host-header guard and
 no CORS mitigate DNS-rebinding, and a request sent by another web page is refused
 (a browser names its origin; only hearth's own is accepted). Off-loopback needs
-`--unsafe-bind`, which forces `--api-key`. On a computer shared by several
-accounts, any of them can reach the loopback port.
+`--unsafe-bind`, which forces a key (`HEARTH_API_KEY`, or `--api-key`, which other
+accounts can see in the process list). On a computer shared by several
+accounts, any of them can reach the loopback port. What the engine writes (config, logs,
+the folders you trust, the window's chats) only its owner can read.
 
 **Other local services.** A web page can reach a loopback port by renaming
 itself to 127.0.0.1 (DNS rebinding). hearth and its window refuse a foreign Host;
