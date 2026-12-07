@@ -24,7 +24,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from .. import comfy_supervisor, kokoro_tts, ollama_supervisor, paths, speech_text, toolloop, tts, webtools
+from .. import catalog, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, speech_text, toolloop, tts, webtools
 from ..config import ROLE_NAMES, Config
 from ..provision import WHISPER_SIZE, whisper_model, whisper_present
 
@@ -132,11 +132,18 @@ async def chat_completions(request: Request):
     # A configured per-role context window also needs the native path — see
     # OllamaBackend._to_native. Both extensions land on the same route.
     ctx = cfg.context_for(model)
-    use_native = (think is not None or bool(ctx)) and hasattr(backend, "chat_stream_native")
+    # So does a model with options it must always be loaded with (catalog.options).
+    use_native = (think is not None or bool(ctx) or bool(catalog.options(concrete))) \
+        and hasattr(backend, "chat_stream_native")
 
     payload = {**payload, "model": concrete}
     if use_native and ctx:
         payload["num_ctx"] = ctx
+    if use_native:
+        # The model's makers' sampling for this mode, and the options it is
+        # always loaded with; what the request sets itself wins.
+        if base := {**catalog.options(concrete), **catalog.sampling(concrete, bool(think))}:
+            payload["_options"] = base
 
     scfg = cfg.search
     search_on = bool(
@@ -505,8 +512,10 @@ async def _warm_chat(cfg) -> None:
     body: dict = {"model": concrete, "keep_alive": keep}
     # Warm at the context chats will ask for: Ollama reloads a model whose
     # num_ctx changes, so warming at its default just buys a second cold start.
-    if ctx := cfg.context_for("primary_chat"):
-        body["options"] = {"num_ctx": ctx}
+    # Likewise its fixed options (catalog.options).
+    options = {**catalog.options(concrete), **({"num_ctx": ctx} if (ctx := cfg.context_for("primary_chat")) else {})}
+    if options:
+        body["options"] = options
     try:
         async with httpx.AsyncClient(timeout=180.0) as c:
             await c.post(f"{_ollama_url(cfg)}/api/generate", json=body)

@@ -125,3 +125,13 @@ def test_native_nonstream_translates_message():
     assert out["choices"][0]["finish_reason"] == "stop"
     assert out["usage"]["total_tokens"] == 7
     assert out["object"] == "chat.completion"
+
+
+def test_native_options_put_the_request_over_hearths_defaults():
+    b = _backend(_FakeClient())
+    body = b._to_native({"model": "m", "messages": [], "temperature": 0.2, "presence_penalty": 0.0, "num_ctx": 4096,
+                         "_options": {"temperature": 0.7, "top_k": 20, "presence_penalty": 1.5,
+                                      "draft_num_predict": 2}}, False, False)
+    assert body["options"] == {"temperature": 0.2, "top_k": 20, "presence_penalty": 0.0,
+                               "draft_num_predict": 2, "num_ctx": 4096}
+    assert "_options" not in body

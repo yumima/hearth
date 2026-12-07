@@ -7,12 +7,18 @@ the model has been loaded here and measured (provision.py).
 The rule is to fit the model entirely in the GPU's memory. One that spills runs
 its overflow layers on the processor and leaves the GPU waiting for them: the
 full 27B on a 12 GB card managed 3 tokens a second, its 2-bit build 27.
+
+A mixture-of-experts model is the exception. Each word uses only a few of its
+experts (Qwen4-35B-A3B: 3B of its 35B), so the experts can live in system memory
+while everything else, and the context, is on the GPU: Ollama's runner places
+them so by itself. Such a model "splits": it needs the GPU for its dense part
+and the context, and system memory for the experts the GPU has no room for.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from importlib import resources
 from typing import Iterable
@@ -31,6 +37,11 @@ _OVERHEAD_MIB, _USABLE = 700, 0.92
 _CPU_SPARE_MIB = 6000
 # Disk: the download, its unpacking, and not filling the disk to the last byte.
 DISK_SPARE_MIB = 4000
+# A split model: the least GPU worth splitting over (Qwen4-35B-A3B was shown to
+# run on 8 GB), and the system memory kept for everything else beside its
+# experts: the system, the programs in use, the file cache its embedding table is
+# read through.
+_SPLIT_LEAST_VRAM_MIB, _SPLIT_RAM_SPARE_MIB = 7500, 8000
 
 
 @dataclass(frozen=True)
@@ -46,13 +57,19 @@ class Model:
     license: str
     vision: bool = False
     tested: str = ""   # where model_check passed; "" where nobody has run it
+    experts_mib: int = 0   # of weights_mib, the experts that may be in system memory
+    # Ollama options sent with every request for it (one that is part of how it is
+    # loaded must be the same every time, or Ollama loads it again).
+    options: dict = field(default_factory=dict)
+    # Its makers' sampling, with thinking and without: what a request does not set.
+    sampling: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Offer:
     model: str
     title: str
-    fit: str           # "gpu" | "cpu" | "spills" | "no"
+    fit: str           # "gpu" | "split" | "cpu" | "spills" | "no"
     context: int       # 0: it cannot be run usefully
     download: int
     license: str
@@ -95,6 +112,42 @@ def context_in(m: Model, vram_mib: int) -> int:
     return next((s for s in CONTEXT_STEPS if s <= affordable), 0)
 
 
+def split_context(m: Model, gpu, ram_mib: int) -> int:
+    """The largest step of context at which m's dense part and context are on the
+    GPU and the experts the GPU has no room for fit in system memory, else 0.
+    Not on a GPU that shares the system's memory: there is nothing to split."""
+    if not m.experts_mib or gpu is None or gpu.vendor == "apple" or (gpu.vram_mib or 0) < _SPLIT_LEAST_VRAM_MIB:
+        return 0
+    usable = gpu.vram_mib * _USABLE - _OVERHEAD_MIB
+    dense = m.weights_mib - m.experts_mib
+    if usable <= dense:
+        return 0
+    affordable = min(int((usable - dense) * 1024 / m.kv_kib), m.max_context)
+    for step in (s for s in CONTEXT_STEPS if s <= affordable):
+        in_ram = m.experts_mib - (usable - dense - step * m.kv_kib / 1024)
+        if max(in_ram, 0) + _SPLIT_RAM_SPARE_MIB <= ram_mib:
+            return step
+    return 0
+
+
+def sampling(model: str, think: bool) -> dict:
+    """The sampling its makers recommend, with thinking or without; {} if none."""
+    m = find(model)
+    return dict((m.sampling.get("think" if think else "no_think") or {}) if m else {})
+
+
+def options(model: str) -> dict:
+    """Ollama options hearth sends with every request for the model."""
+    m = find(model)
+    return dict(m.options) if m else {}
+
+
+def splits(model: str) -> bool:
+    """A mixture of experts, whose experts may be in system memory by design."""
+    m = find(model)
+    return bool(m and m.experts_mib)
+
+
 def verdict(hw: Hardware) -> tuple[str, str]:
     """("recommended" | "works" | "slow" | "no", one sentence)."""
     g = hw.best_gpu()
@@ -124,17 +177,22 @@ def offers(hw: Hardware, here: Iterable[str] = ()) -> list[Offer]:
         disk_ok = (m.model in have or hw.disk_free_mib is None
                    or hw.disk_free_mib >= m.download / (1 << 20) + DISK_SPARE_MIB)
         context = context_in(m, g.vram_mib) if g else 0
+        split = split_context(m, g, ram) if context < LEAST_CONTEXT else 0
         if context >= LEAST_CONTEXT:
             fit, note = "gpu", "Runs entirely on the GPU."
             if context < GOOD_CONTEXT:
                 note = "Runs entirely on the GPU, with a short memory for long chats."
+        elif split >= LEAST_CONTEXT:
+            fit, context = "split", split
+            note = ("Runs on the GPU, with the experts it has no room for in system memory: "
+                    "a mixture of experts uses only a few of them for each word.")
         elif level == "slow" and m.weights_mib * 1.15 + _CPU_SPARE_MIB <= ram and m.weights_mib <= 5500:
             fit, context, note = "cpu", 8192, "Runs on the processor: expect a few words a second."
         elif g and m.weights_mib * 1.1 + _CPU_SPARE_MIB <= ram + g.vram_mib and m.weights_mib > g.vram_mib * 0.5:
             fit, context, note = "spills", 0, "Too large for the GPU: part would run on the processor, very slowly."
         else:
             fit, context, note = "no", 0, "Does not fit this computer."
-        if fit in ("gpu", "cpu") and not m.tested:
+        if fit in ("gpu", "split", "cpu") and not m.tested:
             note += " Not tested with hearth yet; it is checked here before it is used."
         if not disk_ok:
             note += " Not enough free disk space."
@@ -143,12 +201,12 @@ def offers(hw: Hardware, here: Iterable[str] = ()) -> list[Offer]:
     # one, so it is the best of those under 2.6 GB of weights.
     choice = None
     if level in ("recommended", "works"):
-        fits = [o for o in out if o.fit == "gpu" and o.disk_ok]
+        fits = [o for o in out if o.fit in ("gpu", "split") and o.disk_ok]
         choice = next((o for o in fits if o.context >= GOOD_CONTEXT), fits[0] if fits else None)
     elif level == "slow":
         small = {m.model for m in chat_models() if m.weights_mib <= 2600}
         choice = next((o for o in out if o.fit == "cpu" and o.disk_ok and o.model in small), None)
-    order = {"gpu": 0, "cpu": 0, "spills": 1, "no": 2}
+    order = {"gpu": 0, "split": 0, "cpu": 0, "spills": 1, "no": 2}
     out = [Offer(**{**asdict(o), "recommended": o is choice}) for o in out]
     return sorted(out, key=lambda o: (not o.recommended, order[o.fit]))
 
@@ -157,11 +215,15 @@ def plan(hw: Hardware, here: Iterable[str] = ()) -> dict:
     """What the setup page and `hearth model suggest --json` show."""
     level, sentence = verdict(hw)
     g = hw.best_gpu()
+    shown = offers(hw, here)
+    if any(o.recommended and o.fit == "split" for o in shown):
+        sentence = sentence.replace("runs models entirely on the GPU",
+                                    "runs a mixture of experts on the GPU, its experts partly in system memory")
     return {
         "hardware": {**asdict(hw), "best_gpu": asdict(g) if g else None},
         "verdict": level, "summary": sentence,
         "free_mib": g.free_mib if g else None,
-        "offers": [asdict(o) for o in offers(hw, here)],
+        "offers": [asdict(o) for o in shown],
         "embedding": embedding(),
     }
 

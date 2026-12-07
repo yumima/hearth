@@ -96,7 +96,7 @@ function offerView(o) {
   if (used) tags.push(el("span", { className: "tag good", textContent: "In use" }));
   else if (o.recommended) tags.push(el("span", { className: "tag best", textContent: "Recommended" }));
   const speed = inst && inst.measured && inst.measured.tokens_per_second ? ` Measured here: ${Math.round(inst.measured.tokens_per_second)} tokens a second.` : "";
-  const can = o.fit === "gpu" || o.fit === "cpu";
+  const can = o.fit === "gpu" || o.fit === "split" || o.fit === "cpu";
   return el("div", { className: "card" },
     el("div", {}, el("b", { textContent: o.title }), ...tags, el("br"),
       el("span", { className: "dim", textContent: `${gb(o.download)} · ${o.license} · ${o.note}${speed}` })),
@@ -112,7 +112,7 @@ function draw() {
   drawn = key;
   const p = state.plan;
   $("summary").textContent = p.summary + (p.verdict === "no" ? " A cloud model can be used instead; what you ask then leaves this computer." : "");
-  const fits = p.offers.filter(o => o.recommended || o.fit === "gpu" || o.fit === "cpu");
+  const fits = p.offers.filter(o => o.recommended || o.fit === "gpu" || o.fit === "split" || o.fit === "cpu");
   const rest = p.offers.filter(o => !fits.includes(o));
   $("offers").replaceChildren(...(problem ? [el("p", { className: "bad", role: "alert", textContent: problem })] : []), ...fits.map(offerView),
     ...(rest.length ? [el("details", { open: restOpen, ontoggle: e => { restOpen = e.target.open; } }, el("summary", { textContent: fits.length ? "Models that do not suit this computer" : "All models" }), ...rest.map(offerView))] : []));

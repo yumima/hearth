@@ -1,6 +1,42 @@
 {
- "comment": "Models hearth offers, best first. Sizes are of the files; kv_kib is KiB of GPU memory per token of context at the q8_0 cache hearth starts Ollama with. digest: the model as tested (Ollama's, the sha256 of the registry's manifest). tested: what model_check found, and where; empty where nobody has run it yet. Not here because they failed it (2026-11-24): qwen3:4b (answers with its thinking instead of calling a tool), qwen3:1.7b (does not copy figures).",
+ "comment": "Models hearth offers, best first. Sizes are of the files; weights_mib is what is loaded (a table read from disk as needed is not); experts_mib, of a mixture of experts, the experts that may be in system memory; kv_kib is KiB of GPU memory per token of context at the q8_0 cache hearth starts Ollama with. digest: the model as tested (Ollama's, the sha256 of the registry's manifest). tested: what model_check found, and where; empty where nobody has run it yet. Not here because they failed it (2026-11-24): qwen3:4b (answers with its thinking instead of calling a tool), qwen3:1.7b (does not copy figures). options: Ollama options sent with every request for the model; sampling: its makers' recommended sampling, with thinking and without.",
  "chat": [
+  {
+   "model": "qwen4:35b-a3b",
+   "title": "Qwen4 35B-A3B",
+   "quality": 110,
+   "download": 36981025364,
+   "weights_mib": 21830,
+   "experts_mib": 19098,
+   "kv_kib": 11,
+   "max_context": 65536,
+   "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+   "license": "Apache-2.0",
+   "vision": true,
+   "tested": "42 tokens/s, 1066 a second reading a 21K prompt, 64K context; RTX 5070 Ti Laptop 12 GB + 32 GB RAM",
+   "options": {
+    "draft_num_predict": 1,
+    "num_batch": 2048
+   },
+   "sampling": {
+    "think": {
+     "temperature": 1.0,
+     "top_p": 0.95,
+     "top_k": 20,
+     "min_p": 0.0,
+     "presence_penalty": 0.0,
+     "repeat_penalty": 1.0
+    },
+    "no_think": {
+     "temperature": 0.7,
+     "top_p": 0.8,
+     "top_k": 20,
+     "min_p": 0.0,
+     "presence_penalty": 1.5,
+     "repeat_penalty": 1.0
+    }
+   }
+  },
   {
    "model": "qwen3.8:27b",
    "title": "Qwen 3.8 27B",
