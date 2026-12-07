@@ -100,8 +100,9 @@ class MCPHost:
     def has_tools(self) -> bool:
         return bool(self._tools)
 
-    def openai_tools(self) -> list[dict]:
-        """The aggregated tools as OpenAI function-tool schemas."""
+    def openai_tools(self, without: frozenset[str] | set[str] = frozenset()) -> list[dict]:
+        """The aggregated tools as OpenAI function-tool schemas (less the servers
+        named in `without`)."""
         return [{
             "type": "function",
             "function": {
@@ -109,7 +110,7 @@ class MCPHost:
                 "description": (f"[{t.server}] {t.description}").strip()[:1024],
                 "parameters": t.schema,
             },
-        } for t in self._tools.values()]
+        } for t in self._tools.values() if t.server not in without]
 
     def _approved(self, t: _Tool) -> bool:
         return any(fnmatch.fnmatch(t.name, pat) for pat in t.auto_approve)
