@@ -128,6 +128,19 @@ async def settings(request: Request, sid: str):
     return s.summary()
 
 
+@router.post("/sessions/{sid}/undo")
+async def undo(request: Request, sid: str):
+    """The project's files and the conversation as they were before the last prompt."""
+    s = _session(request, sid)
+    if not s._lock.acquire(blocking=False):
+        raise HTTPException(409, "this session is answering")
+    try:
+        said = await asyncio.get_running_loop().run_in_executor(None, s.undo)
+    finally:
+        s._lock.release()
+    return {**s.summary(), "said": said}
+
+
 @router.post("/sessions/{sid}/context")
 async def context(request: Request, sid: str):
     """Something the person added for reference (/add), before their next message."""
@@ -155,6 +168,9 @@ async def message(request: Request, sid: str):
     text = str(d.get("text") or "").strip()
     if not text:
         raise HTTPException(400, "text is empty")
+    images = d.get("images") or []
+    if not isinstance(images, list) or not all(isinstance(u, str) and u.startswith("data:image/") for u in images):
+        raise HTTPException(400, "images must be a list of data:image/... URLs")
     if not s._lock.acquire(blocking=False):
         raise HTTPException(409, "this session is already answering")
     s._stop.clear()  # before the thread: an interrupt from here on counts
@@ -162,7 +178,7 @@ async def message(request: Request, sid: str):
 
     def work():
         try:
-            s.run_turn(text, events)
+            s.run_turn(text, events, images)
         finally:
             s._lock.release()
 

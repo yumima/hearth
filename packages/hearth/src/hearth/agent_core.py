@@ -84,6 +84,8 @@ class Session(CodeAgent):
         self._lock = threading.Lock()  # one turn at a time
         self._saved = 0                # messages already in the transcript
         self.deleted = False
+        self._cut: int | None = None       # messages kept by an undo not yet in the transcript
+        self._saved_checkpoints = 0
 
     # ── where CodeAgent prints and asks ──────────────────────────────────────
     def _out(self, kind: str, text: str = "", **data) -> None:
@@ -132,13 +134,13 @@ class Session(CodeAgent):
     def busy(self) -> bool:
         return self._lock.locked()
 
-    def run_turn(self, text: str, events: queue.Queue) -> None:
+    def run_turn(self, text: str, events: queue.Queue, images: list[str] | None = None) -> None:
         """One user message to its answer, events into `events`, ending with
         "done". Runs in a worker thread; call only while holding the lock."""
         self._events = events  # (_stop is cleared by whoever starts the turn, before the thread)
         final = ""
         try:
-            final = self.ask(text)
+            final = self.ask(text, images)
         except Exception as e:  # noqa: BLE001 - reported to the client, the session lives on
             self._out("error", f"{type(e).__name__}: {e}")
         finally:
@@ -153,13 +155,23 @@ class Session(CodeAgent):
             events.put({"type": "done", "text": final})
             self._events = None
 
-    def ask(self, user_text: str) -> str:
+    def ask(self, user_text: str, images: list[str] | None = None) -> str:
         if not self.title:
             self.title = " ".join(user_text.split())[:80]
-        return super().ask(user_text)
+        return super().ask(user_text, images)
 
     def settings(self) -> dict:
         return {"model": self.model, "auto": self.auto, "unattended": self.unattended, "max_rounds": self.max_rounds}
+
+    def undo(self) -> str:
+        n = len(self.checkpoints)
+        said = super().undo()
+        if len(self.checkpoints) < n:  # it took effect: the transcript follows
+            self._cut = len(self.messages)
+            self._saved = min(self._saved, len(self.messages))
+            self._saved_checkpoints = min(self._saved_checkpoints, len(self.checkpoints))
+            save(self)
+        return said
 
     def summary(self) -> dict:
         return {"id": self.id, "root": str(self.root), "model": self.model, "title": self.title,
@@ -186,6 +198,12 @@ def save(s: Session) -> None:
                                 "created": s.created}) + "\n")
             s._saved = max(s._saved, 1)  # the system prompt is made again on resume, not kept
         f.write(json.dumps({"settings": s.settings()}) + "\n")
+        if s._cut is not None:  # an undo took messages back: the transcript is cut there first
+            f.write(json.dumps({"truncate": s._cut - 1}) + "\n")
+            s._cut = None
+        for c, at in s.checkpoints[s._saved_checkpoints:]:
+            f.write(json.dumps({"checkpoint": c, "at": at - 1}) + "\n")
+        s._saved_checkpoints = len(s.checkpoints)
         for m in s.messages[s._saved:]:
             f.write(json.dumps({"message": m}, ensure_ascii=False) + "\n")
         if s.title:
@@ -196,6 +214,7 @@ def save(s: Session) -> None:
 def read(sid: str) -> tuple[dict, list[dict]]:
     head: dict = {}
     msgs: list[dict] = []
+    marks: list[tuple[str, int]] = []
     for line in _path(sid).read_text(encoding="utf-8").splitlines():
         try:
             d = json.loads(line)
@@ -209,6 +228,12 @@ def read(sid: str) -> tuple[dict, list[dict]]:
             head["title"] = d["title"]
         elif "settings" in d:  # the latest wins
             head.update(d["settings"])
+        elif "truncate" in d:
+            msgs = msgs[:d["truncate"]]
+            marks = [(c, at) for c, at in marks if at < d["truncate"]]
+        elif "checkpoint" in d:
+            marks.append((d["checkpoint"], d["at"]))
+    head["checkpoints"] = marks
     return head, msgs
 
 
@@ -256,6 +281,8 @@ class Sessions:
         s.created = head.get("created") or s.created
         s.messages += msgs
         s._saved = len(s.messages)
+        s.checkpoints = [(c, at + 1) for c, at in head.get("checkpoints", [])]
+        s._saved_checkpoints = len(s.checkpoints)
         with self._lock:
             self._live.setdefault(sid, s)
             return self._live[sid]

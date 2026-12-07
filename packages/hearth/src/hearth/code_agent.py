@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import config as cfgmod
-from . import procs, toolloop, webtools
+from . import checkpoints, procs, toolloop, webtools
 from .term import ask
 
 _BOLD, _DIM, _YEL, _CYAN, _RST = "\033[1m", "\033[2m", "\033[33m", "\033[36m", "\033[0m"
@@ -253,6 +253,22 @@ def _closest(text: str, old: str) -> str:
     return f"\nThe closest lines ({at + 1}-{at + n}, {best:.0%} alike) are:\n{shown}"
 
 
+_IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+                ".webp": "image/webp"}
+
+
+def image_url(path: str | Path) -> str:
+    """A picture file as a data: URL for a request. ValueError if it isn't one, or too big."""
+    p = Path(path).expanduser()
+    kind = _IMAGE_TYPES.get(p.suffix.lower())
+    if kind is None:
+        raise ValueError(f"{p.name}: not a picture (png, jpg, gif or webp)")
+    if p.stat().st_size > 20_000_000:
+        raise ValueError(f"{p.name}: too big (over 20 MB)")
+    import base64
+    return f"data:{kind};base64,{base64.b64encode(p.read_bytes()).decode()}"
+
+
 def _rg() -> str | None:
     return shutil.which("rg")
 
@@ -298,6 +314,8 @@ class CodeAgent:
         self._always: set[str] = set()  # what was answered with "always", this session
         self._seen: dict[str, tuple[int, str]] = {}  # file → (mtime, hash) as the model last read or wrote it
         self.tasks: list[dict] = []
+        self.checkpoints: list[tuple[str, int]] = []  # (commit, len(messages) before that prompt), for /undo
+        self._no_checkpoints = ""  # why not, said once
         self._running: subprocess.Popen | None = None
         self._killed = False
         self.headers: dict = {}  # sent to the engine (the agent core passes its API key on)
@@ -364,9 +382,39 @@ class CodeAgent:
             return True
         return ans in ("y", "yes")
 
+    def _checkpoint(self) -> None:
+        if self._no_checkpoints:
+            return
+        try:
+            self.checkpoints.append((checkpoints.snapshot(self.root, f"before prompt {len(self.checkpoints) + 1}"),
+                                     len(self.messages)))
+        except checkpoints.Unavailable as e:
+            if e.lasting:  # too big, no git: not tried again; a passing failure is tried at the next prompt
+                self._no_checkpoints = str(e)
+            self._out("note", f"(no checkpoint for /undo{' here' if e.lasting else ' this time'}: {e})")
+
+    def undo(self) -> str:
+        """The project's files and the conversation as they were before the last prompt."""
+        if not self.checkpoints:
+            return "nothing to undo" + (f" ({self._no_checkpoints})" if self._no_checkpoints else "")
+        commit, at = self.checkpoints.pop()
+        try:
+            _, files = checkpoints.restore(self.root, commit)
+        except checkpoints.Unavailable as e:
+            self.checkpoints.append((commit, at))
+            return f"undo failed: {e}"
+        prompt = next((m.get("content") for m in self.messages[at:at + 1] if m.get("role") == "user"), "")
+        if isinstance(prompt, list):  # text and pictures: the text
+            prompt = " ".join(p.get("text") or "" for p in prompt if isinstance(p, dict) and p.get("type") == "text")
+        self.messages = self.messages[:at]
+        self._seen = {}
+        what = f"{len(files)} file{'s' if len(files) != 1 else ''} put back" if files else "no files had changed"
+        return f"undid {' '.join(str(prompt or '').split())[:60]!r}: {what}"
+
     def clear(self) -> None:
         self.messages = self.messages[:1]
         self._seen, self.tasks = {}, []  # what it read is forgotten with the conversation
+        self.checkpoints = []  # and /undo doesn't reach into a conversation that was cleared
 
     def add_context(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})
@@ -826,10 +874,14 @@ class CodeAgent:
             self._out("note", "(context is full — consider /clear)")
 
     # ── one turn ──────────────────────────────────────────────────────────────
-    def ask(self, user_text: str) -> str:
+    def ask(self, user_text: str, images: list[str] | None = None) -> str:
         """Run one task to completion. Returns the final assistant text. A Ctrl-C
-        ends the task, and leaves a conversation that can be gone on with."""
-        self.messages.append({"role": "user", "content": user_text})
+        ends the task, and leaves a conversation that can be gone on with.
+        `images`: data: URLs shown with the request (a screenshot, a diagram)."""
+        self._checkpoint()
+        content = ([{"type": "text", "text": user_text}]
+                   + [{"type": "image_url", "image_url": {"url": u}} for u in images]) if images else user_text
+        self.messages.append({"role": "user", "content": content})
         start, pending = len(self.messages), []
         final = ""
         try:
@@ -839,6 +891,8 @@ class CodeAgent:
                 if content is None:  # request failed; message already printed
                     if len(self.messages) == start:
                         self.messages.pop()  # nothing came of it: not asked twice next time
+                        if self.checkpoints and self.checkpoints[-1][1] == start - 1:
+                            self.checkpoints.pop()  # nor is there anything to undo
                     return ""
                 self.messages.append({"role": "assistant", "content": content or None,
                                       **({"tool_calls": calls} if calls else {})})
@@ -1046,7 +1100,11 @@ def _shrink_args(tc: dict, keep: int = 200) -> None:
 def _size(m: dict) -> int:
     """Characters a message takes in the context: its text and its tool calls'
     arguments (a write_file call carries the whole file)."""
-    n = len(str(m.get("content") or ""))
+    c = m.get("content") or ""
+    if isinstance(c, list):  # text and images: an image is about 1,300 tokens, whatever its bytes
+        n = sum(len(p.get("text") or "") if p.get("type") == "text" else 1300 * 4 for p in c if isinstance(p, dict))
+    else:
+        n = len(str(c))
     for tc in m.get("tool_calls") or []:
         fn = tc.get("function") or {}
         args = fn.get("arguments")

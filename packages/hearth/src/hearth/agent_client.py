@@ -17,6 +17,15 @@ from . import agent_core
 from .code_agent import CodeAgent
 
 
+def last_session(base: str, root: Path) -> str | None:
+    """The newest saved session for this folder."""
+    r = httpx.get(f"{base.rstrip('/')}/agent/v1/sessions", headers={agent_core.TOKEN_HEADER: agent_core.token()},
+                  timeout=30.0)
+    r.raise_for_status()
+    root = str(Path(root).resolve())
+    return next((s["id"] for s in r.json().get("sessions", []) if s.get("root") == root), None)
+
+
 class RemoteAgent:
     def __init__(self, root: str, base: str, model: str, auto: bool = False, max_rounds: int = 60,
                  quiet: bool = False, unattended: bool = False, session: str | None = None):
@@ -26,7 +35,16 @@ class RemoteAgent:
         self.unattended = unattended and not auto
         self.max_rounds, self.quiet = max_rounds, quiet
         self.headers = {agent_core.TOKEN_HEADER: agent_core.token()}
-        self.id = session or self._new()
+        self.title = ""
+        self.output = "text"  # with -p: "json" (one result object) or "stream-json" (every event, a line each)
+        if session:  # go on with it: its own settings
+            got = self._call("GET", f"/sessions/{session}")
+            self.root = Path(got["root"])
+            self._model, self._auto, self.unattended = got["model"], bool(got["auto"]), bool(got["unattended"])
+            self.title = got.get("title") or ""
+            self.id = got["id"]
+        else:
+            self.id = self._new()
 
     # ── the session on the engine ────────────────────────────────────────────
     def _call(self, method: str, path: str, **kw) -> dict:
@@ -72,6 +90,11 @@ class RemoteAgent:
         if self._try("auto-approve", lambda: self._call("POST", f"/sessions/{self.id}/settings", json={"auto": bool(on)})):
             self._auto = bool(on)
 
+    def undo(self) -> str:
+        out: list[str] = []
+        self._try("undo", lambda: out.append(self._call("POST", f"/sessions/{self.id}/undo")["said"]))
+        return out[0] if out else "undo failed"
+
     def add_context(self, text: str) -> None:
         if not self._try("adding it", lambda: self._call("POST", f"/sessions/{self.id}/context", json={"text": text})):
             raise ValueError("not added")
@@ -84,42 +107,67 @@ class RemoteAgent:
 
     # ── one turn ─────────────────────────────────────────────────────────────
     def _show(self, kind: str, text: str = "", **data) -> None:
+        if self.output != "text" and kind != "error":
+            return
         CodeAgent._out(self, kind, text, **data)  # the terminal's own rendering
 
-    def ask(self, text: str) -> str:
+    def ask(self, text: str, images: list[str] | None = None) -> str:
+        self._usage: dict = {}
+        self._failed = False
+        self._t0 = time.monotonic()
         try:
             for _ in range(20):  # a turn just interrupted may take a moment to end
                 with httpx.stream("POST", f"{self.base}/agent/v1/sessions/{self.id}/messages", headers=self.headers,
-                                  json={"text": text}, timeout=httpx.Timeout(30.0, read=None)) as r:
+                                  json={"text": text, **({"images": images} if images else {})},
+                                  timeout=httpx.Timeout(30.0, read=None)) as r:
                     if r.status_code == 409:
                         time.sleep(0.5)
                         continue
                     if r.status_code != 200:
                         r.read()
                         self._show("error", f"agent: {r.status_code} {r.text[:200]}")
-                        return ""
-                    return self._render(r)
+                        return self._result("")
+                    return self._result(self._render(r))
             self._show("error", "agent: the session is still busy with an earlier request")
-            return ""
+            return self._result("")
         except KeyboardInterrupt:
             try:  # the engine ends the turn (and a command it runs) at once
                 self._call("POST", f"/sessions/{self.id}/interrupt")
             except httpx.HTTPError:
                 pass
             self._show("stopped", "(interrupted)")
-            return ""
+            self._failed = True
+            return self._result("")
         except httpx.HTTPError as e:
             self._show("error", f"agent request failed: {e}")
-            return ""
+            self._failed = True
+            return self._result("")
+
+    def _result(self, final: str) -> str:
+        if self.output in ("json", "stream-json"):
+            print(json.dumps({"type": "result", "result": final, "session_id": self.id,
+                              "is_error": self._failed or not final, "usage": self._usage,
+                              "duration_s": round(time.monotonic() - self._t0, 1)}, ensure_ascii=False), flush=True)
+        return final
 
     def _render(self, r) -> str:
         for line in r.iter_lines():
             if not line.startswith("data: "):
                 continue
             evt = json.loads(line[6:])
+            if self.output == "stream-json" and evt.get("type") != "done":
+                print(json.dumps({**evt, "session_id": self.id}, ensure_ascii=False), flush=True)
             kind = evt.pop("type", "")
+            if kind == "usage":
+                for k, v in evt.items():
+                    if isinstance(v, (int, float)):
+                        self._usage[k] = self._usage.get(k, 0) + v
+            if kind == "error":
+                self._failed = True
             if kind == "done":
                 return evt.get("text", "")
+            if self.output != "text" and kind != "approval":
+                continue
             if kind == "approval":
                 ans = CodeAgent._prompt(self, evt.get("text", ""), evt.get("shown", ""), evt.get("always"))
                 self._call("POST", f"/approvals/{evt['id']}", json={"answer": ans})
