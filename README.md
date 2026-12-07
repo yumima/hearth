@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`bda7a71`](https://github.com/yumima/hearth/commit/bda7a71) **docs:** the design for parity with Claude and Gemini, and the plan to get there
 - [`8cc92a4`](https://github.com/yumima/hearth/commit/8cc92a4) chat: no presence penalty on a request with tools
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
