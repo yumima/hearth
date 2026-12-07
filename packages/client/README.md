@@ -1,26 +1,27 @@
 # hearth client
 
-**A universal, MCP-native desktop chat client — local-first, any backend.**
+**Hearth's chat window — MCP-native, for the local hearth engine.**
 
-Hearth is a clickable chat app that talks to **any** model backend and defaults
-to a **local [hearth](https://github.com/yumima/hearth) engine** on loopback. It
-(will) host **MCP servers** so the model can use *your* tools — files, search,
-databases, your own services — with **you** deciding which tools, regardless of
-which model you run. Your data and tools stay local unless you explicitly opt
-into a cloud backend or a remote server.
+Hearth is a clickable chat app for the **local [hearth](https://github.com/yumima/hearth)
+engine** on loopback (or another OpenAI-compatible server you run yourself). It
+hosts **MCP servers** so the model can use *your* tools — files, search,
+databases, your own services — with **you** deciding which tools. Nothing is
+sent to a cloud model: the network is used only for web search and fetch, and
+for downloads.
 
-> **Status: M2** — a working desktop chat client that **hosts MCP servers**: the
-> model can use *your* tools (deny-by-default), across any OpenAI-compatible
-> backend, with a hearth-style management CLI. Multi-vendor adapters, profiles,
-> and interactive approval are on the roadmap below.
+> **Status:** a working desktop chat window that **hosts MCP servers** (the
+> model uses *your* tools, deny-by-default), with a hearth-style management
+> CLI. The coding agent's newer features (modes, plan mode, `/undo`, rules)
+> are in the terminal (`hearth`) for now; the window gets them later (hearth's
+> plan, 4.9).
 
 ## Why (vs. ChatGPT / Claude desktop)
-- **No vendor lock-in.** One UI, any model — a free local model for most work, a
-  frontier cloud model when you need it. The big clients are single-vendor.
+- **Local, and yours.** The model runs on this machine: no training on your
+  chats, no quotas, no per-token cost, works offline.
 - **Your tools, via MCP.** The tools the model can use are *yours* to configure —
-  not a vendor's curated connector list — and work with whatever model you pick.
-- **Local-first & private.** Defaults are local, no keys, no egress; cloud and
-  remote MCP servers are explicit, labeled opt-ins.
+  not a vendor's curated connector list.
+- **Private by default.** No keys, no egress beyond web search and fetch; remote
+  MCP servers are explicit, labeled opt-ins.
 - **Profiles** *(roadmap)* — one click swaps the whole stack: backend + model +
   MCP servers + system prompt.
 

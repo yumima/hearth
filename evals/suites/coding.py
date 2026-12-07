@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import os
 import shutil
 import subprocess
@@ -115,4 +116,25 @@ def run(only=None) -> list[TaskResult]:
             secs = time.monotonic() - t0
             ok, tail = hidden_tests(w, t)
             out.append(TaskResult(t.name, ok, seconds=round(secs, 1), detail="" if ok else f"{tail} {note}".strip()))
+            _forget(w)
     return out
+
+
+def _forget(work: Path) -> None:
+    """The agent's session and checkpoints for a throwaway folder go with it."""
+    if AGENT == "claude":
+        return
+    try:
+        from hearth import agent_core, checkpoints
+        checkpoints.forget(work)
+        root = str(work.resolve())
+        for f in (agent_core.folder() / "sessions").glob("*.jsonl"):
+            try:
+                with f.open(encoding="utf-8") as fh:
+                    head = json.loads(fh.readline())
+            except (OSError, ValueError):
+                continue
+            if (head.get("header") or head).get("root") == root:
+                f.unlink(missing_ok=True)
+    except Exception:  # tidying never fails a task
+        pass
