@@ -353,3 +353,37 @@ def test_hearths_own_refusal_is_not_marked_as_outside_text():
     from hearth_client import app as appmod
     src = inspect.getsource(appmod)
     assert 'elif res.get("ok"):' in src and "_fence(str(tool_content), name)" in src
+
+
+def test_the_windows_web_server_stands_aside_when_the_engine_searches(monkeypatch):
+    import json
+
+    from hearth_client import app as appmod
+
+    class Host:
+        def has_tools(self):
+            return True
+
+        def openai_tools(self, without=frozenset()):
+            return [{"type": "function", "function": {"name": f"{s}__t"}} for s in ("mysearch", "files") if s not in without]
+
+    def sent(cfg, **body):
+        got = {}
+
+        async def fake_stream(prov, req, client=None):
+            got.update(req)
+            yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+        monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+        app = create_app(cfg)
+        app.state.host = Host()
+        TestClient(app, base_url="http://localhost").post("/api/chat", json={
+            "model": "m", "messages": [{"role": "user", "content": "hi"}], **body})
+        return [t["function"]["name"] for t in got.get("tools") or []]
+
+    from hearth_client.mcp_host import ServerConfig
+    cfg = cfgmod.Config(mcp_servers={  # renamed: found by its module
+        "mysearch": ServerConfig(command="python", args=["-m", "hearth_client.mcp_servers.web"]),
+        "files": ServerConfig(command="npx", args=["x"])})
+    assert sent(cfg) == ["files__t"]
+    assert sent(cfg, web_search=False) == ["mysearch__t", "files__t"]

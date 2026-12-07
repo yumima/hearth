@@ -90,6 +90,12 @@ async def _reload(app: FastAPI) -> int | None:
     return await fut
 
 
+def _web_servers(cfg) -> set[str]:
+    """The MCP servers that are the window's own web search (by module, not by
+    name: a renamed one is still it)."""
+    return {n for n, sc in cfg.mcp_servers.items() if "hearth_client.mcp_servers.web" in (sc.args or [])}
+
+
 def _fence(text: str, source: str) -> str:
     """A tool's result as the model reads it: marked as data, with a random id a
     file or page can't forge to close the mark early. Kept in step with the
@@ -781,12 +787,16 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             # `think` flag would route hearth to its native path, which doesn't
             # translate images. Vision doesn't need the deep-think toggle anyway.
             base.pop("think", None)
-        tools = host.openai_tools() if (host and host.has_tools()) else None
         # hearth's web tools are only for a request that asks.
         if prov.may_be_hearth():
             base["web_search"] = app.state.cfg.web_search and base.get("web_search", True) is True
         else:
             base.pop("web_search", None)
+        # When the engine searches, the window's own web server stands aside: two
+        # sets of search tools only split the model's choice (and the engine's
+        # are the ones with page budgets and citations).
+        without = _web_servers(app.state.cfg) if base.get("web_search") else set()
+        tools = (host.openai_tools(without) or None) if (host and host.has_tools()) else None
 
         async def gen():
             try:
