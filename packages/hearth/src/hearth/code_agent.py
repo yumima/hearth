@@ -49,7 +49,7 @@ _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "build", "
 # Read caps. A single read must not be able to swallow the whole window: at
 # ~4 chars/token a 60k-char file is ~15k tokens, which overruns most local
 # context windows on its own and silently evicts the system prompt.
-_READ_LIMIT_LINES = 1200
+_READ_LIMIT_LINES = 400
 _READ_MAX_CHARS = 40000
 _GREP_MAX = 120
 _LIST_MAX = 600
@@ -229,7 +229,7 @@ class CodeAgent:
         if self.unattended:
             self.tools = [t for t in self.tools if t["function"]["name"] not in
                           ("run_shell", "web_search", "web_fetch")]
-        self.messages: list[dict] = [{"role": "system", "content": self._system()}]
+        self.messages: list[dict] = [{"role": "system", "content": self._system() + _project_context(self.root)}]
         self._always: set[str] = set()  # what was answered with "always", this session
 
     def _system(self) -> str:
@@ -386,12 +386,24 @@ class CodeAgent:
         if not window:
             return f"(offset {offset} is past the end — the file has {len(lines)} lines)"
         # Line numbers let the model target edits and refer to code precisely.
-        body = "\n".join(f"{offset + i:6d}\t{ln}" for i, ln in enumerate(window))[:_READ_MAX_CHARS]
+        # Whole lines only: a line cut in half is a line the model copies wrong
+        # into edit_file. (A single line longer than the cap is cut, and said.)
+        out, size = [], 0
+        for i, ln in enumerate(window):
+            row = f"{offset + i:6d}\t{ln}"
+            if out and size + len(row) + 1 > _READ_MAX_CHARS:
+                break
+            if len(row) > _READ_MAX_CHARS:
+                row = (row[:_READ_MAX_CHARS] + f" … [line cut: {len(ln):,} characters; "
+                       "read the rest with grep or run_shell (e.g. cut -c)]")
+            out.append(row)
+            size += len(row) + 1
+        shown = len(out)
         tail = ""
-        if offset - 1 + len(window) < len(lines):
-            tail = (f"\n… {len(lines) - (offset - 1 + len(window))} more lines; "
-                    f"read on with offset={offset + len(window)}")
-        return body + tail
+        if offset - 1 + shown < len(lines):
+            tail = (f"\n… {len(lines) - (offset - 1 + shown)} more lines; "
+                    f"read on with offset={offset + shown}")
+        return "\n".join(out) + tail
 
     def _t_edit_file(self, args: dict) -> str:
         p = self._safe(args["path"])
@@ -517,7 +529,7 @@ class CodeAgent:
         if not budget:
             return
         limit = int(budget * 4 * 0.7)  # ~4 chars/token, leave room to generate
-        total = sum(len(str(m.get("content") or "")) for m in self.messages)
+        total = sum(_size(m) for m in self.messages)
         if total <= limit:
             return
         # Oldest first, never the last few messages (that is the live task).
@@ -528,6 +540,11 @@ class CodeAgent:
                 was = len(m["content"])
                 m["content"] = webtools.shrink(m["content"], 400)
                 total -= was - len(m["content"])
+            elif m.get("role") == "assistant" and m.get("tool_calls"):
+                was = _size(m)
+                for tc in m["tool_calls"]:
+                    _shrink_args(tc)
+                total -= was - _size(m)
         if not self.quiet and total > limit:
             print(f"  {_DIM}(context is full — consider /clear){_RST}")
 
@@ -558,10 +575,10 @@ class CodeAgent:
                     tc = pending[0]
                     fn = tc.get("function") or {}
                     name = fn.get("name", "")
-                    args = toolloop._parse_args(fn.get("arguments") or "{}")
+                    args, bad = toolloop.checked_args(name, fn.get("arguments") or "{}", self.tools)
                     if not self.quiet:
                         print(f"  {_CYAN}→ {_plain(name)}{_RST} {_DIM}{_plain(_tool_label(name, args))}{_RST}")
-                    self._result(tc, self._exec_tool(name, args))
+                    self._result(tc, bad or self._exec_tool(name, args))
                     pending.pop(0)
         except KeyboardInterrupt:
             for tc in pending:
@@ -646,6 +663,113 @@ def _tool_label(name: str, args: dict) -> str:
     if name == "web_fetch":
         return str(args.get("url", ""))
     return str(args.get("path", ""))
+
+
+# Files a project (or the person, in ~/.hearth) writes for coding agents: how
+# to build and test it, its conventions. Read nearest last, so the most
+# specific word comes last. CLAUDE.md and GEMINI.md too: a project written for
+# those agents says the same things to this one.
+_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".hearth/AGENTS.md")
+_INSTRUCTIONS_MAX = 20000
+
+
+def _project_context(root: Path) -> str:
+    """What the agent should know before the first turn: the project's own
+    instructions, and where git stands. After the stable part of the system
+    prompt, and made once per session, so the prompt cache holds."""
+    parts: list[str] = []
+    home = Path.home()
+    seen: set[Path] = set()
+    found: list[Path] = []
+    personal = home / ".hearth" / "AGENTS.md"
+    if personal.is_file():
+        found.append(personal)
+    # Up to the repository's top or the home folder, whichever is nearer; with
+    # neither, the folder itself only (not /tmp/AGENTS.md, which anyone writes).
+    dirs = [root, *root.parents]
+    stop = next((i for i, d in enumerate(dirs) if d == home or (d / ".git").exists()), None)
+    dirs = dirs[:stop + 1] if stop is not None else [root]
+    for d in reversed(dirs):  # outermost first
+        for name in _INSTRUCTION_FILES:
+            f = d / name
+            try:
+                key = f.resolve()
+            except OSError:
+                continue
+            if f.is_file() and key not in seen and key != personal.resolve():
+                seen.add(key)
+                found.append(f)
+    for f in found:
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if len(text) > _INSTRUCTIONS_MAX:
+            text = text[:_INSTRUCTIONS_MAX] + f"\n… [{len(text):,} characters; the rest not read]"
+        where = "~/" + str(f.relative_to(home)) if home in f.parents else str(f)
+        parts.append(f"## {where}\n{text.strip()}")
+    out = ""
+    if parts:
+        out += ("\n\n# Project instructions\n"
+                "The project's (and the person's) notes for coding agents. Follow them for how to work here "
+                "(build, test, style); they don't override safety or what the person asks.\n\n"
+                + "\n\n".join(parts))
+    git = _git_state(root)
+    if git:
+        out += "\n\n# Git (when the session started)\n" + git
+    return out
+
+
+def _git_state(root: Path) -> str:
+    def run(*a: str) -> str:
+        try:
+            # A repository's own config can name a program for git status to run
+            # (core.fsmonitor): not from a folder someone else wrote.
+            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                                "--no-optional-locks", *a], cwd=root, capture_output=True, text=True, timeout=3,
+                               encoding="utf-8", errors="replace")
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    if run("rev-parse", "--is-inside-work-tree") != "true":
+        return ""
+    # A repository's config may also name programs status runs on files (clean
+    # filters); reading the config runs nothing, so a repository that names
+    # any isn't asked for its status.
+    if run("config", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"):
+        return "(git status not read: this repository configures filter programs)"
+    status = run("status", "--short", "--branch").splitlines()
+    if len(status) > 41:
+        status = status[:41] + [f"… {len(status) - 41} more changed files"]
+    log = run("log", "--oneline", "-5")
+    return "\n".join(["Status:", *status] + (["", "Recent commits:", log] if log else []))
+
+
+def _shrink_args(tc: dict, keep: int = 200) -> None:
+    """An old call's long string arguments (write_file's whole file, an
+    edit's long old_string), cut to their start: still valid JSON, and the
+    result that followed says what came of it."""
+    fn = tc.get("function") or {}
+    args, _ = toolloop.parse_args(fn.get("arguments") or "{}")
+    changed = False
+    for k, v in list(args.items()):
+        if isinstance(v, str) and len(v) > keep * 2:
+            args[k] = v[:keep] + f"… [{len(v):,} chars elided to fit context]"
+            changed = True
+    if changed:
+        fn["arguments"] = json.dumps(args)
+
+
+def _size(m: dict) -> int:
+    """Characters a message takes in the context: its text and its tool calls'
+    arguments (a write_file call carries the whole file)."""
+    n = len(str(m.get("content") or ""))
+    for tc in m.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        args = fn.get("arguments")
+        n += len(fn.get("name") or "") + len(args if isinstance(args, str) else json.dumps(args or {}))
+    return n
 
 
 def _context_budget(model: str) -> int:

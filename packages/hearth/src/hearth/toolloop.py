@@ -130,11 +130,130 @@ def _finalize(acc: dict) -> list[dict]:
 
 
 def _parse_args(raw: str) -> dict:
-    try:
-        v = json.loads(raw or "{}")
-        return v if isinstance(v, dict) else {}
-    except (json.JSONDecodeError, ValueError):
-        return {}
+    return parse_args(raw)[0]
+
+
+def parse_args(raw) -> tuple[dict, str | None]:
+    """A tool call's arguments, and what is wrong with them (None if nothing).
+
+    A small model's JSON slips in a few known ways: a code fence around it, a
+    trailing comma, a raw newline inside a string, Python's quotes and
+    True/None. Those are repaired; anything else is said precisely, so the model
+    can correct the call instead of acting on {}."""
+    if isinstance(raw, dict):
+        return raw, None
+    text = (raw or "").strip() or "{}"
+    first_error = None
+    for attempt in _repairs(text):
+        try:
+            v = json.loads(attempt, strict=False)
+        except (json.JSONDecodeError, ValueError) as e:
+            first_error = first_error or e
+            continue
+        if isinstance(v, dict):
+            return v, None
+        if v is None or v == [] or v == "":
+            return {}, None  # "no arguments", as some models say it
+        return {}, f"the arguments must be a JSON object, not {type(v).__name__}"
+    import ast
+    for attempt in _repairs(text):  # Python's own literal syntax ('single quotes', True, None)
+        try:
+            v = ast.literal_eval(attempt)
+        except (ValueError, SyntaxError, MemoryError, RecursionError, TypeError):
+            continue
+        if isinstance(v, dict):
+            return v, None
+    e = first_error
+    where = f" at line {e.lineno} column {e.colno}" if isinstance(e, json.JSONDecodeError) else ""
+    return {}, f"the arguments are not valid JSON ({e.msg if isinstance(e, json.JSONDecodeError) else e}{where}): {text[:200]}"
+
+
+def checked_args(name: str, raw, tools) -> tuple[dict, str | None]:
+    """(args, None), or (args, the text to give the model instead of running
+    the call): parse_args, then check_args against the tool's own schema."""
+    args, err = parse_args(raw)
+    if not err:
+        schema = next(((t.get("function") or {}).get("parameters") for t in tools or []
+                       if (t.get("function") or {}).get("name") == name), None)
+        err = check_args(args, schema)
+    return args, (f"ERROR: {name} was not run: {err}. Call it again with corrected arguments." if err else None)
+
+
+def _repairs(text: str):
+    yield text
+    t = re.sub(r"^```(?:json|python)?\s*|\s*```$", "", text).strip()
+    yield t
+    yield _drop_trailing_commas(t)
+
+
+def _drop_trailing_commas(t: str) -> str:
+    """A comma before } or ], outside strings only: the text of a string (a
+    file write_file is to save) is never changed."""
+    out, quote, i = [], None, 0
+    while i < len(t):
+        c = t[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < len(t):
+                out.append(t[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+            out.append(c)
+        elif c == ",":
+            j = i + 1
+            while j < len(t) and t[j] in " \t\r\n":
+                j += 1
+            if j >= len(t) or t[j] not in "}]":
+                out.append(c)
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _coerce(v, want: str):
+    if want == "integer":
+        if isinstance(v, float) and v.is_integer():
+            return int(v)
+        if isinstance(v, str) and re.fullmatch(r"-?\d+", v.strip(), re.ASCII):
+            return int(v.strip())
+    if want == "number" and isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    if want == "boolean" and isinstance(v, str) and v.strip().lower() in ("true", "false"):
+        return v.strip().lower() == "true"
+    return None
+
+
+def check_args(args: dict, schema: dict | None) -> str | None:
+    """What is wrong with args against a tool's JSON Schema (the common part:
+    required properties, and the type of each one given), or None."""
+    if not isinstance(schema, dict):
+        return None
+    props = schema.get("properties") or {}
+    missing = [k for k in schema.get("required") or [] if k not in args]
+    if missing:
+        return "missing required argument" + ("s " if len(missing) > 1 else " ") + ", ".join(missing)
+    kinds = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
+             "array": list, "object": dict}
+    for k in [k for k, v in args.items() if v is None and k not in (schema.get("required") or [])]:
+        del args[k]  # null for an optional argument: not given
+    for k, v in args.items():
+        want = (props.get(k) or {}).get("type")
+        if isinstance(want, str) and want in kinds:
+            ok = isinstance(v, kinds[want]) and not (want in ("integer", "number") and isinstance(v, bool))
+            if not ok:  # what was meant, said another way: "40", 40.0, "true"
+                fixed = _coerce(v, want)
+                if fixed is not None:
+                    args[k] = fixed
+                    continue
+                return f"argument {k} should be {want}, not {type(v).__name__}"
+    return None
 
 
 def _label(name: str, args: dict) -> str:
@@ -346,11 +465,11 @@ async def stream_with_tools(
                          "tool_calls": calls, **msg_extra})
         for c in calls:
             name = c["function"]["name"]
-            args = _parse_args(c["function"]["arguments"])
+            args, bad = checked_args(name, c["function"]["arguments"], payload.get("tools"))
             frame = _progress(cid, created, model, progress, "call", c["id"], name, args)
             if frame:
                 yield frame
-            result = await dispatch(name, args)
+            result = bad or await dispatch(name, args)
             frame = _progress(cid, created, model, progress, "result", c["id"], name, args,
                               _summarize(name, result))
             if frame:
@@ -406,7 +525,8 @@ async def chat_with_tools(
         for c in calls:
             fn = c.get("function") or {}
             name = fn.get("name", "")
-            result = await dispatch(name, _parse_args(fn.get("arguments") or "{}"))
+            args, bad = checked_args(name, fn.get("arguments") or "{}", payload.get("tools"))
+            result = bad or await dispatch(name, args)
             messages.append({"role": "tool", "tool_call_id": c.get("id", ""),
                              "name": name, "content": result})
 

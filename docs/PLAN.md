@@ -55,11 +55,11 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | 1.9 | `think` takes low/medium/high (Qwen4 honours them); coding turns `low`, deep-think `high`; unset still means none. Fixed: deep-think in the window and `hearth chat` never thought (unset was coerced to false) | done |
 | 1.10 | Default system prompt in the window (config `system_prompt`) and `hearth chat` (`--system`, `none`); not the engine | done |
 | 1.11 | Window history held to 60% of the role's context in estimated tokens, server-side (roles report `context`; 12k fallback); a note when earlier turns are left out | done |
-| 1.12 | AGENTS.md/CLAUDE.md + git status | todo |
-| 1.13 | Precise tool errors, JSON repair | todo |
-| 1.14 | Whole-line 400-line reads | todo |
-| 1.15 | Tool-call text in context sizing | todo |
-| 1.16 | No raw bytes from binary fetches | todo |
+| 1.12 | AGENTS.md / CLAUDE.md / GEMINI.md (and ~/.hearth/AGENTS.md) up to the repo top or home, plus git status and recent commits, after the stable prompt; git with repo-run programs off (no fsmonitor, hooks; no status where filters are configured) | done |
+| 1.13 | Tool arguments: repaired (fence, trailing comma outside strings, Python literals, null) and checked against the tool's schema (required, types; '40', 40.0, 'true' taken as meant); a precise error instead of acting on {} | done |
+| 1.14 | read_file: 400 lines, whole lines only, a cut over-long line said | done |
+| 1.15 | Compaction counts and shrinks tool-call arguments (write_file's file) | done |
+| 1.16 | web_fetch refuses binary bodies (by type, else by bytes) with a plain explanation | done |
 | 1.18 | Config drift in `hearth status`, digest pinning, rollback | todo |
 
 ### C. M0 measure

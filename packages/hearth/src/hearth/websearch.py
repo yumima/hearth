@@ -479,6 +479,36 @@ async def search(query: str, cfg, count: int = 0, freshness: str = "") -> list[R
     raise SearchError("; ".join(errors) or "no providers configured")
 
 
+_TEXT_TYPES = ("text/", "json", "xml", "javascript", "ecmascript", "yaml", "csv", "markdown",
+               "x-www-form-urlencoded", "x-sh", "x-shellscript", "x-tex", "sql", "x-httpd-php",
+               "x-python", "toml", "x-perl", "x-ruby")
+_BINARY_TYPES = ("image/", "audio/", "video/", "font/", "application/pdf", "application/zip",
+                 "application/gzip", "application/x-tar", "application/vnd.", "application/msword",
+                 "application/x-7z", "application/x-rar", "application/wasm", "model/")
+
+
+def _is_text(ctype: str, head: bytes) -> bool:
+    """A body that is text: by its type when it gives one, else by its first
+    bytes (no NUL, and mostly decodable as UTF-8)."""
+    c = ctype.lower()
+    if any(t in c for t in _TEXT_TYPES):
+        return True
+    if any(c.startswith(t) for t in _BINARY_TYPES):
+        return False
+    # No type, octet-stream, or one not known: by the bytes. No NUL, and text in
+    # some 8-bit encoding (UTF-8, or latin-1/cp1252: mostly printable).
+    if b"\x00" in head:
+        return False
+    try:
+        head.decode("utf-8")
+        return True
+    except UnicodeDecodeError as e:
+        if len(head) == 4096 and e.start > len(head) - 4:
+            return True  # a character cut at the 4 KiB edge
+    printable = sum(1 for b in head if b >= 32 or b in (9, 10, 13))
+    return printable >= 0.95 * len(head)
+
+
 def page_limit(asked: int, cfg) -> int:
     """The model may ask for less, never for more than the configured page size
     (which the route has already fitted to the context window)."""
@@ -523,6 +553,12 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
         else:
             return {"error": "too many redirects"}
     ctype = r.headers.get("content-type", "")
+    if not _is_text(ctype, r.content[:4096]):
+        # A PDF, an image, an archive: its bytes read as text are noise that fills
+        # the context and that the model then "summarises". Said, not passed on.
+        kind = ctype.split(";")[0].strip() or "binary"
+        return {"error": f"{str(r.url)} is {kind} ({len(r.content):,} bytes), not a page of text: "
+                         "web_fetch can't read it. Look for an HTML version of it, or say it couldn't be read."}
     text = html_to_text(r.text) if "html" in ctype.lower() else r.text.strip()
     return {"status": r.status_code, "url": str(r.url), "content_type": ctype,
             "text": text[: max(1, max_chars)], "truncated": len(text) > max_chars}

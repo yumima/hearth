@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`7283d49`](https://github.com/yumima/hearth/commit/7283d49) chat: thinking that thinks, a system prompt, and history sized in tokens
 - [`e5f8374`](https://github.com/yumima/hearth/commit/e5f8374) rag: the embedding model gets the task prefixes it was trained with
 - [`6761342`](https://github.com/yumima/hearth/commit/6761342) engine: an answer's tool results share one budget, and the last round answers
 - [`60386c0`](https://github.com/yumima/hearth/commit/60386c0) window: one set of web tools, not two
