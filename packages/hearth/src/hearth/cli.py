@@ -1758,7 +1758,7 @@ AI on your own computer.
   hearth serve                the engine in the foreground (what a service runs)
 
   hearth search "…"           the engine's web search, without a model
-  hearth comfyui-guard         the flag that guards a ComfyUI of your own against web pages
+  hearth comfyui-guard        the flag that guards a ComfyUI of your own against web pages
   hearth update · uninstall
 
 `hearth <command> --help` has the rest."""
