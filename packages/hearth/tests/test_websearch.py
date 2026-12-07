@@ -334,3 +334,21 @@ def test_a_shrunk_search_result_keeps_its_fence_and_the_hint_after_it():
     small = webtools.shrink(out, 100)
     assert webtools.unfence(small) and small.endswith('">\nCall web_fetch on a URL above to read the full page.')
     assert len(small) < 500
+
+
+@pytest.mark.parametrize("ctype, head, ok", [
+    ("text/html; charset=utf-8", b"<html>", True), ("application/json", b"{}", True),
+    ("application/pdf", b"%PDF-1.7", False), ("image/png", b"\x89PNG", False),
+    ("", b"plain words", True), ("", b"\x00\x01\x02", False),
+    ("application/octet-stream", b"%PDF-1.7\x00", False),
+])
+def test_only_text_is_read(ctype, head, ok):
+    assert websearch._is_text(ctype, head) is ok
+
+
+@pytest.mark.parametrize("ctype, head, ok", [
+    ("application/x-sh", b"#!/bin/sh", True), ("", "caf\xe9 cr\xe8me".encode("latin-1"), True),
+    ("application/x-thing", b"\x00\x00", False), ("application/vnd.ms-excel", b"x", False),
+])
+def test_more_text_and_binary(ctype, head, ok):
+    assert websearch._is_text(ctype, head) is ok
