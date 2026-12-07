@@ -13,3 +13,7 @@ vendor/
 
 # Local engine state
 *.log
+
+# research behind docs/DESIGN.md, kept locally
+/reports/
+/research_notes/

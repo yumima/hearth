@@ -1,7 +1,7 @@
 [project]
 name = "hearth-client"
 dynamic = ["version"]
-description = "A universal, MCP-native desktop chat client — defaults to a local hearth engine, talks to any OpenAI-compatible or cloud backend."
+description = "Hearth's chat window: MCP-native, for the local hearth engine (or any OpenAI-compatible server you run)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

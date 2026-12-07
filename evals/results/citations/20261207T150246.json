@@ -1,0 +1,129 @@
+{
+ "suite": "citations",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T15:02:46-08:00",
+ "seconds": 27.8,
+ "env": {
+  "commit": "c104e46",
+  "dirty": false,
+  "role": "primary_chat",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02"
+ },
+ "tasks": [
+  {
+   "id": "harbor-growth",
+   "passed": true,
+   "value": null,
+   "seconds": 3.8,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast",
+   "passed": true,
+   "value": null,
+   "seconds": 3.3,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "comet-colour",
+   "passed": true,
+   "value": null,
+   "seconds": 2.7,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures",
+   "passed": false,
+   "value": null,
+   "seconds": 2.1,
+   "detail": "no quotations"
+  },
+  {
+   "id": "valve-inspect",
+   "passed": false,
+   "value": null,
+   "seconds": 1.7,
+   "detail": "no quotations"
+  },
+  {
+   "id": "choir-concert",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "not-there",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "R.1 v0.3.0",
+ "score": 0.8181818181818182
+}
