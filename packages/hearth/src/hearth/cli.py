@@ -882,9 +882,12 @@ _CODE_HELP = """\
   /auto           toggle auto-approve for edits, commands and the web (off by default)
   /chat           talk without files (/code comes back here)
   /clear          forget the conversation (keep the project context)
+  /image <file>   show a picture with your next request
+  /undo           put the files and the conversation back as they were before the last request
   /help  /exit    (Ctrl-C ends the task, not the session)
 just type a request — the agent greps, reads, edits, runs shell and searches
-the web to do it. non-interactive:  hearth -p "fix the failing test"{reset}"""
+the web to do it. non-interactive:  hearth -p "fix the failing test"
+go on with the last session here:  hearth --resume{reset}"""
 
 _SWITCH = -1  # from one interactive mode to the other
 
@@ -1002,7 +1005,7 @@ def _code_mode(args: argparse.Namespace) -> int:
     if base is None:
         return 1
 
-    from .code_agent import CodeAgent
+    from .code_agent import CodeAgent, image_url
     model = args.model or "coding"
     # The loop runs in the engine's agent core (2.1), unless HEARTH_AGENT_CORE=0 keeps it in this process.
     if getattr(args, "core", False) or os.environ.get("HEARTH_AGENT_CORE", "1") != "0":
@@ -1013,26 +1016,63 @@ def _code_mode(args: argparse.Namespace) -> int:
     # themselves — and no commands, no web. --yolo is all of it, unasked.
     if prompt:
         yolo = bool(getattr(args, "yolo", False))
+        fmt = getattr(args, "output_format", None) or "text"
+        if fmt != "text" and CodeAgent.__name__ != "RemoteAgent":
+            print("hearth: --output-format needs the agent core (unset HEARTH_AGENT_CORE=0)", file=sys.stderr)
+            return 2
         try:
-            agent = CodeAgent(str(root), base, model, auto=yolo, unattended=not yolo,
-                              max_rounds=args.max_rounds, quiet=bool(args.quiet))
+            images = [image_url(p) for p in getattr(args, "image", None) or []]
+        except (OSError, ValueError) as e:
+            print(f"hearth: {e}", file=sys.stderr)
+            return 2
+        resume = getattr(args, "resume", None)
+        if resume and CodeAgent.__name__ != "RemoteAgent":
+            print("hearth: --resume needs the agent core (unset HEARTH_AGENT_CORE=0)", file=sys.stderr)
+            return 2
+        try:
+            if resume:
+                from .agent_client import last_session
+                sid = last_session(base, root) if resume == "last" else resume
+                if sid is None:
+                    print(f"hearth: no earlier session in {root}", file=sys.stderr)
+                    return 1
+                agent = CodeAgent(str(root), base, model, session=sid, quiet=bool(args.quiet) or fmt != "text")
+            else:
+                agent = CodeAgent(str(root), base, model, auto=yolo, unattended=not yolo,
+                                  max_rounds=args.max_rounds, quiet=bool(args.quiet) or fmt != "text")
         except httpx.HTTPError as e:
             print(f"hearth: the agent core didn't start a session: {e}", file=sys.stderr)
             return 1
-        out = agent.ask(prompt)
-        if args.quiet and out:
+        if fmt != "text":
+            agent.output = fmt
+        out = agent.ask(prompt, images) if images else agent.ask(prompt)
+        if args.quiet and out and fmt == "text":
             print(out)
         return 0 if out else 1
 
     agent = getattr(args, "agent", None)
+    resume = getattr(args, "resume", None)
+    if resume and CodeAgent.__name__ != "RemoteAgent":
+        print("hearth: --resume needs the agent core (unset HEARTH_AGENT_CORE=0)", file=sys.stderr)
+        return 2
     if agent is None:
         try:
-            agent = args.agent = CodeAgent(str(root), base, model, auto=bool(getattr(args, "yolo", False)),
-                                           max_rounds=getattr(args, "max_rounds", 60))
+            if resume:
+                from .agent_client import last_session
+                sid = last_session(base, root) if resume == "last" else resume
+                if sid is None:
+                    print(f"hearth: no earlier session in {root}", file=sys.stderr)
+                    return 1
+                agent = args.agent = CodeAgent(str(root), base, model, session=sid)
+                print(f"\033[2m(going on with: {agent.title or sid})\033[0m")
+            else:
+                agent = args.agent = CodeAgent(str(root), base, model, auto=bool(getattr(args, "yolo", False)),
+                                               max_rounds=getattr(args, "max_rounds", 60))
         except httpx.HTTPError as e:
             print(f"hearth: the agent core didn't start a session: {e}", file=sys.stderr)
             return 1
 
+    pending_images: list[str] = []
     bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
     print(f"{dim}hearth — {agent.root} · model {agent.model}"
           f"{' · AUTO-APPROVE' if agent.auto else ''} · /help · /exit{reset}")
@@ -1051,6 +1091,17 @@ def _code_mode(args: argparse.Namespace) -> int:
             break
         if user in ("/help", "/?"):
             print(_CODE_HELP.format(dim=dim, reset=reset))
+            continue
+        if user == "/image" or user.startswith("/image "):
+            arg = user[len("/image"):].strip()
+            try:
+                pending_images.append(image_url(os.path.abspath(os.path.expanduser(arg))))  # the person's own choice of file
+                print(f"{dim}(the picture goes with your next request){reset}")
+            except (OSError, ValueError) as e:
+                print(f"{dim}(not added: {e}){reset}")
+            continue
+        if user == "/undo":
+            print(f"{dim}({agent.undo()}){reset}")
             continue
         if user == "/clear":
             agent.clear()
@@ -1082,7 +1133,8 @@ def _code_mode(args: argparse.Namespace) -> int:
         if user.startswith("/"):
             print(f"{dim}(unknown command {user.split()[0]!r} — /help){reset}")
             continue
-        agent.ask(user)
+        agent.ask(user, pending_images) if pending_images else agent.ask(user)
+        pending_images = []
     return 0
 
 
@@ -1881,6 +1933,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-q", "--quiet", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--yolo", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--core", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--output-format", choices=("text", "json", "stream-json"), help=argparse.SUPPRESS)
+    p.add_argument("--image", action="append", metavar="FILE", help=argparse.SUPPRESS)
+    p.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
+                   help="go on with the last coding session in this folder (or the one named)")
     sub = p.add_subparsers(dest="cmd", prog="hearth", metavar="command", help=argparse.SUPPRESS, required=False)
 
     def group(name: str, what: str):
@@ -1987,6 +2043,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-rounds", type=int, default=60,
                    help="tool rounds before the agent stops and asks (default 60)")
     s.add_argument("--yolo", action="store_true", help="do not ask before changes, commands and the web")
+    s.add_argument("--output-format", choices=("text", "json", "stream-json"),
+                   help="with -p: the answer as text (default), one JSON result, or every event as a JSON line")
+    s.add_argument("--image", action="append", metavar="FILE", help="with -p: a picture to show with the task")
+    s.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
+                   help="go on with a session of the agent core (default: the last one in this folder)")
     s.add_argument("--core", action="store_true",
                    help="run the agent in the engine's agent core (the default; HEARTH_AGENT_CORE=0 runs it here)")
     s.set_defaults(func=cmd_code)
