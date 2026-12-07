@@ -11,9 +11,8 @@ for downloads.
 
 > **Status:** a working desktop chat window that **hosts MCP servers** (the
 > model uses *your* tools, deny-by-default), with a hearth-style management
-> CLI. The coding agent's newer features (modes, plan mode, `/undo`, rules)
-> are in the terminal (`hearth`) for now; the window gets them later (hearth's
-> plan, 4.9).
+> CLI, and **Code mode**: hearth's coding agent on a folder, with approvals,
+> modes, plan mode and `/undo` (below).
 
 ## Why (vs. ChatGPT / Claude desktop)
 - **Local, and yours.** The model runs on this machine: no training on your
@@ -52,6 +51,19 @@ then your default browser.
 | `hearth client stop` / `restart` | stop / restart the local server |
 | `hearth client logs [-f]` | show (or follow) the local server log |
 | `hearth client install` / `uninstall` | add / remove the clickable desktop launcher |
+
+## Code mode
+`/code <folder>` in the window works on that folder with hearth's coding agent:
+the same agent as `hearth` in a terminal (the engine's `/agent/v1`), with the
+same sessions, rules and checkpoints. It asks before it edits, runs a command or
+fetches a page, showing the diff; answer **Yes**, **Always** (this session),
+**Always in this project**, or **No**. The bar above the input picks the mode
+(Ask first · Accept edits · Plan only · Don't ask) and has **Undo**, which puts
+the files and the conversation back as they were before the last request. Also
+`/mode`, `/plan`, `/undo`, `/resume <folder>` and `/chat` (back to chat). The
+window's server adds the agent's token; the page never has it.
+
+**Think** steps through low, medium and high reasoning, then off.
 
 ## Architecture
 Hearth runs a tiny **local server** (FastAPI) that serves the chat UI and proxies

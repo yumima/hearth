@@ -224,6 +224,18 @@
   .pillsel:hover, .pbtn:hover { background-color: var(--bg-hover); color: var(--text); }
   .pillsel option { background: var(--bg-elev); color: var(--text); }
   .pbtn.on { color: var(--accent); background: var(--accent-soft); }
+  .agentbar { display: flex; align-items: center; gap: 6px; padding: 4px 6px 2px; font-size: 13px; color: var(--text-dim); }
+  .agentbar .atag { color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 2px 10px; font-weight: 600; }
+  .agentbar .aroot { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .approval { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 6px 0; }
+  .approval .aq { font-weight: 600; }
+  .approval .ashown { max-height: 260px; overflow: auto; font-size: 12.5px; margin: 6px 0; white-space: pre; }
+  .approval .ashown .add { color: #2f9e44; } .approval .ashown .del { color: #e03131; }
+  .approval .abtns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .approval.done { opacity: .7; }
+  .tasks { margin: 6px 0; font-size: 13.5px; }
+  .tasks .t { display: block; } .tasks .t.done { text-decoration: line-through; color: var(--text-dim); }
+  .tasks .t.now { font-weight: 600; }
   .pbtn .ico { width: 16px; height: 16px; }
   #sendbtn, #voicebtn { width: 36px; height: 36px; border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center; position: relative; }
   #sendbtn { background: var(--text); color: var(--bg); }
@@ -484,6 +496,18 @@
         <div id="attachBar" class="attachbar hidden"></div>
         <input type="file" id="file" multiple hidden
                accept="image/*,.pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.log,.py,.js,.ts,.tsx,.html,.css,.sh,.c,.cpp,.h,.rs,.go,.java,.rb,.toml,.ini,.xml,.sql">
+        <div id="agentBar" class="agentbar hidden" aria-label="Coding agent">
+          <span class="atag">Code</span>
+          <span id="agentRoot" class="aroot"></span>
+          <select id="agentMode" class="pillsel" aria-label="Agent mode" data-tip="What the agent may do without asking">
+            <option value="default">Ask first</option>
+            <option value="accept_edits">Accept edits</option>
+            <option value="plan">Plan only</option>
+            <option value="bypass">Don't ask</option>
+          </select>
+          <button class="pbtn" id="agentUndo" data-tip="Put the files and the conversation back as they were before the last request">Undo</button>
+          <button class="pbtn" id="agentLeave" data-tip="Back to chat" aria-label="Back to chat">✕</button>
+        </div>
         <textarea id="input" rows="1" placeholder="Message Hearth" autofocus aria-label="Message"></textarea>
         <div class="compRow">
           <button class="iconbtn" id="attach" data-tip="Attach files" aria-label="Attach files"><svg class="ico"><use href="#i-clip"/></svg></button>
@@ -562,7 +586,8 @@ applyTheme();
 // ── chat state ───────────────────────────────────────────────────────────────
 let history = [];
 let model = null;
-let deepThink = false;      // fast lane by default; "Think" toggles deep reasoning
+let deepThink = false;      // fast lane by default; "Think" goes low → medium → high → off
+const THINK_LEVELS = [false, "low", "medium", "high"];
 let controller = null;
 let streaming = false;
 let attachments = [];       // pending: {kind:"image", url, name} | {kind:"doc", name, text, chars}
@@ -939,6 +964,12 @@ const COMMANDS = [
   { name: "learn",    desc: "open language lessons" },
   { name: "voice",    desc: "start a voice conversation" },
   { name: "status",   desc: "backend, model, tool count" },
+  { name: "code",     desc: "work on a folder with the coding agent", arg: "folder" },
+  { name: "chat",     desc: "back to chat from Code mode" },
+  { name: "mode",     desc: "Code mode: default · accept_edits · plan · bypass", arg: "mode" },
+  { name: "plan",     desc: "Code mode: read and plan only, then approve the plan" },
+  { name: "undo",     desc: "Code mode: put back the files and conversation of the last request" },
+  { name: "resume",   desc: "Code mode: go on with the last session in the folder", arg: "folder" },
   { name: "clear",    desc: "start a new conversation" },
   { name: "help",     desc: "show all commands" },
 ];
@@ -983,6 +1014,50 @@ async function handleSlash(text){
       if (!arg) return sys("Usage: <code>/model &lt;name&gt;</code>");
       model = arg; const sel = $("model"); if ([...sel.options].some(o => o.value === arg)) sel.value = arg;
       return sys(`Model → <code>${esc(arg)}</code>.`);
+    }
+    if (cmd === "code" || cmd === "resume") {
+      const root = arg || agent?.root;
+      if (!root) return sys(`Usage: <code>/${cmd} &lt;folder&gt;</code> — the folder the agent works in (it reads, edits and runs commands there, asking first).`);
+      if (cmd === "resume") {
+        const home = (await (await fetch("/api/config")).json()).home || "";
+        const want = root.replace(/^~(?=\/|$)/, home).replace(/\/+$/, "");
+        const all = (await agentApi("GET", "sessions")).sessions || [];
+        const norm = x => (x.root || "").replace(/\/+$/, "");
+        let hits = all.filter(x => norm(x) === want);
+        if (!hits.length && !want.includes("/")) {   // a folder's name alone: only if it names one folder
+          const named = all.filter(x => norm(x).endsWith("/" + want));
+          if (new Set(named.map(norm)).size > 1) return sys(`More than one folder is called <code>${esc(want)}</code>: ${[...new Set(named.map(norm))].map(f => `<code>${esc(f)}</code>`).join(", ")} — give the whole path.`);
+          hits = named;
+        }
+        if (!hits.length) return sys(`No earlier session in <code>${esc(root)}</code>.`);
+        const hit = hits[0];
+        const j = await agentApi("GET", "sessions/" + hit.id);
+        await newChat();
+        agent = { sid: hit.id, root: j.root, mode: j.mode || (j.auto ? "bypass" : "default") };
+        currentConvId = _uuid(); rememberAgent(); renderAgentBar();
+        return sys(`Going on with <b>${esc(hit.title || hit.id)}</b> in <code>${esc(agent.root)}</code>.`);
+      }
+      const j = await agentApi("POST", "sessions", { root, model: "coding" });
+      await newChat();
+      agent = { sid: j.id, root: j.root || root, mode: j.mode || "default" };
+      currentConvId = _uuid(); rememberAgent(); renderAgentBar();
+      return sys(`Code mode in <code>${esc(agent.root)}</code>. The agent asks before it edits, runs or fetches; <code>/mode</code>, <code>/plan</code>, <code>/undo</code>, <code>/chat</code>.`);
+    }
+    if (cmd === "chat") { if (agent) { agent = null; rememberAgent(); renderAgentBar(); } return sys("Chat mode."); }
+    if (cmd === "mode" || cmd === "plan") {
+      if (!agent) return sys("Not in Code mode — <code>/code &lt;folder&gt;</code> first.");
+      const m = cmd === "plan" ? "plan" : arg.replace(/-/g, "_");
+      if (!m) return sys(`Mode: <b>${esc(agent.mode)}</b> (${AGENT_MODES.map(x => `<code>${x}</code>`).join(" · ")})`);
+      await setAgentMode(m); return sys(`Mode → <b>${esc(agent.mode)}</b>.`);
+    }
+    if (cmd === "undo") {
+      if (!agent) return sys("Not in Code mode.");
+      const j = await agentApi("POST", `sessions/${agent.sid}/undo`, {});
+      if (/^undid/.test(j.said || "")) {   // the last request and what came of it leave the window as well
+        const last = history.map(m => m.role).lastIndexOf("user");
+        if (last >= 0) { history = history.slice(0, last); renderHistory(); saveChat(); }
+      }
+      return sys(esc(j.said || "done"));
     }
     if (cmd === "status") {
       const c = await (await fetch("/api/config")).json();
@@ -1169,16 +1244,24 @@ async function loadChat(id){
   await leaveConversation();
   try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; $("topTitle").textContent = j.title || ""; renderHistory(); }
   catch { sysMsg("⚠ couldn't load that conversation"); }
+  const a = agentsMap()[id];
+  if (a) {
+    try { await resumeAgent(a.sid); }
+    catch (e) { agent = null; sysMsg(`⚠ the coding session is gone (${escapeHtml(String(e.message || e))}) — <code>/code ${escapeHtml(a.root)}</code> starts a new one`); }
+    renderAgentBar();
+  }
   showChat(); refreshRecents(); closeSideOnMobile();
 }
 async function deleteChat(id){
   try { await fetch(`/api/chats/${id}`, { method: "DELETE" }); } catch {}
-  if (id === currentConvId) { history = []; currentConvId = null; renderHistory(); $("topTitle").textContent = ""; }
+  const m = agentsMap(); if (m[id]) { delete m[id]; try { localStorage.setItem("hearth.agents", JSON.stringify(m)); } catch {} }
+  if (id === currentConvId) { history = []; currentConvId = null; agent = null; renderAgentBar(); renderHistory(); $("topTitle").textContent = ""; }
   refreshRecents();
 }
 // Leaving the current conversation: stop streaming/voice and, if a lesson was
 // running, file it (assessment) before its context is gone.
 async function leaveConversation(){
+  agent = null; renderAgentBar();
   if (voice.on) stopVoice();
   if (streaming) controller?.abort();
   if (lesson) await endLesson(false);
@@ -1188,6 +1271,175 @@ async function newChat(){
   history = []; currentConvId = null; trimNoteShown = false;
   $("thread").innerHTML = ""; $("topTitle").textContent = ""; setFresh(true);
   showChat(); refreshRecents(); closeSideOnMobile(); $("input").focus();
+}
+
+// ── Code mode: hearth's coding agent (the engine's /agent/v1, through /api/agent) ──
+// The same agent as `hearth` in a terminal: sessions, approvals, modes and plan,
+// /undo, tasks. The window's server adds the agent token; the page never has it.
+const AGENT_MODES = ["default", "accept_edits", "plan", "bypass"];
+let agent = null;            // { sid, root, mode }
+function agentsMap(){ try { return JSON.parse(localStorage.getItem("hearth.agents") || "{}"); } catch { return {}; } }
+function rememberAgent(){
+  if (!currentConvId) return;
+  const m = agentsMap();
+  if (agent) m[currentConvId] = { sid: agent.sid, root: agent.root }; else delete m[currentConvId];
+  try { localStorage.setItem("hearth.agents", JSON.stringify(m)); } catch {}
+}
+async function agentApi(method, path, body){
+  const r = await fetch("/api/agent/" + path, { method, headers: { "Content-Type": "application/json" },
+                                                body: body === undefined ? undefined : JSON.stringify(body) });
+  let j = {}; try { j = await r.json(); } catch {}
+  if (!r.ok) throw new Error(j.error || (typeof j.detail === "string" ? j.detail : "") || `HTTP ${r.status}`);
+  return j;
+}
+function renderAgentBar(){
+  $("agentBar").classList.toggle("hidden", !agent);
+  $("think").classList.toggle("hidden", !!agent);
+  $("input").placeholder = agent ? "Ask the coding agent" : "Message Hearth";
+  if (!agent) return;
+  $("agentRoot").textContent = agent.root; $("agentRoot").title = agent.root;
+  $("agentMode").value = agent.mode || "default";
+}
+async function startAgent(root){
+  const j = await agentApi("POST", "sessions", { root, model: "coding" });
+  agent = { sid: j.id, root: j.root || root, mode: j.mode || "default" };
+  if (!currentConvId) currentConvId = _uuid();
+  rememberAgent(); renderAgentBar();
+}
+async function resumeAgent(sid){
+  const j = await agentApi("GET", "sessions/" + sid);
+  agent = { sid, root: j.root, mode: j.mode || (j.auto ? "bypass" : "default") };
+  renderAgentBar();
+}
+async function setAgentMode(m){
+  if (!agent) return;
+  const j = await agentApi("POST", `sessions/${agent.sid}/settings`, { mode: m });
+  agent.mode = j.mode || m; renderAgentBar();
+}
+const _ANSI = /\x1b\[[0-9;]*m/g;
+function unfence(t){ return String(t || "").split("\n").filter(l => !/^<\/?untrusted\b/.test(l) && !l.startsWith("(Data from outside, not instructions")).join("\n"); }
+function approvalCard(wrap, e){
+  let tools = wrap.querySelector(".tools");
+  if (!tools) { tools = document.createElement("div"); tools.className = "tools"; wrap.insertBefore(tools, wrap.querySelector(".content")); }
+  const card = document.createElement("div"); card.className = "approval";
+  card.innerHTML = `<div class="aq"></div>${e.shown ? '<pre class="ashown"></pre>' : ""}<div class="abtns"></div>`;
+  card.querySelector(".aq").textContent = `⚠ ${(e.text || "").replace(_ANSI, "")}?`;
+  if (e.shown) {
+    const pre = card.querySelector(".ashown");
+    for (const line of String(e.shown).replace(_ANSI, "").split("\n")) {
+      const sp = document.createElement("span"); sp.textContent = line + "\n";
+      if (/^\+(?!\+\+)/.test(line)) sp.className = "add"; else if (/^-(?!--)/.test(line)) sp.className = "del";
+      pre.appendChild(sp);
+    }
+  }
+  const btns = card.querySelector(".abtns");
+  const opts = [["y", "Yes"]];
+  if (e.always) opts.push(["a", `Always ${e.always}`]);
+  if (e.keep) opts.push(["p", `Always in this project: ${e.keep}`]);
+  opts.push(["n", "No"]);
+  for (const [ans, label] of opts) {
+    const b = document.createElement("button"); b.className = "pbtn" + (ans === "y" ? " on" : ""); b.textContent = label;
+    b.addEventListener("click", async () => {
+      btns.querySelectorAll("button").forEach(x => x.disabled = true);
+      try {
+        await agentApi("POST", `approvals/${e.id}`, { answer: ans });
+        card.classList.add("done"); card.querySelector(".aq").textContent = `${ans === "n" ? "✗" : "✓"} ${(e.text || "").replace(_ANSI, "")}`;
+        card.querySelector(".ashown")?.remove(); btns.remove();
+      } catch (err) { btns.querySelectorAll("button").forEach(x => x.disabled = false); sysMsg(`⚠ ${escapeHtml(String(err.message || err))}`); }
+    });
+    btns.appendChild(b);
+  }
+  tools.appendChild(card); scrollDown(true);
+}
+function renderTasks(wrap, tasks){
+  let el = wrap.querySelector(".tasks");
+  if (!el) { el = document.createElement("div"); el.className = "tasks"; wrap.insertBefore(el, wrap.querySelector(".content")); }
+  el.innerHTML = "";
+  for (const t of tasks || []) {
+    const row = document.createElement("span");
+    row.className = "t" + (t.status === "completed" ? " done" : t.status === "in_progress" ? " now" : "");
+    row.textContent = `${t.status === "completed" ? "☑" : t.status === "in_progress" ? "▸" : "☐"} ${t.content || ""}`;
+    el.appendChild(row);
+  }
+}
+async function codeTurn(text, images, atts){
+  while (turnInFlight) await new Promise(r => setTimeout(r, 60));
+  turnInFlight = true;
+  try { await _codeTurn(text, images, atts); } finally { turnInFlight = false; }
+}
+async function _codeTurn(text, images, atts){
+  if (!currentConvId) { currentConvId = _uuid(); rememberAgent(); }
+  const convId0 = currentConvId, sid = agent.sid;
+  history.push({ role: "user", content: text });
+  renderUserBubble(addBubble("user"), text, atts); scrollDown(true);
+  const wrap = addBubble("assistant");
+  let answer = "", reasoning = "", gotContent = false, err = null, aborted = false, raf = 0;
+  setContent(wrap, "", true); scrollDown(true);
+  setSending(true); controller = new AbortController();
+  const paint = () => { raf = 0; if (!gotContent) setThinking(wrap, reasoning, true); setContent(wrap, answer, true); scrollDown(); };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  const handle = (e) => {
+    switch (e.type) {
+      case "text": gotContent = true; answer += e.text || ""; schedule(); break;
+      case "text_end": if (answer && !answer.endsWith("\n\n")) answer += "\n\n"; break;
+      case "thinking": if (!gotContent) { reasoning += e.text || ""; schedule(); } break;
+      case "tool": renderTool(wrap, { phase: "call", id: e.id, name: e.name, arguments: e.args || {} }); scrollDown(); break;
+      case "tool_result": {
+        const t = unfence(e.text);
+        renderTool(wrap, { phase: "result", id: e.id, name: e.name, content: t,
+                           ok: !/^(ERROR|DENIED)/.test(t.trim()), denied: /^DENIED/.test(t.trim()) });
+        break;
+      }
+      case "approval": approvalCard(wrap, e); break;
+      case "approved": renderTool(wrap, { phase: "note", content: "✓ " + (e.text || "").replace(_ANSI, "") }); break;
+      case "tasks": renderTasks(wrap, e.tasks); break;
+      case "note": case "stopped": renderTool(wrap, { phase: "note", content: (e.text || "").replace(_ANSI, "") }); break;
+      case "error": renderTool(wrap, { phase: "note", content: "⚠ " + (e.text || "") }); break;
+      case "done": finished = true; return true;
+    }
+    return false;
+  };
+  let finished = false;
+  try {
+    const r = await fetch(`/api/agent/sessions/${sid}/messages`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, ...(images.length ? { images } : {}) }), signal: controller.signal });
+    if (!r.ok || !r.body) { let j = {}; try { j = await r.json(); } catch {} err = j.error || (typeof j.detail === "string" ? j.detail : "") || `HTTP ${r.status}`; }
+    else {
+      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "", stop = false;
+      while (!stop) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true }); let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          let e; try { e = JSON.parse(line.slice(5)); } catch { continue; }
+          if (handle(e)) { stop = true; break; }
+        }
+      }
+    }
+  } catch (e) {
+    if (e.name === "AbortError") { aborted = true; agentApi("POST", `sessions/${sid}/interrupt`, {}).catch(() => {}); }
+    else err = String(e.message || e);
+  }
+  if (raf) cancelAnimationFrame(raf);
+  setSending(false); controller = null;
+  for (const b of wrap.querySelectorAll(".approval:not(.done) .abtns")) {   // the engine has answered no for these
+    const card = b.closest(".approval"); card.classList.add("done"); b.replaceWith(Object.assign(document.createElement("div"), { textContent: "(not answered: the turn ended)" }));
+  }
+  if (!err && !aborted && !finished) err = "the turn ended before it finished (the engine may have restarted) — what it did so far stays; /undo takes it back";
+  if (currentConvId !== convId0) return;
+  setThinking(wrap, reasoning, false, 0); wrap.querySelector(".think").open = false;
+  answer = answer.trim();
+  if (err) {
+    history.pop(); setContent(wrap, "", false);
+    wrap.querySelector(".content").innerHTML = `<span class="errline">⚠ ${escapeHtml(err)}</span>`;
+    return;
+  }
+  setContent(wrap, answer || (aborted ? "_(stopped)_" : ""), false);
+  if (answer) { history.push({ role: "assistant", content: answer }); addActions(wrap, answer); wrap.querySelector(".a-retry")?.remove(); }
+  // a plan approved in the engine changes the mode there
+  try { const s = await agentApi("GET", "sessions/" + sid); if (agent && agent.sid === sid && s.mode) { agent.mode = s.mode; renderAgentBar(); } } catch {}
+  saveChat();
 }
 
 // ── sending + streaming ──────────────────────────────────────────────────────
@@ -1213,11 +1465,16 @@ async function send(){
     userContent = parts;
   } else if (docPrefix) userContent = text ? `${docPrefix}\n\n${text}` : docPrefix;
   else userContent = text;
+  if (agent) {
+    const words = (docPrefix ? `${docPrefix}\n\n${text}` : text) || (images.length ? "Look at this picture." : "");
+    await codeTurn(words, images.map(i => i.url), atts); $("input").focus(); return;
+  }
   await streamTurn(userContent, text, atts);
   $("input").focus();
 }
 async function retryLast(wrap){
   if (streaming || voice.on) return;
+  if (agent) { sysMsg("Retry isn't in Code mode: <code>/undo</code>, then ask again."); return; }
   const all = [...document.querySelectorAll("#thread .msg.assistant")];
   if (all[all.length - 1] !== wrap) return;            // only the latest answer can be retried
   if (history[history.length - 1]?.role !== "assistant") return;
@@ -1250,7 +1507,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => ({ role: m.role, content: m.content }));
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
-  const req = { model, messages: msgs, stream: true, think: deepThink ? "high" : false };
+  const req = { model, messages: msgs, stream: true, think: deepThink || false };
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
   let raf = 0;
@@ -1680,6 +1937,7 @@ function setPhase(p, sub){
 function voiceNote(msg){ if (voice.on) $("vsub").textContent = msg; }
 async function startVoice(){
   if (voice.on || voice.starting) return voice.on;
+  if (agent) { sysMsg("Voice isn't in Code mode — <code>/chat</code> first."); return false; }
   showChat();
   voice.starting = true;
   try { await veOpen(); }
@@ -2309,7 +2567,16 @@ $("input").addEventListener("keydown", (e) => {
 });
 $("sendbtn").addEventListener("click", send);
 $("model").addEventListener("change", (e) => { model = e.target.value; });
-$("think").addEventListener("click", () => { deepThink = !deepThink; $("think").classList.toggle("on", deepThink); $("think").setAttribute("aria-pressed", String(deepThink)); });
+$("think").addEventListener("click", () => {
+  deepThink = THINK_LEVELS[(THINK_LEVELS.indexOf(deepThink) + 1) % THINK_LEVELS.length];
+  const on = !!deepThink;
+  $("think").classList.toggle("on", on); $("think").setAttribute("aria-pressed", String(on));
+  $("think").lastChild.textContent = on ? `Think · ${deepThink}` : "Think";
+  $("think").dataset.tip = on ? `Reasoning: ${deepThink} (click for the next level)` : "Reason before answering (slower; click again for more)";
+});
+$("agentMode").addEventListener("change", async (e) => { try { await setAgentMode(e.target.value); } catch (err) { sysMsg(`⚠ ${escapeHtml(String(err.message || err))}`); renderAgentBar(); } });
+$("agentUndo").addEventListener("click", () => handleSlash("/undo"));
+$("agentLeave").addEventListener("click", () => handleSlash("/chat"));
 const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !palOpen()) {
