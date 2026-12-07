@@ -417,8 +417,11 @@ def test_nobody_to_ask_is_refused(terminal, monkeypatch, capsys):
 
 
 def test_one_task_and_its_answer(terminal, monkeypatch, capsys):
-    said = terminal()
-    monkeypatch.setattr(CodeAgent, "ask", lambda self, t: f"did {t}" if self.auto else "")
+    said = terminal("y", "/exit")
+    assert cli.main([]) == 0  # the folder is trusted
+    said.clear()
+    capsys.readouterr()
+    monkeypatch.setattr(CodeAgent, "ask", lambda self, t: f"did {t}" if self.unattended else "")
     assert cli.main(["-p", "it", "-q"]) == 0 and capsys.readouterr().out.strip() == "did it" and said == []
     monkeypatch.setattr(CodeAgent, "ask", lambda self, t: "")
     assert cli.main(["-p", "it"]) == 1  # a script can tell
@@ -478,6 +481,8 @@ def test_the_answer_is_all_there_is_on_stdout(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(background, "start", lambda *a: (True, "running (hearth/9)"))
     monkeypatch.setattr(cli.httpx, "get", lambda *a, **k: httpx.Response(200, json={"roles": {"coding": {}}}))
     monkeypatch.setattr(CodeAgent, "ask", lambda self, t: "the answer")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "trusted.json").write_text(json.dumps([str(tmp_path)]))
     assert cli.main(["-q", "-p", "x"]) == 0
     got = capsys.readouterr()
     assert got.out == "the answer\n" and "running" in got.err
@@ -489,3 +494,87 @@ def test_an_engine_that_died_does_not_end_the_session(terminal, monkeypatch, cap
     ups += [False, False]  # for the mode it cannot go to, and for the one it comes back to
     terminal("y", "/chat", "/exit")
     assert cli.main([]) == 0 and ups == []
+
+
+def test_one_task_only_in_a_trusted_folder_unless_yolo(terminal, monkeypatch, capsys):
+    said = terminal()
+    monkeypatch.setattr(CodeAgent, "ask", lambda self, t: f"auto={self.auto} unattended={self.unattended}")
+    assert cli.main(["-p", "it", "-q"]) == 1 and said == []
+    assert "trust" in capsys.readouterr().err
+    assert cli.main(["-p", "it", "-q", "--yolo"]) == 0 and said == []
+    assert capsys.readouterr().out.strip() == "auto=True unattended=False"
+
+
+def _unattended(root):
+    return CodeAgent(str(root), "http://127.0.0.1:1", "coding", unattended=True, quiet=True)
+
+
+def test_unattended_edits_but_runs_nothing_and_goes_nowhere(tmp_path, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked with nobody there"))
+    (tmp_path / "a.py").write_text("one\n")
+    a = _unattended(tmp_path)
+    names = {t["function"]["name"] for t in a.tools}
+    assert "edit_file" in names and not names & {"run_shell", "web_search", "web_fetch"}
+    assert "can't run commands" in a.messages[0]["content"]
+    assert a._exec_tool("edit_file", {"path": "a.py", "old_string": "one", "new_string": "1"}).startswith("edited")
+    assert "created" in a._exec_tool("write_file", {"path": "b.py", "content": "x"})
+    # asked for anyway (a model may call a tool it wasn't offered): no
+    assert "DENIED" in a._exec_tool("run_shell", {"command": "touch ran"}) and not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("path", [".git/config", ".git/hooks/pre-commit", ".envrc", ".env.local", "conftest.py",
+                                  "tests/conftest.py", ".vscode/tasks.json", ".github/workflows/ci.yml",
+                                  "pkg/x.pth", ".mcp.json", "AGENTS.md"])
+def test_a_file_that_runs_by_itself_is_not_changed_unattended(tmp_path, path):
+    a = _unattended(tmp_path)
+    r = a._exec_tool("write_file", {"path": path, "content": "x"})
+    assert r.startswith("DENIED") and "runs things by itself" in r and not (tmp_path / path).exists()
+
+
+def test_always_does_not_cover_a_file_that_runs_by_itself(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]\n")
+    a, asked = _asking(tmp_path, monkeypatch, "a", "a", "y")
+    assert "created" in a._exec_tool("write_file", {"path": "b", "content": "y"})
+    assert "created" in a._exec_tool("write_file", {"path": "c", "content": "y"})  # always for edits: not asked
+    assert len(asked) == 1
+    edit = {"path": ".git/config", "old_string": "[core]", "new_string": "[core]\n\tfsmonitor = x"}
+    assert a._exec_tool("edit_file", edit) == "DENIED by user"  # asked, "a" isn't a yes here
+    assert "runs things by itself" in asked[1] and "[y/N]" in asked[1]
+    assert a._exec_tool("edit_file", edit).startswith("edited") and len(asked) == 3  # asked again: yes
+
+
+def test_yolo_changes_even_those(tmp_path):
+    a = CodeAgent(str(tmp_path), "http://127.0.0.1:1", "coding", auto=True, quiet=True)
+    assert "created" in a._exec_tool("write_file", {"path": ".envrc", "content": "x"})
+
+
+@pytest.mark.parametrize("path", [".git", "sub/.git", ".GIT/hooks/pre-commit", ".Git/config", ".VSCode/tasks.json",
+                                  "CONFTEST.PY", "pytest.ini", "pyproject.toml", "tox.ini", ".windsurf/rules.md",
+                                  "GEMINI.md", ".dir-locals.el"])
+def test_what_runs_by_itself_whatever_its_case_or_form(tmp_path, path):
+    r = _unattended(tmp_path)._exec_tool("write_file", {"path": path, "content": "gitdir: evil"})
+    assert r.startswith("DENIED"), (path, r)
+
+
+def test_a_project_inside_such_a_folder_is_all_such(tmp_path):
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    r = _unattended(tmp_path / ".git")._exec_tool("write_file", {"path": "hooks/pre-commit", "content": "x"})
+    assert r.startswith("DENIED") and not (tmp_path / ".git" / "hooks" / "pre-commit").exists()
+
+
+def test_unattended_is_not_told_to_run_what_it_cannot(tmp_path):
+    prompt = _unattended(tmp_path).messages[0]["content"]
+    assert "run_shell" not in prompt and "web_search" not in prompt
+
+
+def test_refused_before_the_engine_is_started(terminal, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_engine_ready", lambda *a: pytest.fail("engine started for a refused run"))
+    assert cli.main(["-p", "it"]) == 1 and "run `hearth` there once" in capsys.readouterr().err
+
+
+def test_home_is_said_to_be_never_trusted_for_one_task(terminal, monkeypatch, capsys):
+    home = terminal.project.parent
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.chdir(home)
+    assert cli.main(["-p", "it"]) == 1 and "never trusted" in capsys.readouterr().err

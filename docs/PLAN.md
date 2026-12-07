@@ -33,8 +33,8 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 |---|---|---|
 | 1.6 | allow_localhost false in the live config | done (config; verified) |
 | 1.19 | Window renderer: escape while tokenizing, no regex over generated HTML; strict CSP | done |
-| 1.20 | `hearth -p`: trusted folder required; shell and web off unless `--yolo` | todo |
-| 1.21 | Re-ask for `.git/**`, hooks, rc/config, `conftest.py`, `.envrc`; "always" per file | todo |
+| 1.20 | `hearth -p`: trusted folder required; shell and web off unless `--yolo` | done |
+| 1.21 | Re-ask each time for files that run things by themselves (git, hooks, rc, editor/CI/test config, agent files; any case, whole path); "always" never covers them | done |
 | 1.22 | SSRF: connect to the validated IP; block all non-global addresses; client `web` server too | todo |
 | 1.23 | ComfyUI behind a Host check | todo |
 | 1.24 | Seeded MCP: pinned versions, filesystem rooted at a chosen folder, approvals for rag index and new hosts | todo |
