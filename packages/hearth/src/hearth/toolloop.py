@@ -25,6 +25,8 @@ import time
 from contextlib import aclosing
 from typing import AsyncIterator, Awaitable, Callable
 
+from . import webtools
+
 _DONE = b"data: [DONE]\n\n"
 # Match the compact encoding every OpenAI-compatible server emits. The loop has
 # to re-serialize frames (it rewrites id/model so a multi-round turn reads as
@@ -147,6 +149,9 @@ def _summarize(name: str, result: str) -> str:
     """One short line describing what a tool returned, for the UI card."""
     if result.startswith("web_search failed") or result.startswith("web_fetch error"):
         return result.splitlines()[0][:160]
+    inner = webtools.unfence(result.split("\nCall web_fetch on a URL above")[0])
+    if inner:
+        result = inner[2]
     if name == "web_search":
         # Results are numbered "1. title"; counting them beats echoing the blob.
         n = sum(1 for ln in result.splitlines() if re.match(r"^\d+\. ", ln))

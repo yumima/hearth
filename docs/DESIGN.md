@@ -612,6 +612,16 @@ The plan's architecture items land as follows:
 | 4.12 | **NEW** One-GPU scheduler with leases, yield to other GPU processes, GPU-mode detection | M |
 | 4.13 | **NEW** Tray/hotkey; pushed model list instead of polling; no hover-only actions | S |
 | 4.14 | **NEW** Power profile (AC/battery keep-alive); scheduled backups, export/import | S |
+| 4.15 | **NEW (UX review)** Window composer controls, as in Claude's and Gemini's apps: thinking level (off / low / medium / high, not on/off), web search and per-chat tool toggles in a "+" menu, a context-usage meter, the model that answered shown on each answer | S |
+| 4.16 | **NEW (UX review)** Chat list: pin/star, and search over message text (with 4.4); styles (concise / explanatory / custom) with 4.10 | S |
+| 4.17 | **NEW (UX review)** Files the model makes (docx, xlsx, pptx, pdf, csv, charts) offered as downloads and previews, via the code interpreter (needs 5.4) | M |
+| 4.18 | **NEW (UX review)** Terminal rendering for `hearth chat` and `hearth code`: markdown (headings, lists, tables, highlighted code), wrapped to the terminal, `NO_COLOR` respected; thinking shown collapsed with a key to expand | M |
+| 4.19 | **NEW (UX review)** Terminal input, as in Claude Code and Gemini CLI: multi-line (Shift+Enter / `\`+Enter, bracketed paste), Tab completion of commands and paths, `@path` to put a file or folder in the turn, `!command` to run a shell line (approved as usual), persistent history (Ctrl-R), Esc to interrupt, image paste | M |
+| 4.20 | **NEW (UX review)** Terminal status: a status line (model, context %, mode, folder, git branch), `/context` and `/stats` (tokens, time, tool calls), `/compact` by hand (with 2.2), `/init` writing an AGENTS.md (with 1.12), `/memory` (with 5.2) | S |
+| 4.21 | **NEW (UX review)** Custom slash commands from `.hearth/commands/*.md` and `~/.hearth/commands/` (arguments substituted), shared by the CLI and the window | S |
+| 4.22 | **NEW (UX review)** `-p` reads piped stdin as the task's material (`git diff \| hearth -p "review"`), with 2.16's JSON output and exit codes a script can rely on | S |
+
+**UX review (2026-12-07).** The window and both terminals were compared with the current Claude apps and Claude Code, and the Gemini app and Gemini CLI. Already planned and still right: edit/branch (4.3), search/rename/export (4.4), highlighting/math/diagrams (4.2), approvals UI (4.9), projects and instructions (4.10), artifacts/canvas (5.3), memory (5.2), camera and screen share (5.5), research mode (3.10), citations panel (3.2), plan mode, todos, resume, checkpoints, hooks, sub-agents and JSON output (2.x). Missing from the plan, and added as 4.15-4.22: the composer's controls, pins and styles, files the model makes, and above all the terminal experience. The terminals today print raw markdown, take one line at a time, complete nothing, forget history on exit, and show no context use, while Claude Code and Gemini CLI do all of these. Two surfaces (`hearth chat`, `hearth code`) stay as one program with `/chat` and `/code`, as now: Claude Code and Gemini CLI are one agent that can also just talk, and 2.1's agent core makes that possible here.
 
 ### Phase 5 (L)
 
