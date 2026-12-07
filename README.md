@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`e5f8374`](https://github.com/yumima/hearth/commit/e5f8374) rag: the embedding model gets the task prefixes it was trained with
 - [`6761342`](https://github.com/yumima/hearth/commit/6761342) engine: an answer's tool results share one budget, and the last round answers
 - [`60386c0`](https://github.com/yumima/hearth/commit/60386c0) window: one set of web tools, not two
 - [`5bb2665`](https://github.com/yumima/hearth/commit/5bb2665) engine: structured output, stop and tool_choice on every request

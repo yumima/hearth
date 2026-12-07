@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from .. import CONTRACT_VERSION, __version__
 from .. import config as cfgmod
-from .. import hardware
+from .. import hardware, ollama_supervisor
 from ..provision import Problem, Provisioner
 
 router = APIRouter()
@@ -109,6 +109,19 @@ async def backends(request: Request):
     return {"backends": out}
 
 
+def _role_context(cfg, name: str) -> int | None:
+    """The window a role's model is loaded with: its configured one, or the
+    managed Ollama's default. None where hearth doesn't know it (a remote or
+    non-Ollama backend): a client then uses its own guess, not 8192."""
+    if ctx := cfg.context_for(name):
+        return ctx
+    r = cfg.roles.get(name)
+    b = cfg.backends.get(r.backend) if r else None
+    if r and b is not None and getattr(b, "type", "") == "ollama" and not cfg.role_is_remote(name):
+        return ollama_supervisor.effective_default_context()
+    return None
+
+
 @router.get("/roles")
 async def get_roles(request: Request):
     cfg = _cfg(request)
@@ -117,10 +130,14 @@ async def get_roles(request: Request):
             # `remote` tells a consumer (finterm's settings pane, `hearth status`)
             # that this role's prompts leave the machine — hearth is loopback-only
             # by default, so a cloud-bound role should never be invisible.
+            # `context`: the window, in tokens, the role's model is loaded with
+            # (a client sizes the history it sends against it).
             name: {"model": r.model, "backend": r.backend,
-                   "remote": cfg.role_is_remote(name)}
+                   "remote": cfg.role_is_remote(name),
+                   "context": _role_context(cfg, name)}
             for name, r in cfg.roles.items()
-        }
+        },
+        "default_context": ollama_supervisor.effective_default_context(),
     }
 
 

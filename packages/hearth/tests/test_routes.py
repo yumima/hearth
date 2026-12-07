@@ -445,3 +445,32 @@ def test_a_request_with_tools_is_not_penalised_for_copying_text():
                                                "messages": [{"role": "user", "content": "hi"}]})
     assert backend.last_payload["_options"]["presence_penalty"] == 0.0
     assert backend.last_payload["_options"]["temperature"] == 0.7  # the rest of Qwen's sampling stays
+
+
+def test_think_levels_pass_through():
+    from hearth.routes.v1 import _think_level
+    assert [_think_level(x) for x in (True, False, None, "low", "HIGH", "medium", "true", "lots", 3)] == \
+        [True, False, None, "low", "high", "medium", True, None, None]
+
+
+def test_roles_say_their_context():
+    client, _ = _client()
+    roles = client.get("/admin/roles").json()
+    assert all(isinstance(r["context"], int) and r["context"] > 0 for r in roles["roles"].values())
+    assert roles["default_context"] > 0
+
+
+def test_hearth_chat_has_a_default_system_prompt():
+    from hearth import prompts
+    s = prompts.default_system()
+    assert "hearth" in s and "{today}" not in s
+
+
+def test_a_remote_role_does_not_claim_ollamas_window():
+    from hearth import config as cfgmod
+    from hearth.routes.admin import _role_context
+    cfg = cfgmod.default_config()
+    cfg.backends["cloud"] = cfgmod.Backend(name="cloud", type="openai", base_url="https://api.example.com/v1")
+    cfg.roles["primary_chat"].backend, cfg.roles["primary_chat"].context = "cloud", 0
+    assert _role_context(cfg, "primary_chat") is None
+    assert _role_context(cfg, "fast_chat")  # an Ollama role: its window

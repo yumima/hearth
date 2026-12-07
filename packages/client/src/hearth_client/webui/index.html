@@ -568,8 +568,6 @@ let streaming = false;
 let attachments = [];       // pending: {kind:"image", url, name} | {kind:"doc", name, text, chars}
 let currentConvId = null;
 let trimNoteShown = false;
-const CTX_CHAR_BUDGET = 48000;   // ≈ 12k tokens re-sent per turn (full history still persists)
-const CTX_MIN_TURNS = 4;
 
 // ── languages ────────────────────────────────────────────────────────────────
 // Presets have a native Piper voice; any other language can be added by name
@@ -1126,24 +1124,6 @@ function chatTitle(hist){
   t = (t || "New chat").replace(/\[Attached document: ([^\]]+)\][\s\S]*/, "$1").replace(/\s+/g, " ").trim();
   return t.length > 60 ? t.slice(0, 60) + "…" : t;
 }
-function _msgChars(m){
-  const c = m && m.content;
-  if (typeof c === "string") return c.length;
-  if (Array.isArray(c)) return c.reduce((n, p) => n + (p && p.type === "text" ? (p.text || "").length : (p && p.type === "image_url" ? 1200 : 0)), 0);
-  return 0;
-}
-function trimForContext(hist){
-  if (hist.length <= CTX_MIN_TURNS) return { messages: hist, trimmed: false };
-  let budget = CTX_CHAR_BUDGET, start = hist.length;
-  for (let i = hist.length - 1; i >= 0; i--) {
-    budget -= _msgChars(hist[i]);
-    if (budget < 0 && (hist.length - i) > CTX_MIN_TURNS) break;
-    start = i;
-  }
-  while (start < hist.length && hist[start].role !== "user") start++;
-  if (start <= 0) return { messages: hist, trimmed: false };
-  return { messages: hist.slice(start), trimmed: true };
-}
 async function saveChat(){
   if (!currentConvId || !history.length) return;
   try { await fetch(`/api/chats/${currentConvId}`, { method: "PUT", headers: { "Content-Type": "application/json" },
@@ -1266,12 +1246,11 @@ async function _streamTurn(userContent, displayText, atts, opts){
   let answer = "", reasoning = "", gotContent = false, err = null, aborted = false;
   const t0 = performance.now(); let thinkSecs = 0;
   setContent(wrap, "", true); setThinking(wrap, "", deepThink); scrollDown(true);
-  const sent = trimForContext(history);
-  if (sent.trimmed && !trimNoteShown) { trimNoteShown = true; sysMsg("Earlier messages are trimmed to fit the model's context — the full history is still saved."); }
-  if (!sent.trimmed) trimNoteShown = false;
-  const msgs = sent.messages.map(m => ({ role: m.role, content: m.content }));
+  // The window's server holds the history to the model's context (in tokens)
+  // and says when it left earlier messages out (hearth_note below).
+  const msgs = history.map(m => ({ role: m.role, content: m.content }));
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
-  const req = deepThink ? { model, messages: msgs, stream: true } : { model, messages: msgs, stream: true, think: false };
+  const req = { model, messages: msgs, stream: true, think: deepThink ? "high" : false };
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
   let raf = 0;
@@ -1292,6 +1271,10 @@ async function _streamTurn(userContent, displayText, atts, opts){
         let obj; try { obj = JSON.parse(payload); } catch { return false; }
         if (obj.error) { err = (obj.error && obj.error.message) || String(obj.error); return true; }
         if (obj.client_tool) { renderTool(wrap, obj.client_tool); scrollDown(); return false; }
+        if (obj.hearth_note) {
+          if (obj.hearth_note.trimmed && !trimNoteShown) { trimNoteShown = true; sysMsg("Earlier messages are left out to fit the model's context — the full chat is still saved."); }
+          return false;
+        }
         const d = (obj.choices && obj.choices[0] && obj.choices[0].delta) || {};
         let reason = d.reasoning || d.reasoning_content || "";
         // hearth narrates engine-side tools into `reasoning` for clients without

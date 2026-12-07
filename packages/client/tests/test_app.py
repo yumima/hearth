@@ -387,3 +387,86 @@ def test_the_windows_web_server_stands_aside_when_the_engine_searches(monkeypatc
         "files": ServerConfig(command="npx", args=["x"])})
     assert sent(cfg) == ["files__t"]
     assert sent(cfg, web_search=False) == ["mysearch__t", "files__t"]
+
+
+def test_an_image_question_keeps_its_thinking(monkeypatch):
+    img = [{"type": "text", "text": "what is this?"},
+           {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    got = {}
+    import json
+
+    from hearth_client import app as appmod
+
+    async def fake_stream(prov, req, client=None):
+        got.update(req)
+        yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    TestClient(create_app(cfgmod.Config()), base_url="http://localhost").post("/api/chat", json={
+        "model": "m", "think": True, "messages": [{"role": "user", "content": img}]})
+    assert got["model"] == "vision" and got["think"] is True
+
+
+def test_another_server_does_not_get_hearths_think(monkeypatch):
+    cfg = cfgmod.Config(provider="openai", providers={
+        "openai": cfgmod.Provider(base_url="http://127.0.0.1:1/v1", api_key="k")})
+    assert "think" not in _sent(monkeypatch, cfg, think="high")
+    assert _sent(monkeypatch, cfgmod.Config(), think="high")["think"] == "high"
+
+
+def test_the_window_sends_a_system_prompt_and_a_fitted_history(monkeypatch):
+    import json
+
+    from hearth_client import app as appmod
+    got = {}
+
+    async def fake_stream(prov, req, client=None):
+        got.update(req)
+        yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    async def ctx(self_or_prov, *a):
+        return 2000
+
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    app = create_app(cfgmod.Config())
+    long = [{"role": "user" if i % 2 == 0 else "assistant", "content": "w " * 800} for i in range(21)]
+
+    class Roles:
+        status_code = 200
+
+        def json(self):
+            return {"roles": {"m": {"model": "x", "context": 2000}}}
+
+    class Http:
+        async def get(self, url, timeout=None):
+            assert url.endswith("/admin/roles")
+            return Roles()
+
+    app.state.http = Http()
+    r = TestClient(app, base_url="http://localhost").post("/api/chat", json={"model": "m", "messages": long})
+    assert got["messages"][0]["role"] == "system" and len(got["messages"]) < 22
+    assert '"hearth_note"' in r.text
+
+
+def test_another_server_still_gets_a_trimmed_history(monkeypatch):
+    cfg = cfgmod.Config(provider="openai", providers={
+        "openai": cfgmod.Provider(base_url="http://127.0.0.1:1/v1", api_key="k")})
+    long = [{"role": "user" if i % 2 == 0 else "assistant", "content": "w " * 4000} for i in range(41)]
+    sent = _sent(monkeypatch, cfg, messages=long)
+    assert len(sent["messages"]) < 42
+
+
+def test_an_engine_that_does_not_answer_is_asked_again(monkeypatch):
+    from hearth_client import app as appmod
+    app = create_app(cfgmod.Config())
+    calls = []
+
+    class Http:
+        async def get(self, url, timeout=None):
+            calls.append(url)
+            raise appmod.httpx.ConnectError("starting")
+
+    app.state.http = Http()
+    for _ in range(2):
+        TestClient(app, base_url="http://localhost").post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    assert len(calls) == 2  # a failure isn't kept

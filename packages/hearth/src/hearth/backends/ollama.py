@@ -152,7 +152,7 @@ class OllamaBackend:
             out.append(nm)
         return out
 
-    def _to_native(self, payload: dict, think: bool, stream: bool) -> dict:
+    def _to_native(self, payload: dict, think: bool | str, stream: bool) -> dict:
         body = {
             "model": payload["model"],
             "messages": self._to_native_messages(payload.get("messages", [])),
@@ -279,7 +279,7 @@ class OllamaBackend:
             return any((t.get("function") or {}).get("name") == name for t in tools)
         return bool(tools) and tc == "required"
 
-    async def chat_native(self, payload: dict, think: bool) -> dict:
+    async def chat_native(self, payload: dict, think: bool | str) -> dict:
         out = await self._chat_native_once(payload, think)
         if not self._forced(payload) or out["choices"][0]["message"].get("tool_calls"):
             return out
@@ -312,7 +312,7 @@ class OllamaBackend:
                  "Answer by calling one of the tools, not in words."}]}
         return await self._chat_native_once(again, think)
 
-    async def _chat_native_once(self, payload: dict, think: bool) -> dict:
+    async def _chat_native_once(self, payload: dict, think: bool | str) -> dict:
         r = await self._client.post("/api/chat", json=self._to_native(payload, think, False))
         r.raise_for_status()
         obj = r.json()
@@ -345,7 +345,7 @@ class OllamaBackend:
             "usage": self._usage(obj),
         }
 
-    async def chat_stream_native(self, payload: dict, think: bool) -> AsyncIterator[bytes]:
+    async def chat_stream_native(self, payload: dict, think: bool | str) -> AsyncIterator[bytes]:
         cid, created = "chatcmpl-" + secrets.token_hex(6), int(time.time())
         if self._forced(payload):
             # A call that must come is made sure of whole (chat_native), then
@@ -366,7 +366,7 @@ class OllamaBackend:
             yield b"data: [DONE]\n\n"
             return
         try:
-            async for chunk in self._stream_once(payload, think, cid, created, allow_degrade=think):
+            async for chunk in self._stream_once(payload, think, cid, created, allow_degrade=bool(think)):
                 yield chunk
         except _NoThink:
             # Non-reasoning model: nothing was emitted yet (the error is the first
@@ -374,7 +374,7 @@ class OllamaBackend:
             async for chunk in self._stream_once(payload, False, cid, created, allow_degrade=False):
                 yield chunk
 
-    async def _stream_once(self, payload: dict, think: bool, cid: str, created: int,
+    async def _stream_once(self, payload: dict, think: bool | str, cid: str, created: int,
                            allow_degrade: bool) -> AsyncIterator[bytes]:
         body = self._to_native(payload, think, True)
         done_emitted = False

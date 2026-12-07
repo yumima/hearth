@@ -216,6 +216,7 @@ class CodeAgent:
         # With nobody to ask (`hearth -p` without --yolo): edits go ahead, except to
         # files that run by themselves; there are no commands and no web.
         self.unattended = unattended and not auto
+        self.think: bool | str = "low"
         self.max_rounds = max_rounds
         self.quiet = quiet
         self.search_cfg = cfgmod.load().search
@@ -588,6 +589,12 @@ class CodeAgent:
         body = {
             "model": self.model, "messages": self.messages, "tools": self.tools,
             "stream": True,
+            # Routine coding turns think a little ("low"): reading, editing and
+            # running tests need it less than planning does, and every thought
+            # token is time at ~45 tok/s. A later item (2.5/2.14) raises it for
+            # planning and after a failed test. (The engine drops the presence
+            # penalty when tools are offered, so exact copying is unharmed.)
+            "think": self.think,
             # We carry web_search/web_fetch ourselves — see __init__.
             "web_search": False,
         }

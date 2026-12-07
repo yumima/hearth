@@ -51,10 +51,10 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | 1.3 | One budget for all of an answer's tool results (60% of the window; the last that fits shrunk, fenced), page size the model can lower but not raise | done |
 | 1.4 | After the last round of calls, one round with no engine tools that answers from what was found (a client's own calls still go back to it; length kept; a dropped call said) | done |
 | 1.7 | nomic task prefixes (search_document / search_query); vectors made another way are made again from the stored text, per chunk, in committed batches (a slice per search, the rest at index); out-of-bounds rows deleted | done |
-| 1.8 | Images keep thinking | todo |
-| 1.9 | Thinking levels by default | todo |
-| 1.10 | Default system prompt (window, `hearth chat`) | todo |
-| 1.11 | History budget in tokens | todo |
+| 1.8 | Images keep thinking (the native path carries them; the window no longer drops `think`) | done |
+| 1.9 | `think` takes low/medium/high (Qwen4 honours them); coding turns `low`, deep-think `high`; unset still means none. Fixed: deep-think in the window and `hearth chat` never thought (unset was coerced to false) | done |
+| 1.10 | Default system prompt in the window (config `system_prompt`) and `hearth chat` (`--system`, `none`); not the engine | done |
+| 1.11 | Window history held to 60% of the role's context in estimated tokens, server-side (roles report `context`; 12k fallback); a note when earlier turns are left out | done |
 | 1.12 | AGENTS.md/CLAUDE.md + git status | todo |
 | 1.13 | Precise tool errors, JSON repair | todo |
 | 1.14 | Whole-line 400-line reads | todo |

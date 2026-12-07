@@ -29,6 +29,23 @@ from ..config import ROLE_NAMES, Config
 from ..provision import WHISPER_SIZE, whisper_model, whisper_present
 
 router = APIRouter()
+
+
+_LEVELS = ("low", "medium", "high")
+
+
+def _think_level(think):
+    """The `think` field as Ollama takes it: True/False, or a level ("low",
+    "medium", "high"), which Qwen4 honours (2026-12-07: "low" thought 21
+    characters on a check that "high" thought 403 on). Anything else is treated
+    as not given."""
+    if isinstance(think, bool) or think is None:
+        return think
+    if isinstance(think, str) and think.lower() in _LEVELS:
+        return think.lower()
+    if isinstance(think, str) and think.lower() in ("true", "false"):
+        return think.lower() == "true"
+    return None
 log = logging.getLogger("hearth.tts")
 
 # Rough English/code average; good enough to keep a tool result from evicting
@@ -126,7 +143,7 @@ async def chat_completions(request: Request):
     # model's chain-of-thought. It only works over the backend's native API, so
     # pop it from the OpenAI payload and route to the native path when present.
     # Absent (the common case) → byte-for-byte OpenAI passthrough, unchanged.
-    think = payload.pop("think", None)
+    think = _think_level(payload.pop("think", None))
     # `web_search` is likewise a hearth extension: only a request that says
     # True gets the engine's web tools (see SearchConfig).
     want_search = payload.pop("web_search", None) is True
@@ -142,6 +159,11 @@ async def chat_completions(request: Request):
         and hasattr(backend, "chat_stream_native")
 
     payload = {**payload, "model": concrete}
+    if use_native and think is None:
+        # Unset means no thinking, as it always has down this path (a consumer
+        # like finterm counts on the latency); a request that wants thought
+        # says so, with true or a level.
+        think = False
     if use_native and ctx:
         payload["num_ctx"] = ctx
     if use_native:
@@ -189,7 +211,7 @@ async def chat_completions(request: Request):
 
     if payload.get("stream"):
         def stream_fn(body: dict):
-            return (backend.chat_stream_native(body, bool(think)) if use_native
+            return (backend.chat_stream_native(body, think) if use_native
                     else backend.chat_stream(body))
 
         async def gen():
@@ -210,7 +232,7 @@ async def chat_completions(request: Request):
 
     async def chat_fn(body: dict) -> dict:
         if use_native:
-            return await backend.chat_native(body, bool(think))
+            return await backend.chat_native(body, think)
         return await backend.chat(body)
 
     try:
