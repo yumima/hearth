@@ -14,8 +14,12 @@ __version__ = "0.3.0"
 # (finterm) would need code changes; the MINOR for additive, back-compatible
 # surface. Consumers pin a floor against this (the Qt-6.8-floor analogue),
 # read from GET /admin/version.
+#   0.4  response_format (json_object, json_schema), stop, max_completion_tokens
+#        and tool_choice are honoured on every request (the native path dropped
+#        them); a stream reports usage (with stream_options.include_usage, as
+#        OpenAI does: a last chunk with no choices).
 #   0.3  a request that leaves sampling unset gets its model's recommended
 #        sampling (catalog.json); /admin/setup offers may have fit "split".
 #   0.2  the engine's web tools are for requests that say web_search: true;
 #        0.1 attached them to every request that did not say false.
-CONTRACT_VERSION = "0.3"
+CONTRACT_VERSION = "0.4"

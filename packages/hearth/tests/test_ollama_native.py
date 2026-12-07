@@ -135,3 +135,104 @@ def test_native_options_put_the_request_over_hearths_defaults():
     assert body["options"] == {"temperature": 0.2, "top_k": 20, "presence_penalty": 0.0,
                                "draft_num_predict": 2, "num_ctx": 4096}
     assert "_options" not in body
+
+
+# ── 1.1: what an OpenAI request asks for reaches /api/chat ───────────────────
+
+_TOOLS = [{"type": "function", "function": {"name": n, "parameters": {"type": "object"}}} for n in ("a", "b")]
+
+
+def _native(**req):
+    b = OllamaBackend("ollama", "http://127.0.0.1:0")
+    asyncio.run(b._client.aclose())
+    return b._to_native({"model": "m", "messages": [{"role": "user", "content": "hi"}], **req}, False, False)
+
+
+def test_response_format_becomes_native_format():
+    assert _native(response_format={"type": "json_object"})["format"] == "json"
+    schema = {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}
+    assert _native(response_format={"type": "json_schema", "json_schema": {"name": "s", "schema": schema}})["format"] == schema
+    assert "format" not in _native(response_format={"type": "text"})
+
+
+def test_stop_and_max_completion_tokens_reach_the_options():
+    assert _native(stop="END")["options"]["stop"] == ["END"]
+    assert _native(stop=["a", "b"])["options"]["stop"] == ["a", "b"]
+    assert _native(max_completion_tokens=7)["options"]["num_predict"] == 7
+
+
+def test_tool_choice():
+    assert "tools" not in _native(tools=_TOOLS, tool_choice="none")
+    assert _native(tools=_TOOLS, tool_choice="auto")["tools"] == _TOOLS
+    named = _native(tools=_TOOLS, tool_choice={"type": "function", "function": {"name": "b"}})
+    assert [t["function"]["name"] for t in named["tools"]] == ["b"]
+    assert named["messages"][0] == {"role": "system", "content": "Answer by calling the b tool."}
+    req = _native(tools=_TOOLS, tool_choice="required",
+                  messages=[{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}])
+    assert req["messages"][0]["content"] == "Be brief.\n\nAnswer by calling one of the tools." and len(req["messages"]) == 2
+
+
+_DONE_LINE = '{"message":{"content":""},"done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":3}'
+
+
+def test_a_stream_reports_its_usage():
+    import json
+    out = _drain(_backend(_FakeClient(lines=['{"message":{"content":"x"}}', _DONE_LINE]))
+                 .chat_stream_native({"model": "m", "messages": []}, False))
+    last = json.loads(out.decode().split("data: ")[-2])
+    assert last["usage"] == {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+    out = _drain(_backend(_FakeClient(lines=['{"message":{"content":"x"}}', _DONE_LINE]))
+                 .chat_stream_native({"model": "m", "messages": [], "stream_options": {"include_usage": True}}, False))
+    frames = [json.loads(f) for f in out.decode().split("data: ")[1:-1]]
+    assert frames[-1]["choices"] == [] and frames[-1]["usage"]["total_tokens"] == 8
+    assert "usage" not in frames[-2]  # once, as OpenAI sends it
+
+
+class _Seq:
+    """A client that answers each post with the next object, and keeps what it was sent."""
+
+    def __init__(self, *objs):
+        self.objs, self.sent = list(objs), []
+
+    async def post(self, url, json=None):
+        self.sent.append(json)
+        return _FakeResp(self.objs.pop(0))
+
+
+def test_a_required_call_comes_even_when_the_model_answers_in_words():
+    import json
+    words = {"message": {"role": "assistant", "content": "Hello!"}, "done": True, "prompt_eval_count": 4, "eval_count": 2}
+    args = {"message": {"role": "assistant", "content": '{"tz": "UTC"}'}, "done": True, "prompt_eval_count": 6, "eval_count": 3}
+    tools = [{"type": "function", "function": {"name": "get_time", "parameters": {"type": "object", "properties": {"tz": {"type": "string"}}}}}]
+    c = _Seq(words, args)
+    out = _backend(c).chat_native({"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": tools,
+                                   "tool_choice": "required"}, False)
+    out = asyncio.run(out)
+    call = out["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"] == {"name": "get_time", "arguments": '{"tz": "UTC"}'} and out["choices"][0]["finish_reason"] == "tool_calls"
+    assert c.sent[1]["format"] == tools[0]["function"]["parameters"] and "tools" not in c.sent[1]
+    assert out["usage"]["total_tokens"] == 15
+    assert json.loads(call["function"]["arguments"]) == {"tz": "UTC"}
+
+
+def test_a_forced_call_streams_whole():
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]
+    call = {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "f", "arguments": {}}}]}, "done": True}
+    out = _drain(_backend(_Seq(call)).chat_stream_native(
+        {"model": "m", "messages": [], "tools": tools, "tool_choice": "required", "stream": True}, False))
+    assert b'"tool_calls"' in out and b'"finish_reason": "tool_calls"' in out and out.endswith(b"data: [DONE]\n\n")
+
+
+def test_a_grammar_waits_for_a_round_without_tools():
+    body = _native(tools=_TOOLS, response_format={"type": "json_object"})
+    assert "format" not in body and "a JSON object" in body["messages"][0]["content"]
+    assert _native(response_format={"type": "json_object"})["format"] == "json"
+
+
+def test_a_named_tool_that_is_not_offered_is_not_asked_for():
+    body = _native(tools=_TOOLS, tool_choice={"type": "function", "function": {"name": "c"}})
+    assert body["tools"] == _TOOLS and body["messages"][0]["role"] == "user"
+
+
+def test_an_explicit_zero_is_kept():
+    assert _native(max_completion_tokens=0, max_tokens=500)["options"]["num_predict"] == 0

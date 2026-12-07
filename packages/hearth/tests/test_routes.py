@@ -169,7 +169,7 @@ def test_admin_version_and_server_header():
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == "hearth"
-    assert body["contract"] == "0.3"
+    assert body["contract"] == "0.4"
     assert body["engine"].startswith("hearth/")
     # Server header identifies hearth on every passed-through response.
     assert r.headers.get("server", "").startswith("hearth/")

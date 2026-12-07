@@ -133,7 +133,10 @@ async def chat_completions(request: Request):
     # OllamaBackend._to_native. Both extensions land on the same route.
     ctx = cfg.context_for(model)
     # So does a model with options it must always be loaded with (catalog.options).
-    use_native = (think is not None or bool(ctx) or bool(catalog.options(concrete))) \
+    # And so does a tool_choice other than "auto": Ollama's OpenAI surface
+    # ignores it, and contract 0.4 says it is honoured.
+    forced = payload.get("tool_choice") not in (None, "auto") and bool(payload.get("tools"))
+    use_native = (think is not None or bool(ctx) or bool(catalog.options(concrete)) or forced) \
         and hasattr(backend, "chat_stream_native")
 
     payload = {**payload, "model": concrete}

@@ -271,3 +271,29 @@ def test_accumulate_keeps_parallel_calls_separate_with_own_signatures():
     assert [c["id"] for c in calls] == ["a", "b"]
     assert calls[0]["extra_content"]["google"]["thought_signature"] == "SIG_A"
     assert calls[1]["extra_content"]["google"]["thought_signature"] == "SIG_B"
+
+
+# ── 1.1: tool_choice for the first round only; usage as OpenAI sends it ─────
+
+def test_a_forced_choice_holds_for_the_first_round_only():
+    p = {"model": "m", "tool_choice": "required"}
+    assert toolloop._round_body(p, [], 0)["tool_choice"] == "required"
+    assert toolloop._round_body(p, [], 1)["tool_choice"] == "auto"
+    assert toolloop._round_body({"tool_choice": "none"}, [], 2)["tool_choice"] == "none"
+
+
+def test_include_usage_gets_its_own_last_frame():
+    rounds = [[_sse({"choices": [{"delta": {"content": "hi"}}]}),
+               _sse({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"total_tokens": 9}})]]
+
+    def stream_fn(body):
+        return _agen(rounds[0])
+
+    async def run():
+        return [c async for c in toolloop.stream_with_tools(
+            stream_fn, {"model": "m", "messages": [], "stream_options": {"include_usage": True}},
+            ("web_search",), None, 2, progress="off")]
+
+    frames = _frames(asyncio.run(run()))
+    assert frames[-1]["choices"] == [] and frames[-1]["usage"]["total_tokens"] == 9
+    assert all("usage" not in f for f in frames[:-1])

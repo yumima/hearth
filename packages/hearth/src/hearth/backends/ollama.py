@@ -161,14 +161,36 @@ class OllamaBackend:
         }
         if payload.get("tools"):
             body["tools"] = payload["tools"]
+        self._tool_choice(body, payload.get("tool_choice"))
+        # Structured output: OpenAI's response_format is native `format`
+        # ("json", or the JSON Schema itself, which Ollama enforces by grammar).
+        # A grammar holds every token, so with tools on offer (a call is not JSON
+        # of that shape) the model is told instead, and the grammar waits for a
+        # round with no tools.
+        rf = payload.get("response_format") or {}
+        fmt = None
+        if rf.get("type") == "json_object":
+            fmt = "json"
+        elif rf.get("type") == "json_schema":
+            fmt = (rf.get("json_schema") or {}).get("schema") or "json"
+        if fmt is not None and not body.get("tools"):
+            body["format"] = fmt
+        elif fmt is not None:
+            want = "a JSON object" if fmt == "json" else f"JSON matching this schema: {json.dumps(fmt)}"
+            self._note(body, f"When you answer rather than call a tool, answer with {want} and nothing else.")
         # Hearth's own defaults for the model (routes/v1.py), under what the
         # request itself sets.
         opts: dict = dict(payload.get("_options") or {})
         for name in ("temperature", "top_p", "presence_penalty", "frequency_penalty", "seed"):
             if payload.get(name) is not None:
                 opts[name] = payload[name]
-        if payload.get("max_tokens"):
-            opts["num_predict"] = payload["max_tokens"]
+        most = payload.get("max_completion_tokens")
+        most = payload.get("max_tokens") if most is None else most
+        if most is not None:
+            opts["num_predict"] = most
+        stop = payload.get("stop")
+        if stop:
+            opts["stop"] = [stop] if isinstance(stop, str) else list(stop)
         # Per-request context window. Ollama's OpenAI-compatible surface has no
         # field for this, so a role that needs a bigger window (tool results and
         # fetched pages are long) can only get one down this native path —
@@ -179,6 +201,37 @@ class OllamaBackend:
         if opts:
             body["options"] = opts
         return body
+
+    @staticmethod
+    def _tool_choice(body: dict, choice) -> None:
+        """OpenAI's tool_choice, which /api/chat has no field for. "none" offers
+        no tools; a named function offers only that one; "required" and a named
+        one also tell the model, in the system message, that it must call one
+        (the model decides in the end: there is no grammar for "a call")."""
+        tools = body.get("tools")
+        if not tools or choice in (None, "auto"):
+            return
+        if choice == "none":
+            body.pop("tools")
+            return
+        name = ((choice or {}).get("function") or {}).get("name") if isinstance(choice, dict) else None
+        if name:
+            only = [t for t in tools if (t.get("function") or {}).get("name") == name]
+            if not only:  # a tool that isn't offered: no one to call, so none is asked for
+                return
+            body["tools"] = only
+        if choice == "required" or name:
+            OllamaBackend._note(body, f"Answer by calling the {name} tool." if name
+                                else "Answer by calling one of the tools.")
+
+    @staticmethod
+    def _note(body: dict, note: str) -> None:
+        """A line added to the system message (one made if there is none)."""
+        msgs = body["messages"]
+        if msgs and msgs[0].get("role") == "system":
+            msgs[0] = {**msgs[0], "content": f"{msgs[0].get('content') or ''}\n\n{note}".strip()}
+        else:
+            msgs.insert(0, {"role": "system", "content": note})
 
     @staticmethod
     def _native_tool_calls(msg: dict) -> list[dict]:
@@ -218,7 +271,48 @@ class OllamaBackend:
         # a failure — we degrade to a plain answer rather than erroring.
         return err is not None and "does not support thinking" in OllamaBackend._err_text(err).lower()
 
+    @staticmethod
+    def _forced(payload: dict) -> bool:
+        tc, tools = payload.get("tool_choice"), payload.get("tools") or []
+        if isinstance(tc, dict):
+            name = (tc.get("function") or {}).get("name")
+            return any((t.get("function") or {}).get("name") == name for t in tools)
+        return bool(tools) and tc == "required"
+
     async def chat_native(self, payload: dict, think: bool) -> dict:
+        out = await self._chat_native_once(payload, think)
+        if not self._forced(payload) or out["choices"][0]["message"].get("tool_calls"):
+            return out
+        # tool_choice said a call must come, and the model answered in words.
+        # One tool: ask for its arguments with its schema as the grammar, which
+        # can't come back as anything else. Several: once more, said plainly.
+        body = self._to_native(payload, think, False)
+        tools = body.get("tools") or []
+        if len(tools) == 1:
+            fn = tools[0].get("function") or {}
+            ask = {**payload, "tools": None, "tool_choice": None,
+                   "response_format": {"type": "json_schema", "json_schema": {
+                       "schema": fn.get("parameters") or {"type": "object"}}},
+                   "messages": [*payload.get("messages", []), {"role": "user", "content":
+                       f"Call the {fn.get('name')} tool now: give only its arguments, as JSON."}]}
+            got = await self._chat_native_once(ask, False)
+            args = got["choices"][0]["message"].get("content") or "{}"
+            try:
+                json.loads(args)
+            except ValueError:
+                return out
+            call = {"id": "call_" + secrets.token_hex(6), "type": "function",
+                    "function": {"name": fn.get("name"), "arguments": args}}
+            out["choices"][0]["message"] = {"role": "assistant", "content": "", "tool_calls": [call]}
+            out["choices"][0]["finish_reason"] = "tool_calls"
+            for k, v in got.get("usage", {}).items():
+                out["usage"][k] = out["usage"].get(k, 0) + v
+            return out
+        again = {**payload, "messages": [*payload.get("messages", []), {"role": "user", "content":
+                 "Answer by calling one of the tools, not in words."}]}
+        return await self._chat_native_once(again, think)
+
+    async def _chat_native_once(self, payload: dict, think: bool) -> dict:
         r = await self._client.post("/api/chat", json=self._to_native(payload, think, False))
         r.raise_for_status()
         obj = r.json()
@@ -253,6 +347,24 @@ class OllamaBackend:
 
     async def chat_stream_native(self, payload: dict, think: bool) -> AsyncIterator[bytes]:
         cid, created = "chatcmpl-" + secrets.token_hex(6), int(time.time())
+        if self._forced(payload):
+            # A call that must come is made sure of whole (chat_native), then
+            # streamed: a model can't be held to a call midway through a stream.
+            out = await self.chat_native(payload, think)
+            ch = out["choices"][0]
+            delta = {k: v for k, v in ch["message"].items() if k in ("content", "reasoning") and v}
+            if ch["message"].get("tool_calls"):
+                delta["tool_calls"] = [{"index": i, **c} for i, c in enumerate(ch["message"]["tool_calls"])]
+            chunk = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": out["model"],
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": ch["finish_reason"]}]}
+            if (payload.get("stream_options") or {}).get("include_usage"):
+                yield f"data: {json.dumps(chunk)}\n\n".encode()
+                chunk = {**chunk, "choices": [], "usage": out["usage"]}
+            else:
+                chunk["usage"] = out["usage"]
+            yield f"data: {json.dumps(chunk)}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+            return
         try:
             async for chunk in self._stream_once(payload, think, cid, created, allow_degrade=think):
                 yield chunk
@@ -315,7 +427,15 @@ class OllamaBackend:
                         "model": obj.get("model") or body["model"],
                         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
                     }
+                    # Usage: as OpenAI sends it when asked (a last chunk with no
+                    # choices), else on the finishing chunk, where hearth's tool
+                    # loop sums it across rounds.
+                    want_usage = bool((payload.get("stream_options") or {}).get("include_usage"))
+                    if done and not want_usage:
+                        chunk["usage"] = self._usage(obj)
                     yield f"data: {json.dumps(chunk)}\n\n".encode()
+                    if done and want_usage:
+                        yield f"data: {json.dumps({**chunk, 'choices': [], 'usage': self._usage(obj)})}\n\n".encode()
                 if done:
                     yield b"data: [DONE]\n\n"
                     done_emitted = True

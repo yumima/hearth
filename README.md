@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`cd0de35`](https://github.com/yumima/hearth/commit/cd0de35) tools: what comes from outside reaches the model marked as data
 - [`7f6f79b`](https://github.com/yumima/hearth/commit/7f6f79b) engine: its files are its owner's; the API key stays out of ps
 - [`f4abc88`](https://github.com/yumima/hearth/commit/f4abc88) window: the model's file tools see a folder, not the whole home
 - [`2cca424`](https://github.com/yumima/hearth/commit/2cca424) cli: the help test knows a command can have a hyphen
