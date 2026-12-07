@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import hashlib
 import fnmatch
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -88,8 +90,9 @@ def runs_by_itself(path: str | Path) -> bool:
 _FILE_TOOLS = [
     {"type": "function", "function": {
         "name": "list_files",
-        "description": "List project files, optionally under a subdirectory and/or matching a "
-                       "glob pattern (e.g. '*.py', 'src/**/*.ts'). Use this to get oriented.",
+        "description": "List project files (newest first; what .gitignore ignores is left out), "
+                       "optionally under a subdirectory and/or matching a glob pattern (e.g. '*.py', "
+                       "'src/**/*.ts'). Use this to get oriented.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string", "description": "subdirectory relative to the project root"},
             "pattern": {"type": "string", "description": "glob filter on the file name/path"}}}}},
@@ -100,9 +103,13 @@ _FILE_TOOLS = [
                        "symbol, string or definition — prefer it over reading files to look "
                        "for something.",
         "parameters": {"type": "object", "properties": {
-            "pattern": {"type": "string", "description": "Python regular expression"},
+            "pattern": {"type": "string", "description": "regular expression"},
             "path": {"type": "string", "description": "subdirectory to search (default: whole project)"},
-            "glob": {"type": "string", "description": "only search files matching this glob, e.g. '*.py'"}},
+            "glob": {"type": "string", "description": "only search files matching this glob, e.g. '*.py'"},
+            "mode": {"type": "string", "enum": ["content", "files", "count"],
+                     "description": "content: matching lines (default); files: only the files; count: matches per file"},
+            "context": {"type": "integer", "description": "lines of context around each match (content mode)"},
+            "ignore_case": {"type": "boolean"}},
             "required": ["pattern"]}}},
     {"type": "function", "function": {
         "name": "read_file",
@@ -126,12 +133,34 @@ _FILE_TOOLS = [
             "replace_all": {"type": "boolean", "description": "replace every occurrence"}},
             "required": ["path", "old_string", "new_string"]}}},
     {"type": "function", "function": {
+        "name": "multi_edit",
+        "description": "Several exact replacements in ONE file, applied in order, all or none: "
+                       "each old_string must be found (and unique, unless replace_all) in the text as "
+                       "the edits before it left it. Read the file first.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "edits": {"type": "array", "items": {"type": "object", "properties": {
+                "old_string": {"type": "string"}, "new_string": {"type": "string"},
+                "replace_all": {"type": "boolean"}}, "required": ["old_string", "new_string"]}}},
+            "required": ["path", "edits"]}}},
+    {"type": "function", "function": {
         "name": "write_file",
         "description": "Create a new file, or overwrite one completely with its FULL new "
                        "content. Use edit_file instead when changing part of an existing file.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"]}}},
+    {"type": "function", "function": {
+        "name": "update_tasks",
+        "description": "Keep a visible task list for a job of several steps: send the WHOLE list "
+                       "each time, each task with a status. Mark one in_progress while you work on it, "
+                       "and completed as soon as it is done.",
+        "parameters": {"type": "object", "properties": {
+            "tasks": {"type": "array", "items": {"type": "object", "properties": {
+                "content": {"type": "string"},
+                "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}},
+                "required": ["content", "status"]}}},
+            "required": ["tasks"]}}},
     {"type": "function", "function": {
         "name": "run_shell",
         "description": "Run a shell command in the project root and return combined "
@@ -192,6 +221,42 @@ def _replace(text: str, old: str, new: str, every: bool) -> tuple[int, str]:
     return len(found), "".join(out) + text[end:]
 
 
+def _stamp(p: Path) -> tuple[int, str]:
+    return p.stat().st_mtime_ns, hashlib.sha1(p.read_bytes()).hexdigest()
+
+
+def _closest(text: str, old: str) -> str:
+    """Where in `text` the lines most like `old` are, for an edit that wasn't found."""
+    want = old.replace("\r\n", "\n").strip("\n").split("\n")
+    lines = text.replace("\r\n", "\n").split("\n")
+    n = len(want)
+    if not lines or n > 200:
+        return ""
+    best, at = 0.0, 0
+    key = "\n".join(w.strip() for w in want)
+    stripped = [l.strip() for l in lines]
+    starts = range(0, max(1, len(lines) - n + 1))
+    if len(starts) * len(key) > 2_000_000:  # too big to slide over: only where a line of it is found
+        marks = {w.strip() for w in want if w.strip()}
+        starts = sorted({max(0, i - k) for i, l in enumerate(stripped) if l in marks for k in range(n)})[:2000]
+    for i in starts:
+        cand = "\n".join(stripped[i:i + n])
+        m = difflib.SequenceMatcher(None, key, cand, autojunk=False)
+        if m.real_quick_ratio() <= best or m.quick_ratio() <= best:
+            continue
+        ratio = m.quick_ratio()
+        if ratio > best:
+            best, at = ratio, i
+    if best < 0.5:
+        return ""
+    shown = "\n".join(f"{at + 1 + k:6d}\t{l}" for k, l in enumerate(lines[at:at + n]))
+    return f"\nThe closest lines ({at + 1}-{at + n}, {best:.0%} alike) are:\n{shown}"
+
+
+def _rg() -> str | None:
+    return shutil.which("rg")
+
+
 def _read_text(p: Path) -> str:
     """A text file as it is. ValueError if it is not one: what cannot be read
     faithfully must not be written back."""
@@ -231,6 +296,8 @@ class CodeAgent:
                           ("run_shell", "web_search", "web_fetch")]
         self.messages: list[dict] = [{"role": "system", "content": self._system() + _project_context(self.root)}]
         self._always: set[str] = set()  # what was answered with "always", this session
+        self._seen: dict[str, tuple[int, str]] = {}  # file → (mtime, hash) as the model last read or wrote it
+        self.tasks: list[dict] = []
         self._running: subprocess.Popen | None = None
         self._killed = False
         self.headers: dict = {}  # sent to the engine (the agent core passes its API key on)
@@ -242,7 +309,9 @@ class CodeAgent:
             "- Explore before you act: use grep to locate code and read_file to read it. "
             "Never edit a file you have not read.\n"
             "- Prefer edit_file over write_file. Give edit_file an exact, unique old_string "
-            "copied from what you read, and change only what the task requires.\n"
+            "copied from what you read, and change only what the task requires. For several changes "
+            "to one file, use one multi_edit.\n"
+            "- For a job of several steps, keep a task list with update_tasks and keep it current.\n"
             "- Match the surrounding code: its naming, its idioms, its comment density. Do "
             "not add explanatory comments the codebase would not have.\n"
             + ("- Verify your work by running the project's own tests or build with run_shell. "
@@ -297,6 +366,7 @@ class CodeAgent:
 
     def clear(self) -> None:
         self.messages = self.messages[:1]
+        self._seen, self.tasks = {}, []  # what it read is forgotten with the conversation
 
     def add_context(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})
@@ -325,6 +395,10 @@ class CodeAgent:
             print(f"  {_DIM}↳ {_plain(text)}{_RST}")
         elif kind == "note":
             print(f"  {_DIM}{text}{_RST}")
+        elif kind == "tasks":
+            mark = {"pending": "☐", "in_progress": "▸", "completed": "☑"}
+            for t in data.get("tasks") or []:
+                print(f"  {_DIM if t['status'] == 'completed' else ''}{mark.get(t['status'], '☐')} {_plain(t['content'])}{_RST}")
 
     def _prompt(self, what: str, shown: str, always_is: str | None) -> str:
         """Asks whether `what` may go ahead (after showing `shown`): "y", "a" (always) or "n"."""
@@ -353,31 +427,101 @@ class CodeAgent:
                 yield p
 
     # ── tools ─────────────────────────────────────────────────────────────────
+    def _rg_run(self, rg_args: list[str], base: Path) -> list[str] | None:
+        """ripgrep from the project root: .gitignore respected (in a repository or not), hidden
+        files and the usual build folders left out, links not followed. None without ripgrep."""
+        rg = _rg()
+        if rg is None:
+            return None
+        skip = [a for d in sorted(_SKIP_DIRS) for a in ("-g", f"!{d}/")]
+        try:
+            r = subprocess.run([rg, "--no-require-git", "--no-config", "--color", "never", "--hidden", "--sort", "path",
+                                *skip, *rg_args,
+                                "--", self._rel(base) if base != self.root else "."],
+                               cwd=self.root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        # 1: nothing found; 2: an error, perhaps only an unreadable folder beside what was found
+        if r.returncode not in (0, 1) and not r.stdout.strip():
+            raise ValueError(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else f"ripgrep failed ({r.returncode})")
+        return [ln[2:] if ln.startswith("./") else ln for ln in r.stdout.splitlines()]
+
     def _t_list_files(self, args: dict) -> str:
         base = self._safe(args.get("path") or ".")
         pattern = args.get("pattern") or ""
-        out: list[str] = []
+        found = self._rg_run(["--files"], base)
+        if found is not None:
+            if pattern:
+                found = [f for f in found if fnmatch.fnmatch(f, pattern) or fnmatch.fnmatch(Path(f).name, pattern)]
+
+            def mtime(f: str) -> float:
+                try:
+                    return (self.root / f).stat().st_mtime
+                except OSError:
+                    return 0.0
+            out = sorted(found, key=mtime, reverse=True)[:_LIST_MAX]
+            if not out:
+                return "(no matching files)"
+            body = "\n".join(out)
+            if len(found) > _LIST_MAX:
+                body += f"\n… {len(found) - _LIST_MAX} more (newest first) — narrow with path or pattern"
+            return body
+        out: list[tuple[float, str]] = []
         for p in self._walk(base):
             rel = self._rel(p)
             if pattern and not (fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(p.name, pattern)):
                 continue
-            out.append(rel)
+            try:
+                out.append((p.stat().st_mtime, rel))
+            except OSError:
+                continue
             if len(out) >= _LIST_MAX:
                 break
         if not out:
             return "(no matching files)"
-        body = "\n".join(sorted(out))
+        body = "\n".join(rel for _, rel in sorted(out, reverse=True))
         if len(out) >= _LIST_MAX:
             body += f"\n… truncated at {_LIST_MAX} files — narrow with path or pattern"
         return body
 
     def _t_grep(self, args: dict) -> str:
-        try:
-            rx = re.compile(args["pattern"])
-        except re.error as e:
-            return f"ERROR: bad regular expression: {e}"
         base = self._safe(args.get("path") or ".")
         glob = args.get("glob") or ""
+        mode = args.get("mode") or "content"
+        if mode not in ("content", "files", "count"):
+            return "ERROR: mode is content, files or count"
+        flags = ["-i"] if args.get("ignore_case") else []
+        if glob:
+            # a file type is a filter that keeps .gitignore; -g would override it. A type matches
+            # names only, so a glob with a folder in it goes to -g (folders are named on purpose).
+            flags += ["-g", glob] if "/" in glob else ["--type-add", f"hearthglob:{glob}", "-t", "hearthglob"]
+        if mode == "files":
+            flags.append("-l")
+        elif mode == "count":
+            flags.append("-c")
+        else:
+            flags += ["-n", "--no-heading", "--max-columns", "200", "--max-columns-preview"]
+            ctx = int(args.get("context") or 0)
+            if ctx > 0:
+                flags += ["-C", str(min(ctx, 10))]
+        try:
+            hits = self._rg_run([*flags, "-e", args["pattern"]], base)
+        except ValueError as e:
+            return f"ERROR: {e}"
+        if hits is not None:
+            if not hits:
+                return "(no matches)"
+            body = "\n".join(hits[:_GREP_MAX])
+            if len(hits) > _GREP_MAX:
+                body += f"\n… {len(hits) - _GREP_MAX} more lines — narrow the pattern, path or glob"
+            return body
+        try:
+            rx = re.compile(args["pattern"], re.I if args.get("ignore_case") else 0)
+        except re.error as e:
+            return f"ERROR: bad regular expression: {e}"
+        if mode != "content" or args.get("context"):
+            return self._grep_py(rx, base, glob, mode, int(args.get("context") or 0))
         hits: list[str] = []
         for p in self._walk(base):
             rel = self._rel(p)
@@ -406,6 +550,41 @@ class CodeAgent:
             body += f"\n… truncated at {_GREP_MAX} matches — narrow the pattern"
         return body
 
+    def _grep_py(self, rx: re.Pattern, base: Path, glob: str, mode: str, ctx: int) -> str:
+        """The files, the counts, or lines with context, without ripgrep."""
+        out: list[str] = []
+        for p in sorted(self._walk(base)):
+            rel = self._rel(p)
+            if glob and not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(p.name, glob)):
+                continue
+            try:
+                with p.open("rb") as fh:
+                    if b"\0" in fh.read(4096):
+                        continue
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            hits = [i for i, ln in enumerate(lines) if rx.search(ln)]
+            if not hits:
+                continue
+            if mode == "files":
+                out.append(rel)
+            elif mode == "count":
+                out.append(f"{rel}:{len(hits)}")
+            else:
+                shown: set[int] = set()
+                for i in hits:
+                    for j in range(max(0, i - min(ctx, 10)), min(len(lines), i + min(ctx, 10) + 1)):
+                        if j not in shown:
+                            shown.add(j)
+                            out.append(f"{rel}{':' if j in hits else '-'}{j + 1}{':' if j in hits else '-'}{lines[j][:200]}")
+            if len(out) >= _GREP_MAX:
+                break
+        if not out:
+            return "(no matches)"
+        body = "\n".join(out[:_GREP_MAX])
+        return body + (f"\n… truncated at {_GREP_MAX} lines — narrow the pattern" if len(out) >= _GREP_MAX else "")
+
     def _t_read_file(self, args: dict) -> str:
         p = self._safe(args["path"])
         if not p.exists():
@@ -414,7 +593,10 @@ class CodeAgent:
             return f"ERROR: {args['path']} is a directory — use list_files"
         if p.stat().st_size > _FILE_MAX_BYTES:
             return f"ERROR: {args['path']} is too large to read — grep it"
-        text = p.read_text(encoding="utf-8", errors="replace")
+        before = p.stat().st_mtime_ns
+        raw = p.read_bytes()
+        text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        self._seen[str(p)] = (before, hashlib.sha1(raw).hexdigest())  # what was read, as it was read
         lines = text.splitlines()
         offset = max(1, int(args.get("offset") or 1))
         limit = max(1, min(_READ_LIMIT_LINES, int(args.get("limit") or _READ_LIMIT_LINES)))
@@ -445,31 +627,74 @@ class CodeAgent:
         p = self._safe(args["path"])
         if not p.exists():
             return f"ERROR: no such file: {args['path']} — use write_file to create it"
-        old, new = args.get("old_string", ""), args.get("new_string", "")
-        if not old:
-            return "ERROR: old_string is required and must not be empty"
-        text = _read_text(p)
-        replace_all = bool(args.get("replace_all"))
-        count, after = _replace(text, old, new, replace_all)
-        if count == 0:
-            return ("ERROR: old_string not found. It must match the file EXACTLY, including "
-                    "indentation and line breaks. Re-read the file and copy the text verbatim.")
-        if count > 1 and not replace_all:
-            return (f"ERROR: old_string appears {count} times — the edit would be ambiguous. "
-                    "Include surrounding lines to make it unique, or set replace_all.")
+        return self._edits(p, [args], "edit")
+
+    def _t_multi_edit(self, args: dict) -> str:
+        p = self._safe(args["path"])
+        if not p.exists():
+            return f"ERROR: no such file: {args['path']} — use write_file to create it"
+        edits = args.get("edits")
+        if not isinstance(edits, list) or not edits or not all(isinstance(e, dict) for e in edits):
+            return "ERROR: edits must be a list of {old_string, new_string}"
+        return self._edits(p, edits, "multi_edit")
+
+    def _unread(self, p: Path) -> str | None:
+        """Why an existing file can't be changed yet: not read, or changed since."""
+        seen = self._seen.get(str(p))
         rel = self._rel(p)
-        if not self._approve(f"edit {rel} ({count} occurrence{'s' if count > 1 else ''})", _diff(text, after, rel),
+        if p.stat().st_size > _FILE_MAX_BYTES:
+            return f"ERROR: {rel} is too large to change with these tools — use run_shell (sed, a script)"
+        if seen is None:
+            return f"ERROR: read {rel} with read_file before changing it"
+        if _stamp(p) != seen:
+            return f"ERROR: {rel} changed since you read it — read it again before changing it"
+        return None
+
+    def _edits(self, p: Path, edits: list[dict], verb: str) -> str:
+        if (why := self._unread(p)):
+            return why
+        text = _read_text(p)
+        after, total = text, 0
+        for n, e in enumerate(edits, 1):
+            old, new = e.get("old_string", ""), e.get("new_string", "")
+            at = f" (edit {n} of {len(edits)})" if len(edits) > 1 else ""
+            if not old:
+                return f"ERROR: old_string is required and must not be empty{at}"
+            every = bool(e.get("replace_all"))
+            count, changed = _replace(after, old, new, every)
+            if count == 0:
+                return (f"ERROR: old_string not found{at}. It must match the file EXACTLY, including "
+                        "indentation and line breaks; nothing was changed." + _closest(after, old))
+            if count > 1 and not every:
+                return (f"ERROR: old_string appears {count} times{at} — the edit would be ambiguous. "
+                        "Include surrounding lines to make it unique, or set replace_all; nothing was changed.")
+            after, total = changed, total + (count if every else 1)
+        rel = self._rel(p)
+        if not self._approve(f"edit {rel} ({total} replacement{'s' if total > 1 else ''})", _diff(text, after, rel),
                              "edit", "edits", by_itself=runs_by_itself(p)):
             return self._denied(p)
         if _read_text(p) != text:
             return "ERROR: the file changed meanwhile — read it again"
         p.write_bytes(after.encode("utf-8"))
-        return f"edited {rel} ({count if replace_all else 1} replacement(s))"
+        self._seen[str(p)] = _stamp(p)
+        return f"edited {rel} ({total} replacement(s))"
+
+    def _t_update_tasks(self, args: dict) -> str:
+        tasks = args.get("tasks")
+        if not isinstance(tasks, list) or not all(isinstance(t, dict) and t.get("content") for t in tasks):
+            return "ERROR: tasks must be a list of {content, status}"
+        self.tasks = [{"content": str(t["content"]), "status": t.get("status") if t.get("status") in
+                       ("pending", "in_progress", "completed") else "pending"} for t in tasks]
+        self._out("tasks", tasks=self.tasks)
+        mark = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}
+        return "\n".join(f"{mark[t['status']]} {t['content']}" for t in self.tasks) or "(no tasks)"
 
     def _t_write_file(self, args: dict) -> str:
         p = self._safe(args["path"])
         content = args.get("content", "")
         there = p.exists()
+        if there and (why := self._unread(p)):
+            return why
         verb = "overwrite" if there else "create"
         rel = self._rel(p)
         try:
@@ -481,6 +706,7 @@ class CodeAgent:
             return self._denied(p)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(content.encode("utf-8"))
+        self._seen[str(p)] = _stamp(p)
         return f"{verb}d {rel} ({len(content)} bytes)"
 
     def _t_run_shell(self, args: dict) -> str:
@@ -541,6 +767,7 @@ class CodeAgent:
             "list_files": self._t_list_files, "grep": self._t_grep,
             "read_file": self._t_read_file, "edit_file": self._t_edit_file,
             "write_file": self._t_write_file, "run_shell": self._t_run_shell,
+            "multi_edit": self._t_multi_edit, "update_tasks": self._t_update_tasks,
         }
         try:
             fn = handlers.get(name)
@@ -574,11 +801,19 @@ class CodeAgent:
         total = sum(_size(m) for m in self.messages)
         if total <= limit:
             return
+        reads = {tc.get("id", ""): toolloop.parse_args((tc.get("function") or {}).get("arguments") or "{}")[0].get("path")
+                 for m in self.messages if m.get("role") == "assistant"
+                 for tc in m.get("tool_calls") or [] if (tc.get("function") or {}).get("name") == "read_file"}
         # Oldest first, never the last few messages (that is the live task).
         for m in self.messages[1:-6]:
             if total <= limit:
                 break
             if m.get("role") == "tool" and len(m.get("content") or "") > 400:
+                if m.get("name") == "read_file" and (path := reads.get(m.get("tool_call_id", ""))):
+                    try:  # what it no longer has in front of it is read again before it is changed
+                        self._seen.pop(str(self._safe(path)), None)
+                    except ValueError:
+                        pass
                 was = len(m["content"])
                 m["content"] = webtools.shrink(m["content"], 400)
                 total -= was - len(m["content"])
