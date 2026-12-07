@@ -1,0 +1,61 @@
+# Plan: the work queue for DESIGN.md
+
+The design ([DESIGN.md](DESIGN.md)) says *what* hearth becomes and why; this file says *in what order*, and what is done. Item IDs are the design's. Every item goes through: build → test → code review → fix → test → demo → commit and push to main. The local install runs the newest commit after each step (engine restarted from the checkout, window rebuilt when it changed). One release at the end, after a readiness check.
+
+Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their accounts) · `dropped` (with the reason).
+
+## Decisions (2026-12-07)
+
+| # | Decision | Taken |
+|---|---|---|
+| 1 | Cloud escalation | **No.** hearth stays 100% local |
+| 2 | Reference hardware | **This laptop** (RTX 5070 Ti 12 GB, 32 GB RAM) |
+| 3 | Sandbox | **Python wrapper** (bubblewrap / Seatbelt; sandbox-runtime's policy) |
+| 9 | Browser / computer use | **In scope** (5.15) |
+| 4-8, 10-12 | Quant switch, reference runs, licence policy, window front end, battery, publishing results, engine switch, remote access | The design's recommendation stands until the user says otherwise |
+
+## Review of the plan (what changed in ordering, and why)
+
+1. **Security first.** The audit's findings are defects that can be exploited today (a stored XSS in the window, `hearth -p` without approvals), so they come before everything else, including M0. They need no measurement to justify them.
+2. **Correctness fixes before measurement.** Phase 1's bug fixes (wrong or dropped behaviour) are not tuning; they go before M0 so the baseline measures the fixed system. Phase 1 items whose value is a number (1.17 tuning) wait for M0.
+3. **M0 before any change judged by quality.** Phases 2-5 are gated by the suites; the local parts of M0 are built first. The parts that need the user (M0.6 reference runs in the vendors' products with the user's accounts) are marked `user`; M0.7 (a multi-hour Terminal-Bench subset) runs unattended once.
+4. **Dependencies made explicit:** 2.1 agent core → 3.8 (gateway and window on the core), 2.9, 3.10; 2.11 sandbox → 5.4 code interpreter, 5.15 computer use; 3.12 taint tracking → 5.15, 5.1; 4.12 GPU scheduler → 5.10 image upgrade, 5.5 video; M0 → 1.17, M0.11 quant A/B, 3.11 embedding swap (re-index), 5.11 engine trial.
+5. **Large rewrites keep the old path until the new one passes.** The agent core (2.1) runs beside the three existing loops; each surface moves only when its suite is at least as good.
+6. **Contract.** 1.1 (response_format, stop, tool_choice through the native path) is a fix finterm will notice: minor contract bump. The agent core's `/agent/v1` is an addition: minor bump.
+7. **Gaps found in this review, added:** the release itself is an item (R.1, R.2); local deployment after each commit is part of every item, not a phase; uninstall must remove the new stores (sandbox profiles, checkpoints, memory, indexes) — added to the items that create them.
+8. **Not verifiable here:** Windows, macOS and AMD behaviour (CI covers unit tests and the installer only). Said in each affected item and in the release notes.
+
+## Queue
+
+### A. Security (from the 2026-12-07 audit)
+
+| ID | Item | Status |
+|---|---|---|
+| 1.6 | allow_localhost false in the live config | done (config; verified) |
+| 1.19 | Window renderer: escape while tokenizing, no regex over generated HTML; strict CSP | todo |
+| 1.20 | `hearth -p`: trusted folder required; shell and web off unless `--yolo` | todo |
+| 1.21 | Re-ask for `.git/**`, hooks, rc/config, `conftest.py`, `.envrc`; "always" per file | todo |
+| 1.22 | SSRF: connect to the validated IP; block all non-global addresses; client `web` server too | todo |
+| 1.23 | ComfyUI behind a Host check | todo |
+| 1.24 | Seeded MCP: pinned versions, filesystem rooted at a chosen folder, approvals for rag index and new hosts | todo |
+| 1.25 | Low: no allow_localhost hint to the model; constant-time key compare, key from env/file; 600/700 permissions; actions pinned by SHA; signed update manifest | todo |
+| 1.5 | Fetched text marked untrusted | todo |
+
+### B. Phase 1 fixes and defaults
+
+1.1 native path: response_format, stop, tool_choice, stream usage (+ contract) · 1.2 window drops its `web` server when the engine's tools are on · 1.3 total tool-result budget, un-raisable cap · 1.4 final tool-less round · 1.7 nomic prefixes + re-index · 1.8 images keep thinking · 1.9 thinking levels by default · 1.10 default system prompt (window, `hearth chat`) · 1.11 history budget in tokens · 1.12 AGENTS.md/CLAUDE.md + git status · 1.13 precise tool errors, JSON repair · 1.14 whole-line 400-line reads · 1.15 tool-call text in context sizing · 1.16 no raw bytes from binary fetches · 1.18 config drift in `hearth status`, digest pinning, rollback — all `todo`.
+
+### C. M0 measure
+
+M0.1 coding suite · M0.2 RAG suite · M0.3 citation suite · M0.4 tool checks (+ presence-penalty regression) · M0.5 latency budgets · M0.10 result records + merge gate · M0.11 hardware A/B → then 1.17 tuning — `todo`. M0.6 reference runs in Claude/Gemini products — `user`. M0.7 Terminal-Bench subset · M0.8 local harness-parity run (Claude Code driving local Qwen4) · M0.9 vision, memory, injection canaries, finterm contract, UX checklist — `todo`.
+
+### D-G. Phases 2-5
+
+As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 → 3.13, 4.1 → 4.14, 5.1 → 5.15, respecting the dependencies above. 5.6 is replaced by removing the unused cloud backend and warning on `provider add`; 5.13 is per-client API tokens only.
+
+### R. Release
+
+| ID | Item | Status |
+|---|---|---|
+| R.1 | Readiness: full tests, CI green on all platforms, suites at or above baseline, README/THIRD_PARTY/contract current, installer end-to-end, upgrade from 0.2.x and rollback, release notes | todo |
+| R.2 | Tag, review the draft release and its assets, publish | todo |
