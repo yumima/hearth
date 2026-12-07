@@ -104,7 +104,7 @@ def system_preamble(cfg) -> str:
     return note
 
 
-_FENCE = re.compile(r'\A<untrusted id="([0-9a-f]{8})" from="[^"\n]*">\n\(Data from outside[^\n]*\n(.*)\n</untrusted id="\1">\Z', re.S)
+_FENCE = re.compile(r'\A<untrusted id="([0-9a-f]{8})" from="[^"\n]*">\n\(Data from outside[^\n]*\n(.*)\n</untrusted id="\1">((?:\n[^\n]*)?)\Z', re.S)
 
 
 def fence(text: str, source: str, tag: str | None = None) -> str:
@@ -139,7 +139,8 @@ def shrink(text: str, keep: int) -> str:
     tag, src, body = f
     if len(body) <= keep:
         return text
-    return fence(body[:keep] + f"\n… [{len(body)} chars elided to fit context]", src, tag)
+    after = _FENCE.match(text).group(3)  # hearth's own line after the fence stays after it
+    return fence(body[:keep] + f"\n… [{len(body)} chars elided to fit context]", src, tag) + after
 
 
 def _format_results(results: list[websearch.Result], query: str) -> str:

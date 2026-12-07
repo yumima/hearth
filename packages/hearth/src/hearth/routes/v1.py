@@ -36,6 +36,8 @@ log = logging.getLogger("hearth.tts")
 _CHARS_PER_TOKEN = 4
 # Share of the context window a single fetched page may occupy.
 _TOOL_RESULT_SHARE = 0.4
+# ... and all the results of one answer together, at most this share.
+_TOOL_TOTAL_SHARE = 0.6
 
 
 def _with_preamble(messages: list, note: str) -> list:
@@ -176,8 +178,14 @@ async def chat_completions(request: Request):
         if scfg.fetch_max_chars > budget:
             scfg = replace(scfg, fetch_max_chars=budget)
 
-    async def _dispatch(name: str, args: dict) -> str:
+    # All the tool results of one answer together get a share of the window too
+    # (each page alone is held to fetch_max_chars above): six pages of 20k
+    # characters would otherwise push the question out of an 32k-token window.
+    async def _run(name: str, args: dict) -> str:
         return await webtools.dispatch(name, args, scfg)
+
+    _dispatch = toolloop.budgeted(_run, int((ctx or ollama_supervisor.effective_default_context())
+                                            * _CHARS_PER_TOKEN * _TOOL_TOTAL_SHARE))
 
     if payload.get("stream"):
         def stream_fn(body: dict):
