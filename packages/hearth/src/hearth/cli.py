@@ -1273,8 +1273,12 @@ def _chat_mode(args: argparse.Namespace) -> int:
     print(f"{dim}hearth chat — model {model} · deep-think {'on' if think_on else 'off'} · "
           f"/help for commands · /exit to quit{reset}")
     history: list[dict] = getattr(args, "history", [])
-    if not history and getattr(args, "system", None):
-        history.append({"role": "system", "content": args.system})
+    if not history:  # hearth's own unless --system gives another ("none": no system prompt)
+        from . import prompts
+        text = getattr(args, "system", None)
+        text = prompts.default_system() if text is None else text
+        if text and text.strip().lower() != "none":
+            history.append({"role": "system", "content": text})
 
     while True:
         try:
@@ -1360,6 +1364,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
             if not arg:
                 cur = next((h["content"] for h in history if h["role"] == "system"), None)
                 print(f"{dim}system: {cur if cur else '(none)'}{reset}")
+            elif arg.lower() == "none":
+                history = [h for h in history if h["role"] != "system"]
+                print(f"{dim}(no system prompt){reset}")
             else:
                 history = [h for h in history if h["role"] != "system"]
                 history.insert(0, {"role": "system", "content": arg})
@@ -1415,8 +1422,8 @@ def _chat_mode(args: argparse.Namespace) -> int:
         # by default). Off → the fast lane: fast_chat with thinking disabled. A
         # `think` field tells the gateway to use Ollama's native API, the only
         # surface that can actually suppress a reasoning model's thinking.
-        if think_on:
-            req = {"model": model, "messages": history, "stream": True}
+        if think_on:  # deep-think: a question asked of it gets the most thought
+            req = {"model": model, "messages": history, "stream": True, "think": "high"}
         else:
             req = {"model": "fast_chat", "messages": history, "stream": True, "think": False}
         req["web_search"] = cfg.search.chat  # the engine adds its web tools only when asked
@@ -1875,7 +1882,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ── talking to it
     s = sub.add_parser("chat", description="Chat in the terminal.")
     s.add_argument("--model", help="role alias or model id (default: primary_chat)")
-    s.add_argument("--system", help="optional system prompt")
+    s.add_argument("--system", help="system prompt (default: hearth's own; \"none\" for none)")
     s.add_argument("--no-think", action="store_true",
                    help="start with deep-think off (fast lane); toggle in-chat with /think on|off")
     s.add_argument("--show-thinking", action="store_true",

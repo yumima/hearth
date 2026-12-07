@@ -54,6 +54,9 @@ class Config:
     model: str = "primary_chat"   # hearth role alias by default
     vision_model: str = "vision"  # model/role used when a message carries an image
                                   # (hearth's `vision` role); "" disables routing
+    # The system prompt a chat starts with when it has none of its own: "" for
+    # hearth's (prompts.DEFAULT_SYSTEM), "none" for no system prompt at all.
+    system_prompt: str = ""
     tts_model: str = ""           # the engine of that voice, as /audio/voices names it
     tts_voice: str = ""           # voice id for read-aloud (e.g. "en_US-amy-medium");
                                   # "" lets the backend pick its default voice
@@ -112,6 +115,7 @@ def load() -> Config:
     cfg.provider = data.get("provider", cfg.provider)
     cfg.model = data.get("model", cfg.model)
     cfg.vision_model = data.get("vision_model", cfg.vision_model)
+    cfg.system_prompt = str(data.get("system_prompt") or "")
     cfg.tts_voice = data.get("tts_voice", cfg.tts_voice)
     cfg.tts_model = data.get("tts_model", cfg.tts_model)
     # Off unless it plainly says on: a typo must not put a chat on the web.
@@ -197,6 +201,7 @@ def save(cfg: Config) -> Path:
         "provider": cfg.provider,
         "model": cfg.model,
         "vision_model": cfg.vision_model,
+        **({"system_prompt": cfg.system_prompt} if cfg.system_prompt else {}),
         "tts_model": cfg.tts_model,
         "tts_voice": cfg.tts_voice,
         "web_search": cfg.web_search,

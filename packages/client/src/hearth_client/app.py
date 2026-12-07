@@ -35,7 +35,7 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import __version__
+from . import __version__, prompts
 from . import config as cfgmod
 from . import tutor
 
@@ -768,6 +768,35 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         return Response(content=r.content,
                         media_type=r.headers.get("content-type", "audio/wav"))
 
+    async def _context_for(prov, model: str) -> int | None:
+        """The context, in tokens, the engine loads `model` (a role or a model
+        name) with; asked of the engine's /admin/roles and kept a minute per
+        engine. None when it isn't known (another server, an engine that didn't
+        answer: not kept, so the next turn asks again)."""
+        if not prov.may_be_hearth():
+            return None
+        seen = getattr(app.state, "roles_seen", None)
+        if seen is None:
+            seen = app.state.roles_seen = {}
+        hit = seen.get(prov.base_url)
+        if not hit or time.monotonic() - hit[0] > 60:
+            origin = prov.base_url.rstrip("/").removesuffix("/v1")
+            try:
+                r = await _http().get(origin + "/admin/roles", timeout=3.0)
+                info = r.json() if r.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):
+                info = None
+            if not isinstance(info, dict):
+                return None
+            hit = seen[prov.base_url] = (time.monotonic(), info)
+        info = hit[1]
+        roles = info.get("roles") if isinstance(info.get("roles"), dict) else {}
+        if isinstance(roles.get(model), dict) and roles[model].get("context"):
+            return roles[model]["context"]
+        same = [r.get("context") for r in roles.values()
+                if isinstance(r, dict) and r.get("model") == model and r.get("context")]
+        return max(same, default=None) or info.get("default_context") or None
+
     @app.post("/api/chat")
     async def api_chat(request: Request) -> StreamingResponse:
         body = await request.json()
@@ -783,22 +812,31 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         vmodel = app.state.cfg.vision_model
         if vmodel and not prov.api_key and _has_image(messages):
             base = {**base, "model": vmodel}
-            # Force the OpenAI passthrough (which carries image_url parts) — a
-            # `think` flag would route hearth to its native path, which doesn't
-            # translate images. Vision doesn't need the deep-think toggle anyway.
-            base.pop("think", None)
+            # `think` stays: hearth's native path carries images (as base64), and
+            # a question about a chart or a photo of a bill is the kind that
+            # needs the thinking.
         # hearth's web tools are only for a request that asks.
         if prov.may_be_hearth():
             base["web_search"] = app.state.cfg.web_search and base.get("web_search", True) is True
-        else:
+        else:  # hearth's fields, which another OpenAI server would refuse or misread
             base.pop("web_search", None)
+            base.pop("think", None)
         # When the engine searches, the window's own web server stands aside: two
         # sets of search tools only split the model's choice (and the engine's
         # are the ones with page budgets and citations).
         without = _web_servers(app.state.cfg) if base.get("web_search") else set()
         tools = (host.openai_tools(without) or None) if (host and host.has_tools()) else None
+        # A chat with no system prompt of its own gets hearth's (or the configured
+        # one); then the history is held to its share of the model's context, in
+        # tokens, newest first (the full chat is still saved).
+        messages = prompts.with_system(messages, app.state.cfg.system_prompt)
+        ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
+        budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
+        messages, dropped = prompts.fit(messages, budget)
 
         async def gen():
+            if dropped:
+                yield f"data: {json.dumps({'hearth_note': {'trimmed': dropped}})}\n\n".encode()
             try:
                 for _round in range(MAX_TOOL_ROUNDS):
                     req = {**base, "messages": messages, "stream": True}

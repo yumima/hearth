@@ -236,3 +236,9 @@ def test_a_named_tool_that_is_not_offered_is_not_asked_for():
 
 def test_an_explicit_zero_is_kept():
     assert _native(max_completion_tokens=0, max_tokens=500)["options"]["num_predict"] == 0
+
+
+def test_a_think_level_reaches_ollama():
+    b = OllamaBackend("ollama", "http://127.0.0.1:0")
+    asyncio.run(b._client.aclose())
+    assert b._to_native({"model": "m", "messages": []}, "low", False)["think"] == "low"
