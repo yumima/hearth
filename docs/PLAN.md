@@ -44,7 +44,23 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 
 ### B. Phase 1 fixes and defaults
 
-1.1 native path: response_format, stop, tool_choice, stream usage (+ contract) · 1.2 window drops its `web` server when the engine's tools are on · 1.3 total tool-result budget, un-raisable cap · 1.4 final tool-less round · 1.7 nomic prefixes + re-index · 1.8 images keep thinking · 1.9 thinking levels by default · 1.10 default system prompt (window, `hearth chat`) · 1.11 history budget in tokens · 1.12 AGENTS.md/CLAUDE.md + git status · 1.13 precise tool errors, JSON repair · 1.14 whole-line 400-line reads · 1.15 tool-call text in context sizing · 1.16 no raw bytes from binary fetches · 1.18 config drift in `hearth status`, digest pinning, rollback — all `todo`.
+| ID | Item | Status |
+|---|---|---|
+| 1.1 | Native path honours response_format (grammar; told instead while tools are offered), stop, max_completion_tokens, tool_choice (none / named / required, made sure of; first round only in the tool loop); streams report usage (include_usage as OpenAI). Contract 0.4 | done |
+| 1.2 | Window drops its `web` server when the engine's tools are on | todo |
+| 1.3 | Total tool-result budget, un-raisable cap | todo |
+| 1.4 | Final tool-less round | todo |
+| 1.7 | nomic prefixes + re-index | todo |
+| 1.8 | Images keep thinking | todo |
+| 1.9 | Thinking levels by default | todo |
+| 1.10 | Default system prompt (window, `hearth chat`) | todo |
+| 1.11 | History budget in tokens | todo |
+| 1.12 | AGENTS.md/CLAUDE.md + git status | todo |
+| 1.13 | Precise tool errors, JSON repair | todo |
+| 1.14 | Whole-line 400-line reads | todo |
+| 1.15 | Tool-call text in context sizing | todo |
+| 1.16 | No raw bytes from binary fetches | todo |
+| 1.18 | Config drift in `hearth status`, digest pinning, rollback | todo |
 
 ### C. M0 measure
 

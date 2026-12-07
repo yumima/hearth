@@ -145,6 +145,20 @@ def _label(name: str, args: dict) -> str:
     return f"Running {name}"
 
 
+def _round_body(payload: dict, messages: list, n: int) -> dict:
+    """The request for round n. A tool_choice that asks for a call holds for the
+    first round only: after the tools have answered, the model may answer too."""
+    body = {**payload, "messages": messages}
+    if n and body.get("tool_choice") not in (None, "none"):
+        body["tool_choice"] = "auto"
+    return body
+
+
+def _frame_usage(last: dict, usage: dict) -> bytes:
+    obj = {**last, "choices": [], "usage": usage}
+    return ("data: " + json.dumps(obj, separators=_SEP) + "\n\n").encode()
+
+
 def _summarize(name: str, result: str) -> str:
     """One short line describing what a tool returned, for the UI card."""
     if result.startswith("web_search failed") or result.startswith("web_fetch error"):
@@ -199,13 +213,24 @@ async def stream_with_tools(
     # search round-trips are real tokens the caller paid for, and reporting
     # only the final turn would understate a tool-heavy answer several-fold.
     usage: dict = {}
+    want_usage = bool((payload.get("stream_options") or {}).get("include_usage"))
+
+    def from_usage(last: bytes) -> bytes:
+        """The finishing frame; with include_usage, usage moves to a frame of
+        its own after it, with no choices, as OpenAI sends it."""
+        if not want_usage:
+            return last
+        obj = json.loads(last[6:])
+        u = obj.pop("usage", None) or {}
+        return (b"data: " + json.dumps(obj, separators=_SEP).encode() + b"\n\n"
+                + _frame_usage(obj, u))
 
     for _round in range(max(1, max_rounds)):
         acc: dict = {}
         content_seen = ""
         msg_extra: dict = {}
         finish: str | None = None
-        body = {**payload, "messages": messages}
+        body = _round_body(payload, messages, _round)
         # aclosing: we can leave this loop early (an error frame, or a client
         # tool batch), and an abandoned async generator would only release the
         # backend's HTTP stream whenever GC got to it.
@@ -257,7 +282,7 @@ async def stream_with_tools(
 
         calls = _finalize(acc)
         if not calls:
-            yield _frame(cid, created, model, {}, finish or "stop", usage)
+            yield from_usage(_frame(cid, created, model, {}, finish or "stop", usage))
             yield _DONE
             return
 
@@ -266,7 +291,7 @@ async def stream_with_tools(
             # batch over unexecuted and let the client drive the next turn.
             yield _frame(cid, created, model,
                          {"tool_calls": [{"index": i, **c} for i, c in enumerate(calls)]})
-            yield _frame(cid, created, model, {}, "tool_calls", usage)
+            yield from_usage(_frame(cid, created, model, {}, "tool_calls", usage))
             yield _DONE
             return
 
@@ -286,9 +311,9 @@ async def stream_with_tools(
             messages.append({"role": "tool", "tool_call_id": c["id"],
                              "name": name, "content": result})
 
-    yield _frame(cid, created, model,
-                 {"content": f"\n\n_(stopped after {max_rounds} tool rounds)_"},
-                 "stop", usage)
+    yield from_usage(_frame(cid, created, model,
+                            {"content": f"\n\n_(stopped after {max_rounds} tool rounds)_"},
+                            "stop", usage))
     yield _DONE
 
 
@@ -304,7 +329,7 @@ async def chat_with_tools(
     messages = list(payload.get("messages") or [])
     resp: dict = {}
     for _round in range(max(1, max_rounds)):
-        resp = await chat_fn({**payload, "messages": messages})
+        resp = await chat_fn(_round_body(payload, messages, _round))
         msg = ((resp.get("choices") or [{}])[0].get("message")) or {}
         calls = msg.get("tool_calls") or []
         if not calls or not all(
