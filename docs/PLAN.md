@@ -48,8 +48,8 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 |---|---|---|
 | 1.1 | Native path honours response_format (grammar; told instead while tools are offered), stop, max_completion_tokens, tool_choice (none / named / required, made sure of; first round only in the tool loop); streams report usage (include_usage as OpenAI). Contract 0.4 | done |
 | 1.2 | Window drops its `web` server (found by module) when the engine's tools are on | done |
-| 1.3 | Total tool-result budget, un-raisable cap | todo |
-| 1.4 | Final tool-less round | todo |
+| 1.3 | One budget for all of an answer's tool results (60% of the window; the last that fits shrunk, fenced), page size the model can lower but not raise | done |
+| 1.4 | After the last round of calls, one round with no engine tools that answers from what was found (a client's own calls still go back to it; length kept; a dropped call said) | done |
 | 1.7 | nomic prefixes + re-index | todo |
 | 1.8 | Images keep thinking | todo |
 | 1.9 | Thinking levels by default | todo |

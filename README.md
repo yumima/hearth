@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`60386c0`](https://github.com/yumima/hearth/commit/60386c0) window: one set of web tools, not two
 - [`5bb2665`](https://github.com/yumima/hearth/commit/5bb2665) engine: structured output, stop and tool_choice on every request
 - [`cd0de35`](https://github.com/yumima/hearth/commit/cd0de35) tools: what comes from outside reaches the model marked as data
 - [`7f6f79b`](https://github.com/yumima/hearth/commit/7f6f79b) engine: its files are its owner's; the API key stays out of ps

@@ -145,13 +145,51 @@ def _label(name: str, args: dict) -> str:
     return f"Running {name}"
 
 
-def _round_body(payload: dict, messages: list, n: int) -> dict:
+_LAST_ROUND = ("You have used all the tool calls this answer may make. Answer the user now "
+               "from what the tools have already given you, and say what you could not find out.")
+
+
+def _round_body(payload: dict, messages: list, n: int, last: bool = False,
+                our_names: tuple[str, ...] = ()) -> dict:
     """The request for round n. A tool_choice that asks for a call holds for the
-    first round only: after the tools have answered, the model may answer too."""
+    first round only: after the tools have answered, the model may answer too.
+    The last round (after max_rounds of calls) offers no call at all, and says
+    so: an answer from what was found beats a reply cut off mid-search."""
     body = {**payload, "messages": messages}
     if n and body.get("tool_choice") not in (None, "none"):
         body["tool_choice"] = "auto"
+    if last:
+        body["tool_choice"] = "none"
+        body["messages"] = [*messages, {"role": "user", "content": _LAST_ROUND}]
+        # Only the engine's tools on offer: none at all, for a backend that
+        # ignores tool_choice. A client's own stay (its calls go back to it).
+        if all(((t.get("function") or {}).get("name") in our_names) for t in body.get("tools") or []):
+            body.pop("tools", None)
     return body
+
+
+def _stopped(max_rounds: int) -> str:
+    return f"_(stopped after {max_rounds} tool rounds)_"
+
+
+def budgeted(dispatch: Callable[[str, dict], Awaitable[str]], chars: int) -> Callable[[str, dict], Awaitable[str]]:
+    """dispatch, with all its results for one answer held to `chars` together:
+    the last one that fits is shrunk (still fenced), and once the budget is
+    spent a call is not run and the model is told to answer."""
+    left = [chars]
+
+    async def run(name: str, args: dict) -> str:
+        if left[0] <= 0:
+            return (f"{name}: not run. What the tools may bring back for this answer is used up; "
+                    "answer from what you already have.")
+        out = await dispatch(name, args)
+        if len(out) > left[0]:  # the last that fits: shrunk, and the budget is spent
+            out, left[0] = webtools.shrink(out, max(200, left[0] - 300)), 0
+            return out
+        left[0] -= len(out)
+        return out
+
+    return run
 
 
 def _frame_usage(last: dict, usage: dict) -> bytes:
@@ -225,12 +263,14 @@ async def stream_with_tools(
         return (b"data: " + json.dumps(obj, separators=_SEP).encode() + b"\n\n"
                 + _frame_usage(obj, u))
 
-    for _round in range(max(1, max_rounds)):
+    rounds = max(1, max_rounds)
+    for _round in range(rounds + 1):
+        last = _round == rounds
         acc: dict = {}
         content_seen = ""
         msg_extra: dict = {}
         finish: str | None = None
-        body = _round_body(payload, messages, _round)
+        body = _round_body(payload, messages, _round, last, our_names)
         # aclosing: we can leave this loop early (an error frame, or a client
         # tool batch), and an abandoned async generator would only release the
         # backend's HTTP stream whenever GC got to it.
@@ -281,6 +321,13 @@ async def stream_with_tools(
                     yield _frame(cid, created, model, delta)
 
         calls = _finalize(acc)
+        if last:  # the engine's calls aren't made now; a client's own go back to it
+            ours = [c for c in calls if c["function"]["name"] in our_names]
+            calls = [c for c in calls if c["function"]["name"] not in our_names]
+            if ours or not content_seen:
+                yield _frame(cid, created, model, {"content": ("\n\n" if content_seen else "") + _stopped(max_rounds)})
+            if finish == "tool_calls" and not calls:
+                finish = "stop"
         if not calls:
             yield from_usage(_frame(cid, created, model, {}, finish or "stop", usage))
             yield _DONE
@@ -311,10 +358,6 @@ async def stream_with_tools(
             messages.append({"role": "tool", "tool_call_id": c["id"],
                              "name": name, "content": result})
 
-    yield from_usage(_frame(cid, created, model,
-                            {"content": f"\n\n_(stopped after {max_rounds} tool rounds)_"},
-                            "stop", usage))
-    yield _DONE
 
 
 # ── non-streaming ─────────────────────────────────────────────────────────────
@@ -328,10 +371,28 @@ async def chat_with_tools(
 ) -> dict:
     messages = list(payload.get("messages") or [])
     resp: dict = {}
-    for _round in range(max(1, max_rounds)):
-        resp = await chat_fn(_round_body(payload, messages, _round))
+    rounds = max(1, max_rounds)
+    for _round in range(rounds + 1):
+        last = _round == rounds
+        resp = await chat_fn(_round_body(payload, messages, _round, last, our_names))
         msg = ((resp.get("choices") or [{}])[0].get("message")) or {}
         calls = msg.get("tool_calls") or []
+        if last:  # the engine's calls aren't made now; a client's own go back to it
+            if not resp.get("choices"):
+                return resp
+            ch = resp["choices"][0]
+            ours = [c for c in calls if (c.get("function") or {}).get("name") in our_names]
+            theirs = [c for c in calls if c not in ours]
+            msg = {k: v for k, v in msg.items() if k != "tool_calls"}
+            if theirs:
+                msg["tool_calls"] = theirs
+            if ours or not msg.get("content"):
+                msg["content"] = ((msg.get("content") or "") + ("\n\n" if msg.get("content") else "")
+                                  + _stopped(max_rounds))
+            ch["message"] = msg
+            if ch.get("finish_reason") == "tool_calls" and not theirs:
+                ch["finish_reason"] = "stop"
+            return resp
         if not calls or not all(
                 ((c.get("function") or {}).get("name") in our_names) for c in calls):
             return resp
@@ -349,15 +410,4 @@ async def chat_with_tools(
             messages.append({"role": "tool", "tool_call_id": c.get("id", ""),
                              "name": name, "content": result})
 
-    # Rounds exhausted while the model was still calling engine tools. Handing
-    # those calls to the client would be a dead end — they name tools it has no
-    # implementation for and cannot return results to. Strip them so the caller
-    # gets a terminated completion rather than an unanswerable one.
-    choice = (resp.get("choices") or [{}])[0]
-    msg = choice.get("message") or {}
-    if msg.get("tool_calls"):
-        msg = {**msg, "content": (msg.get("content") or "")
-               + f"\n\n_(stopped after {max_rounds} tool rounds)_"}
-        msg.pop("tool_calls", None)
-        resp = {**resp, "choices": [{**choice, "message": msg, "finish_reason": "stop"}]}
-    return resp
+    return resp  # not reached: the last round returns

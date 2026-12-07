@@ -297,3 +297,113 @@ def test_include_usage_gets_its_own_last_frame():
     frames = _frames(asyncio.run(run()))
     assert frames[-1]["choices"] == [] and frames[-1]["usage"]["total_tokens"] == 9
     assert all("usage" not in f for f in frames[:-1])
+
+
+# ── 1.4: the last round answers ─────────────────────────────────────────────
+
+def test_the_last_round_offers_no_call_and_says_so():
+    body = toolloop._round_body({"model": "m", "tools": [{"function": {"name": "x"}}]}, [{"role": "user", "content": "q"}], 4, last=True)
+    assert body["tool_choice"] == "none" and "Answer the user now" in body["messages"][-1]["content"]
+
+
+def test_after_the_last_call_the_model_answers_from_what_it_found():
+    call = [_sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "type": "function",
+             "function": {"name": "web_search", "arguments": '{"query": "x"}'}}]}}]}),
+            _sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})]
+    answer = [_sse({"choices": [{"delta": {"content": "From what I found: 42."}}]}),
+              _sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})]
+    bodies = []
+
+    def stream_fn(body):
+        bodies.append(body)
+        return _agen(answer if body.get("tool_choice") == "none" else call)
+
+    async def dispatch(name, args):
+        return "r"
+
+    async def run():
+        return [c async for c in toolloop.stream_with_tools(
+            stream_fn, {"model": "m", "messages": []}, ("web_search",), dispatch, 2, progress="off")]
+
+    text = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(asyncio.run(run())) if f.get("choices"))
+    assert text == "From what I found: 42." and len(bodies) == 3
+
+
+def test_non_streaming_last_round_drops_a_call_it_will_not_make():
+    resp = {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c", "function": {"name": "web_search", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}
+
+    async def chat_fn(body):
+        import copy
+        return copy.deepcopy(resp)
+
+    async def dispatch(name, args):
+        return "r"
+
+    out = asyncio.run(toolloop.chat_with_tools(chat_fn, {"model": "m", "messages": []}, ("web_search",), dispatch, 1))
+    msg = out["choices"][0]["message"]
+    assert "tool_calls" not in msg and "stopped after 1 tool rounds" in msg["content"]
+    assert out["choices"][0]["finish_reason"] == "stop"
+
+
+# ── 1.3: what one answer's tools bring back, held to a budget ───────────────
+
+def test_results_are_held_to_one_budget():
+    from hearth import webtools
+
+    async def page(name, args):
+        return webtools.fence("x" * 3000, "web_fetch https://e.co/")
+
+    run = toolloop.budgeted(page, 5000)
+    first, second, third = (asyncio.run(run("web_fetch", {})) for _ in range(3))
+    assert len(first) > 3000 and webtools.unfence(second) and len(second) < 2500
+    assert "not run" in third
+
+
+def test_the_last_round_offers_none_of_the_engines_tools_but_keeps_a_clients():
+    ours = [{"type": "function", "function": {"name": "web_search"}}]
+    theirs = [{"type": "function", "function": {"name": "edit_file"}}]
+    assert "tools" not in toolloop._round_body({"tools": ours}, [], 3, True, ("web_search",))
+    assert toolloop._round_body({"tools": ours + theirs}, [], 3, True, ("web_search",))["tools"] == ours + theirs
+
+
+def _last_round(msg, finish="tool_calls"):
+    async def chat_fn(body):
+        import copy
+        if body.get("tool_choice") == "none":
+            return copy.deepcopy({"choices": [{"message": msg, "finish_reason": finish}]})
+        return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "s", "function": {"name": "web_search", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}
+
+    async def dispatch(name, args):
+        return "r"
+
+    return asyncio.run(toolloop.chat_with_tools(chat_fn, {"model": "m", "messages": []}, ("web_search",), dispatch, 1))
+
+
+def test_a_clients_call_on_the_last_round_goes_back_to_it():
+    out = _last_round({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "e", "function": {"name": "edit_file", "arguments": "{}"}}]})
+    assert out["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "edit_file"
+    assert out["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_the_last_round_keeps_length_and_says_a_call_was_dropped():
+    out = _last_round({"role": "assistant", "content": "Partial answer", "tool_calls": [
+        {"id": "s2", "function": {"name": "web_search", "arguments": "{}"}}]}, finish="length")
+    ch = out["choices"][0]
+    assert ch["finish_reason"] == "length" and ch["message"]["content"].startswith("Partial answer\n\n_(stopped")
+
+
+def test_a_last_round_with_no_choices_is_passed_on():
+    async def chat_fn(body):
+        if body.get("tool_choice") == "none":
+            return {"error": {"message": "boom"}}
+        return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "s", "function": {"name": "web_search", "arguments": "{}"}}]}}]}
+
+    async def dispatch(name, args):
+        return "r"
+
+    out = asyncio.run(toolloop.chat_with_tools(chat_fn, {"model": "m", "messages": []}, ("web_search",), dispatch, 1))
+    assert out == {"error": {"message": "boom"}}

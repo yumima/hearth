@@ -319,3 +319,18 @@ def test_a_source_cannot_break_the_mark():
     first = out.splitlines()[0]
     assert first.count('"') == 4 and "<b>" not in first and first.endswith('">')
     assert webtools.unfence(out)[2] == "body"
+
+
+def test_the_model_cannot_ask_for_a_bigger_page():
+    import inspect
+    cfg = SearchConfig(fetch_max_chars=1000)
+    assert [websearch.page_limit(n, cfg) for n in (50, 999999, 0, -5)] == [50, 1000, 1000, 1000]
+    assert "page_limit(max_chars, cfg)" in inspect.getsource(websearch.fetch)
+
+
+def test_a_shrunk_search_result_keeps_its_fence_and_the_hint_after_it():
+    from hearth import webtools
+    out = webtools.fence("y" * 3000, "web_search") + "\nCall web_fetch on a URL above to read the full page."
+    small = webtools.shrink(out, 100)
+    assert webtools.unfence(small) and small.endswith('">\nCall web_fetch on a URL above to read the full page.')
+    assert len(small) < 500

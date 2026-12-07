@@ -479,6 +479,12 @@ async def search(query: str, cfg, count: int = 0, freshness: str = "") -> list[R
     raise SearchError("; ".join(errors) or "no providers configured")
 
 
+def page_limit(asked: int, cfg) -> int:
+    """The model may ask for less, never for more than the configured page size
+    (which the route has already fitted to the context window)."""
+    return min(asked, cfg.fetch_max_chars) if asked > 0 else cfg.fetch_max_chars
+
+
 async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
     """GET an http(s) URL and return its readable text.
 
@@ -486,7 +492,7 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
     is free to 30x to http://127.0.0.1/… and httpx's own redirect handling would
     sail straight past the guard.
     """
-    max_chars = max_chars or cfg.fetch_max_chars
+    max_chars = page_limit(max_chars, cfg)
     target = (url or "").strip()
     if not re.match(r"^https?://", target, re.I):
         # Bare host:port is what a model reaches for when asked to poke a local
