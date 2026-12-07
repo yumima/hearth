@@ -190,7 +190,7 @@ def _do_fetch(url: str, max_chars: int = MAX_CHARS) -> dict:
             else:
                 return {"error": "too many redirects"}
     except httpx.HTTPError as e:
-        return {"error": f"fetch failed: {e}"}
+        return {"error": f"fetch failed: {str(e) or type(e).__name__}"}
     ctype = r.headers.get("content-type", "")
     text = _html_to_text(r.text) if "html" in ctype.lower() else r.text.strip()
     return {"status": r.status_code, "url": str(r.url), "content_type": ctype,

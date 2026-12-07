@@ -36,7 +36,7 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | 1.20 | `hearth -p`: trusted folder required; shell and web off unless `--yolo` | done |
 | 1.21 | Re-ask each time for files that run things by themselves (git, hooks, rc, editor/CI/test config, agent files; any case, whole path); "always" never covers them | done |
 | 1.22 | SSRF: connect only to checked addresses (each tried in turn); public addresses only (opt-in: own machine and networks); no proxies; client `web` server too | done |
-| 1.23 | ComfyUI behind a Host check | todo |
+| 1.23 | ComfyUI behind a Host check (node loaded via --extra-model-paths-config; verified after start; `hearth comfyui-guard` for a ComfyUI of your own; local service updated) | done |
 | 1.24 | Seeded MCP: pinned versions, filesystem rooted at a chosen folder, approvals for rag index and new hosts | todo |
 | 1.25 | Low: no allow_localhost hint to the model; constant-time key compare, key from env/file; 600/700 permissions; actions pinned by SHA; signed update manifest | todo |
 | 1.5 | Fetched text marked untrusted | todo |

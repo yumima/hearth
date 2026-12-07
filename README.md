@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`4fd4cad`](https://github.com/yumima/hearth/commit/4fd4cad) web fetch: connect to the address that was checked
 - [`40ed4a8`](https://github.com/yumima/hearth/commit/40ed4a8) code: one task without asking does only what needs no asking
 - [`f55d0f8`](https://github.com/yumima/hearth/commit/f55d0f8) window: a reply can't put markup in the page
 - [`bda7a71`](https://github.com/yumima/hearth/commit/bda7a71) **docs:** the design for parity with Claude and Gemini, and the plan to get there
@@ -140,6 +141,14 @@ no CORS mitigate DNS-rebinding, and a request sent by another web page is refuse
 (a browser names its origin; only hearth's own is accepted). Off-loopback needs
 `--unsafe-bind`, which forces `--api-key`. On a computer shared by several
 accounts, any of them can reach the loopback port.
+
+**Other local services.** A web page can reach a loopback port by renaming
+itself to 127.0.0.1 (DNS rebinding). hearth and its window refuse a foreign Host;
+a ComfyUI that hearth starts for images is given a node that does the same, and
+is asked with a foreign Host to see that it refuses. A ComfyUI run as a service of
+its own is guarded by adding what `hearth comfyui-guard` prints to its command
+line; `hearth logs` says when one answers a foreign Host. The model's web fetch
+reaches public addresses only, connecting to the address it checked.
 
 **Web search is only for requests that ask.** The engine adds `web_search` and
 `web_fetch` when the request says `"web_search": true`, never on its own: a chat

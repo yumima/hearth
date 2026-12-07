@@ -14,6 +14,7 @@ import atexit
 import json
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1061,6 +1062,17 @@ def _code_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_comfyui_guard(args: argparse.Namespace) -> int:
+    """A ComfyUI run as a service of its own is guarded with this flag."""
+    from . import comfy_supervisor
+    try:
+        print(f"--extra-model-paths-config {shlex.quote(str(comfy_supervisor.guard_config()))}")
+    except OSError as e:
+        print(f"can't write the guard: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = cfgmod.load()
     base = _admin_base(cfg)
@@ -1746,6 +1758,7 @@ AI on your own computer.
   hearth serve                the engine in the foreground (what a service runs)
 
   hearth search "…"           the engine's web search, without a model
+  hearth comfyui-guard         the flag that guards a ComfyUI of your own against web pages
   hearth update · uninstall
 
 `hearth <command> --help` has the rest."""
@@ -1866,6 +1879,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="tool rounds before the agent stops and asks (default 60)")
     s.add_argument("--yolo", action="store_true", help="do not ask before changes, commands and the web")
     s.set_defaults(func=cmd_code)
+    s = sub.add_parser("comfyui-guard", description="Write hearth's Host guard for ComfyUI and print the flag "
+                                                     "to start a ComfyUI of your own with (hearth's own uses it).")
+    s.set_defaults(func=cmd_comfyui_guard)
     s = sub.add_parser("search", description="Query the web through the engine's search chain.")
     s.add_argument("query", help="search query, or a URL with --fetch")
     s.add_argument("-n", "--count", type=int, default=0, help="number of results")

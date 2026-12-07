@@ -509,7 +509,7 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
             try:
                 r = await client.get(target)
             except httpx.HTTPError as e:
-                return {"error": f"fetch failed: {e}"}
+                return {"error": f"fetch failed: {str(e) or type(e).__name__}"}
             if r.is_redirect and r.headers.get("location"):
                 target = str(r.url.join(r.headers["location"]))
                 continue

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
+import logging
 import os
 import shlex
 import subprocess
@@ -25,7 +27,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import procs
+from . import paths, procs
+
+log = logging.getLogger(__name__)
 
 _URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188")
 # Blackwell (sm_120) produces black/NaN images in fp16; --bf16-unet --fp32-vae
@@ -64,6 +68,28 @@ def _resolve_dir() -> Path | None:
     return None
 
 
+def guard_config_path() -> Path:
+    return paths.data_dir() / "comfyui" / "extra_paths.yaml"
+
+
+def guard_config() -> Path:
+    """An extra-paths file for ComfyUI that loads hearth's Host check
+    (comfy_host_guard.py) as a custom node; written fresh, returned for
+    ``--extra-model-paths-config``. A ComfyUI started some other way (a service
+    of its own) is guarded when it is given the same flag."""
+    base = guard_config_path().parent
+    node = base / "custom_nodes" / "hearth_host_guard"
+    node.mkdir(parents=True, exist_ok=True)
+    src = (Path(__file__).with_name("comfy_host_guard.py")).read_text(encoding="utf-8")
+    if not (node / "__init__.py").exists() or (node / "__init__.py").read_text(encoding="utf-8") != src:
+        (node / "__init__.py").write_text(src, encoding="utf-8")
+    cfg = guard_config_path()
+    text = f"hearth:\n  base_path: {json.dumps(str(base))}\n  custom_nodes: custom_nodes\n"
+    if not cfg.exists() or cfg.read_text(encoding="utf-8") != text:
+        cfg.write_text(text, encoding="utf-8")
+    return cfg
+
+
 def _resolve_python(d: Path) -> str:
     env = os.environ.get("HEARTH_COMFY_PYTHON")
     if env:
@@ -87,15 +113,46 @@ def _touch() -> None:
     _last_use = time.monotonic()
 
 
+_guarded: bool | None = None  # whether the ComfyUI that answers refuses a foreign Host
+
+
+def guarded() -> bool | None:
+    """Whether the running ComfyUI was seen to refuse a foreign Host (None: not
+    looked at yet)."""
+    return _guarded
+
+
+async def _check_guard() -> None:
+    """Ask ComfyUI with a Host no browser on this machine would send for it. A
+    guard that didn't load (an import that failed, --disable-all-custom-nodes, a
+    ComfyUI started without the flag) answers 200: said in the log, and by
+    guarded(), not silently trusted."""
+    global _guarded
+    if _guarded is not None:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as c:
+            r = await c.get(f"{_URL}/system_stats", headers={"Host": "rebinding-check.invalid"})
+        _guarded = r.status_code == 403
+    except httpx.HTTPError:
+        return
+    if not _guarded:
+        log.warning("ComfyUI at %s answers a foreign Host: a web page can reach it by DNS rebinding. "
+                    "Start it with --extra-model-paths-config %s", _URL, guard_config_path())
+
+
 async def ensure_up() -> bool:
     """Make ComfyUI reachable, starting it if hearth can. Returns False only when
     it isn't up and we have no way to start it (no checkout found / it died)."""
+    global _guarded
     _touch()
     if await _is_up():
+        await _check_guard()
         _ensure_idle_watcher()
         return True
     async with _lock:
         if await _is_up():            # someone won the race while we waited
+            await _check_guard()
             _ensure_idle_watcher()
             return True
         d = _resolve_dir()
@@ -103,21 +160,29 @@ async def ensure_up() -> bool:
             return False
         py = _resolve_python(d)
         port = urlparse(_URL).port or 8188
-        cmd = [py, "main.py", "--port", str(port), *shlex.split(_ARGS)]
-        log = _open_log()
-        out = log or subprocess.DEVNULL
+        try:
+            guard = await asyncio.to_thread(guard_config)
+        except OSError as e:
+            log.warning("ComfyUI not started: its Host guard can't be written (%s)", e)
+            return False
+        cmd = [py, "main.py", "--port", str(port), "--extra-model-paths-config", str(guard), *shlex.split(_ARGS)]
+        host = (urlparse(_URL).hostname or "").lower()
+        env = {**os.environ, "HEARTH_COMFY_HOSTS": host} if host not in ("127.0.0.1", "localhost", "::1") else None
+        log_file = _open_log()
+        out = log_file or subprocess.DEVNULL
         global _proc
+        _guarded = None
         try:
             _proc = subprocess.Popen(
-                cmd, cwd=str(d), **procs.own_group(),
+                cmd, cwd=str(d), env=env, **procs.own_group(),
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         except OSError:
             _proc = None
-            if log:
-                log.close()
+            if log_file:
+                log_file.close()
             return False
-        if log:
-            log.close()  # child inherited the fd
+        if log_file:
+            log_file.close()  # child inherited the fd
         # Wait for readiness — torch + ComfyUI import is slow (cold ~10-30s).
         deadline = time.monotonic() + _START_WAIT
         while time.monotonic() < deadline:
@@ -126,6 +191,7 @@ async def ensure_up() -> bool:
                 return False
             if await _is_up():
                 _touch()
+                await _check_guard()
                 _ensure_idle_watcher()
                 return True
             await asyncio.sleep(1.0)
