@@ -57,6 +57,11 @@ def _host_only(value: str) -> str:
     return value.rsplit(":", 1)[0] if ":" in value else value
 
 
+# The agent paths the window's page may reach through /api/agent (not delete-all, not other engines' paths).
+_AGENT_PATHS = re.compile(r"^(sessions|sessions/[0-9a-f]{16}(/(messages|interrupt|settings|undo|context))?"
+                          r"|approvals/[0-9a-f]{12})$")
+
+
 def _same_origin(origin: str, host: str) -> bool:
     try:
         return bool(host) and urlparse(origin).netloc.lower() == host.lower()
@@ -425,7 +430,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         h = app.state.host
         return {"provider": c.provider, "model": c.model, "backend": c.active().base_url,
                 "providers": list(c.providers.keys()), "tts_voice": c.tts_voice,
-                "tools": len(h.openai_tools()) if h else 0}
+                "tools": len(h.openai_tools()) if h else 0, "home": str(Path.home())}
 
     @app.get("/api/tools")
     async def api_tools() -> dict:
@@ -796,6 +801,89 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         same = [r.get("context") for r in roles.values()
                 if isinstance(r, dict) and r.get("model") == model and r.get("context")]
         return max(same, default=None) or info.get("default_context") or None
+
+    # ── the coding agent: hearth's /agent/v1, for the window's Code mode ──────
+    # The page never sees the agent token (it edits files and runs commands):
+    # this server adds it, for the few paths the page needs.
+
+    def _agent_origin() -> str | None:
+        prov = app.state.cfg.active()
+        if not prov.may_be_hearth():
+            return None
+        u = urlparse(prov.base_url)
+        return f"{u.scheme}://{u.netloc}"
+
+    _is_hearth: dict[str, float] = {}  # origin → when it last said it is hearth
+
+    async def _hearth_at(origin: str) -> bool:
+        """The backend says it is the hearth engine (a local Ollama or LM Studio would also
+        pass may_be_hearth, and must never be sent the agent token)."""
+        if time.monotonic() - _is_hearth.get(origin, -1e9) < 60:
+            return True
+        try:
+            r = await _http().get(f"{origin}/admin/version", timeout=3.0)
+            ok = r.status_code == 200 and (r.json() or {}).get("name") == "hearth"
+        except (httpx.HTTPError, ValueError):
+            ok = False
+        if ok:
+            _is_hearth[origin] = time.monotonic()
+        return ok
+
+    async def _agent_token(origin: str) -> str | None:
+        home = os.path.expanduser(os.environ.get("HEARTH_HOME") or "~/.hearth")
+        p = Path(home) / "agent" / "token"
+        for _ in range(2):
+            try:
+                t = p.read_text(encoding="utf-8").strip()
+                if len(t) >= 32:
+                    return t
+            except OSError:
+                pass
+            try:  # the engine makes its token at the first request to the agent API
+                await _http().get(f"{origin}/agent/v1/sessions", timeout=5.0)
+            except httpx.HTTPError:
+                return None
+        return None
+
+    @app.api_route("/api/agent/{path:path}", methods=["GET", "POST", "DELETE"])
+    async def api_agent(path: str, request: Request):
+        if not _AGENT_PATHS.fullmatch(path):
+            return JSONResponse({"error": "not an agent path"}, 404)
+        if path.endswith("/messages") and request.method != "POST":
+            return JSONResponse({"error": "POST only"}, 405)
+        origin = _agent_origin()
+        if origin is None or not await _hearth_at(origin):
+            return JSONResponse({"error": "Code mode needs the local hearth engine as the backend"}, 400)
+        tok = await _agent_token(origin)
+        if not tok:
+            return JSONResponse({"error": "the hearth engine isn't reachable, or has no agent token yet"}, 503)
+        headers = {"X-Hearth-Agent-Token": tok, "Content-Type": "application/json"}
+        body = await request.body()
+        url = f"{origin}/agent/v1/{path}"
+        try:
+            if path.endswith("/messages"):
+                client = _http()
+                r = await client.send(client.build_request(
+                    "POST", url, headers=headers, content=body, timeout=httpx.Timeout(30.0, read=None)), stream=True)
+                if r.status_code != 200:
+                    data = await r.aread()
+                    await r.aclose()
+                    return Response(data, r.status_code, media_type="application/json")
+
+                async def relay():
+                    try:
+                        async for chunk in r.aiter_bytes():
+                            yield chunk
+                    except httpx.HTTPError as e:  # said to the page, which then knows the turn didn't finish
+                        yield f"data: {json.dumps({'type': 'error', 'text': f'the engine connection broke: {e}'})}\n\n".encode()
+                    finally:  # the page went away: the engine ends the turn
+                        await r.aclose()
+                return StreamingResponse(relay(), media_type="text/event-stream")
+            r = await _http().request(request.method, url, headers=headers, content=body or None,
+                                      params=dict(request.query_params), timeout=30.0)
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            return JSONResponse({"error": f"the hearth engine: {e}"}, 502)
+        return Response(r.content, r.status_code, media_type=r.headers.get("content-type", "application/json"))
 
     @app.post("/api/chat")
     async def api_chat(request: Request) -> StreamingResponse:
