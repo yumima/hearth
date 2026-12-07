@@ -83,6 +83,10 @@ The harness is `evals/` (`python -m evals`, [evals/README.md](../evals/README.md
 
 ### D-G. Phases 2-5
 
+| ID | Item | Status |
+|---|---|---|
+| 2.1 | Agent core in the engine: `/agent/v1` (sessions create/list/resume/fork/delete, messages as SSE events, approvals, interrupt that ends a running command, settings, context), JSONL transcripts in ~/.hearth/agent (700/600), a token file for the API (a web page or another account can't drive it). `hearth code` is its first client and uses it by default (HEARTH_AGENT_CORE=0: in-process). Coding suite through the core 95% against the in-process baseline 90% (2 runs): gate passes | done |
+
 As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 → 3.13, 4.1 → 4.22, 5.1 → 5.15, respecting the dependencies above. 4.15-4.22 come from the UX review of 2026-12-07; the terminal items 4.18-4.20 go with 2.1 (the agent core is their first client), 4.17 needs 5.4. 5.6 is replaced by removing the unused cloud backend and warning on `provider add`; 5.13 is per-client API tokens only.
 
 ### R. Release

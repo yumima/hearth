@@ -40,6 +40,7 @@ def main(argv=None) -> int:
     r.add_argument("--only", help="run only tasks whose id contains this")
     g = sub.add_parser("gate")
     g.add_argument("suite")
+    g.add_argument("--against", help="another series' baseline (e.g. coding-hearth-core --against coding)")
     b = sub.add_parser("baseline")
     b.add_argument("suite")
     b.add_argument("records", nargs="*", help="record files to make the baseline (default: the latest)")
@@ -84,7 +85,7 @@ def main(argv=None) -> int:
         if not recs:
             print("no runs")
             return 2
-        ok, why = gate.check(recs[-1][1], _baseline(series))
+        ok, why = gate.check(recs[-1][1], _baseline(a.against or series))
         print(why)
         return 0 if ok else 1
     if a.cmd == "baseline":

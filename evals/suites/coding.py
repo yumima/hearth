@@ -22,7 +22,8 @@ TIMEOUT = 900
 # local model (Ollama's Anthropic-compatible API), which measures hearth's
 # harness against Claude's with the model held fixed (M0.8). Nothing leaves
 # the machine: the base URL is Ollama's.
-AGENT = os.environ.get("HEARTH_EVAL_AGENT") or ("hearth-core" if os.environ.get("HEARTH_AGENT_CORE") == "1" else "hearth")
+# hearth code runs in the agent core by default; HEARTH_AGENT_CORE=0 measures the in-process loop
+AGENT = os.environ.get("HEARTH_EVAL_AGENT") or ("hearth-inprocess" if os.environ.get("HEARTH_AGENT_CORE") == "0" else "hearth")
 
 
 def _agent_cmd(prompt: str, work: Path) -> tuple[list[str], dict | None]:

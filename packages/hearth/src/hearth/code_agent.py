@@ -231,6 +231,9 @@ class CodeAgent:
                           ("run_shell", "web_search", "web_fetch")]
         self.messages: list[dict] = [{"role": "system", "content": self._system() + _project_context(self.root)}]
         self._always: set[str] = set()  # what was answered with "always", this session
+        self._running: subprocess.Popen | None = None
+        self._killed = False
+        self.headers: dict = {}  # sent to the engine (the agent core passes its API key on)
 
     def _system(self) -> str:
         return (
@@ -279,27 +282,60 @@ class CodeAgent:
             always = ""
             what += " — a file that runs things by itself"
         if self.unattended and always == "edit":
-            if not self.quiet:
-                print(f"  {_DIM}↳ {_plain(what)}{_RST}")
+            self._out("approved", what)
             return True
         if self.unattended:
             return False
         if self.auto or (always and always in self._always):
-            if not self.quiet:
-                print(f"  {_DIM}↳ {_plain(what)}{_RST}")
+            self._out("approved", what)
             return True
-        if shown:
-            print(shown)
-        choices = f"[y]es / [a]lways {always_is} / [N]o" if always else "[y/N]"
-        try:
-            ans = ask(f"  {_YEL}⚠ {_plain(what)}?{_RST} {choices} ").strip().lower()
-        except EOFError:
-            print()
-            return False
+        ans = self._prompt(what, shown, always_is if always else None).strip().lower()
         if always and ans in ("a", "always"):
             self._always.add(always)
             return True
         return ans in ("y", "yes")
+
+    def clear(self) -> None:
+        self.messages = self.messages[:1]
+
+    def add_context(self, text: str) -> None:
+        self.messages.append({"role": "user", "content": text})
+
+    # ── what the person sees and is asked: the terminal here, events in the engine's agent core ──
+    def _out(self, kind: str, text: str = "", **data) -> None:
+        """One thing to show: "text" (a piece of the answer), "text_end",
+        "tool" (a call: name, label, args), "tool_result" (id, name), "approved"
+        (what went ahead unasked), "note", "error", "usage"."""
+        if kind == "error":
+            print(f"\n  {_DIM}({text}){_RST}", file=sys.stderr)
+            return
+        if kind == "stopped":  # said even with -q: why there is no answer
+            print(f"\n  {_DIM}{text}{_RST}", file=sys.stderr if self.quiet else sys.stdout)
+            return
+        if self.quiet:
+            return
+        if kind == "text":
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        elif kind == "text_end":
+            print()
+        elif kind == "tool":
+            print(f"  {_CYAN}→ {_plain(data['name'])}{_RST} {_DIM}{_plain(data['label'])}{_RST}")
+        elif kind == "approved":
+            print(f"  {_DIM}↳ {_plain(text)}{_RST}")
+        elif kind == "note":
+            print(f"  {_DIM}{text}{_RST}")
+
+    def _prompt(self, what: str, shown: str, always_is: str | None) -> str:
+        """Asks whether `what` may go ahead (after showing `shown`): "y", "a" (always) or "n"."""
+        if shown:
+            print(shown)
+        choices = f"[y]es / [a]lways {always_is} / [N]o" if always_is is not None else "[y/N]"
+        try:
+            return ask(f"  {_YEL}⚠ {_plain(what)}?{_RST} {choices} ")
+        except EOFError:
+            print()
+            return "n"
 
     def _denied(self, p: Path) -> str:
         if self.unattended and runs_by_itself(p):
@@ -456,6 +492,7 @@ class CodeAgent:
         # timeout, and at a Ctrl-C (which is for us, not for it).
         p = subprocess.Popen(cmd, shell=True, cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **procs.own_group())
+        self._running = p  # an interrupt from elsewhere (the agent core) ends it
         try:
             out, _ = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -464,6 +501,11 @@ class CodeAgent:
         except BaseException:
             self._end(p.pid)
             raise
+        finally:
+            self._running = None
+        if getattr(self, "_killed", False):
+            self._killed = False
+            raise KeyboardInterrupt
         body = out.strip()
         if len(body) > _SHELL_MAX_CHARS:
             half = _SHELL_MAX_CHARS // 2
@@ -545,8 +587,8 @@ class CodeAgent:
                 for tc in m["tool_calls"]:
                     _shrink_args(tc)
                 total -= was - _size(m)
-        if not self.quiet and total > limit:
-            print(f"  {_DIM}(context is full — consider /clear){_RST}")
+        if total > limit:
+            self._out("note", "(context is full — consider /clear)")
 
     # ── one turn ──────────────────────────────────────────────────────────────
     def ask(self, user_text: str) -> str:
@@ -567,8 +609,8 @@ class CodeAgent:
                                       **({"tool_calls": calls} if calls else {})})
                 if not calls:
                     final = (content or "").strip()
-                    if not final and not self.quiet:
-                        print(f"{_DIM}(no reply){_RST}")
+                    if not final:
+                        self._out("note", "(no reply)")
                     return final
                 pending = list(calls)
                 while pending:
@@ -576,8 +618,7 @@ class CodeAgent:
                     fn = tc.get("function") or {}
                     name = fn.get("name", "")
                     args, bad = toolloop.checked_args(name, fn.get("arguments") or "{}", self.tools)
-                    if not self.quiet:
-                        print(f"  {_CYAN}→ {_plain(name)}{_RST} {_DIM}{_plain(_tool_label(name, args))}{_RST}")
+                    self._out("tool", name=name, label=_tool_label(name, args), args=args, id=tc.get("id", ""))
                     self._result(tc, bad or self._exec_tool(name, args))
                     pending.pop(0)
         except KeyboardInterrupt:
@@ -585,16 +626,18 @@ class CodeAgent:
                 self._result(tc, "INTERRUPTED by user")
             if self.messages[-1]["role"] != "assistant":
                 self.messages.append({"role": "assistant", "content": "(interrupted by the user)"})
-            print(f"\n  {_DIM}(interrupted){_RST}")
+            self._out("stopped", "(interrupted)")
             return ""
-        if not self.quiet:
-            print(f"  {_DIM}(stopped after {self.max_rounds} tool rounds — "
-                  f"ask me to continue){_RST}")
+        self._out("note", f"(stopped after {self.max_rounds} tool rounds — ask me to continue)")
         return final
+
+    def _checkpoint_stop(self) -> None:
+        """Where a stop asked for from elsewhere (the agent core's interrupt) takes effect."""
 
     def _result(self, tc: dict, text: str) -> None:
         self.messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                               "name": (tc.get("function") or {}).get("name", ""), "content": text})
+        self._out("tool_result", text, id=tc.get("id", ""), name=(tc.get("function") or {}).get("name", ""))
 
     def _stream_turn(self) -> tuple[str | None, list[dict]]:
         """Stream one assistant turn, printing text as it arrives.
@@ -614,13 +657,14 @@ class CodeAgent:
             "think": self.think,
             # We carry web_search/web_fetch ourselves — see __init__.
             "web_search": False,
+            "stream_options": {"include_usage": True},
         }
         acc: dict = {}
         content = ""
         printed = False
         try:
             with httpx.stream("POST", f"{self.base}/v1/chat/completions",
-                              json=body, timeout=900.0) as r:
+                              json=body, headers=self.headers, timeout=900.0) as r:
                 r.raise_for_status()
                 for line in r.iter_lines():
                     if not line.startswith("data:"):
@@ -634,22 +678,25 @@ class CodeAgent:
                         continue
                     if evt.get("error"):
                         msg = (evt["error"] or {}).get("message", "unknown error")
-                        print(f"\n  {_DIM}(backend error: {msg}){_RST}", file=sys.stderr)
+                        self._out("error", f"backend error: {msg}")
                         return None, []
+                    if evt.get("usage"):
+                        self._out("usage", **evt["usage"])
+                    self._checkpoint_stop()
                     delta = ((evt.get("choices") or [{}])[0].get("delta")) or {}
                     if delta.get("tool_calls"):
                         toolloop._accumulate(acc, delta["tool_calls"])
+                    if delta.get("reasoning"):
+                        self._out("thinking", delta["reasoning"])
                     if delta.get("content"):
                         content += delta["content"]
-                        if not self.quiet:
-                            sys.stdout.write(delta["content"])
-                            sys.stdout.flush()
-                            printed = True
+                        self._out("text", delta["content"])
+                        printed = True
         except httpx.HTTPError as e:
-            print(f"\n  {_DIM}(request failed: {e}){_RST}", file=sys.stderr)
+            self._out("error", f"request failed: {e}")
             return None, []
         if printed:
-            print()
+            self._out("text_end")
         return content, toolloop._finalize(acc)
 
 

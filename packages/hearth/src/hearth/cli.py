@@ -1004,14 +1004,21 @@ def _code_mode(args: argparse.Namespace) -> int:
 
     from .code_agent import CodeAgent
     model = args.model or "coding"
+    # The loop runs in the engine's agent core (2.1), unless HEARTH_AGENT_CORE=0 keeps it in this process.
+    if getattr(args, "core", False) or os.environ.get("HEARTH_AGENT_CORE", "1") != "0":
+        from .agent_client import RemoteAgent as CodeAgent  # noqa: F811
     # Non-interactive mode: one task, then exit, for a Makefile, a git hook or
     # another agent. There is nobody to ask, so only what needs no asking is
     # done: in a folder the person trusts, edits — but not to files that run by
     # themselves — and no commands, no web. --yolo is all of it, unasked.
     if prompt:
         yolo = bool(getattr(args, "yolo", False))
-        agent = CodeAgent(str(root), base, model, auto=yolo, unattended=not yolo,
-                          max_rounds=args.max_rounds, quiet=bool(args.quiet))
+        try:
+            agent = CodeAgent(str(root), base, model, auto=yolo, unattended=not yolo,
+                              max_rounds=args.max_rounds, quiet=bool(args.quiet))
+        except httpx.HTTPError as e:
+            print(f"hearth: the agent core didn't start a session: {e}", file=sys.stderr)
+            return 1
         out = agent.ask(prompt)
         if args.quiet and out:
             print(out)
@@ -1019,8 +1026,12 @@ def _code_mode(args: argparse.Namespace) -> int:
 
     agent = getattr(args, "agent", None)
     if agent is None:
-        agent = args.agent = CodeAgent(str(root), base, model, auto=bool(getattr(args, "yolo", False)),
-                                       max_rounds=getattr(args, "max_rounds", 60))
+        try:
+            agent = args.agent = CodeAgent(str(root), base, model, auto=bool(getattr(args, "yolo", False)),
+                                           max_rounds=getattr(args, "max_rounds", 60))
+        except httpx.HTTPError as e:
+            print(f"hearth: the agent core didn't start a session: {e}", file=sys.stderr)
+            return 1
 
     bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
     print(f"{dim}hearth — {agent.root} · model {agent.model}"
@@ -1042,7 +1053,7 @@ def _code_mode(args: argparse.Namespace) -> int:
             print(_CODE_HELP.format(dim=dim, reset=reset))
             continue
         if user == "/clear":
-            agent.messages = agent.messages[:1]
+            agent.clear()
             print(f"{dim}(context cleared){reset}")
             continue
         if user == "/auto":
@@ -1063,8 +1074,7 @@ def _code_mode(args: argparse.Namespace) -> int:
             arg = user[len("/add"):].strip()
             try:
                 p = agent._safe(arg)
-                agent.messages.append({"role": "user",
-                    "content": f"For reference, here is {arg}:\n\n{p.read_text(errors='replace')[:60000]}"})
+                agent.add_context(f"For reference, here is {arg}:\n\n{p.read_text(errors='replace')[:60000]}")
                 print(f"{dim}(added {arg} to context){reset}")
             except (OSError, ValueError) as e:
                 print(f"{dim}(add failed: {e}){reset}")
@@ -1870,6 +1880,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-p", "--prompt", help=argparse.SUPPRESS)
     p.add_argument("-q", "--quiet", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--yolo", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--core", action="store_true", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="cmd", prog="hearth", metavar="command", help=argparse.SUPPRESS, required=False)
 
     def group(name: str, what: str):
@@ -1976,6 +1987,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-rounds", type=int, default=60,
                    help="tool rounds before the agent stops and asks (default 60)")
     s.add_argument("--yolo", action="store_true", help="do not ask before changes, commands and the web")
+    s.add_argument("--core", action="store_true",
+                   help="run the agent in the engine's agent core (the default; HEARTH_AGENT_CORE=0 runs it here)")
     s.set_defaults(func=cmd_code)
     s = sub.add_parser("comfyui-guard", description="Write hearth's Host guard for ComfyUI and print the flag "
                                                      "to start a ComfyUI of your own with (hearth's own uses it).")

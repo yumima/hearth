@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`d11b672`](https://github.com/yumima/hearth/commit/d11b672) evals: M0, the suites and the gate; MTP off (1.17)
 - [`79415e6`](https://github.com/yumima/hearth/commit/79415e6) **ci:** on demand, not on every push
 - [`56e4010`](https://github.com/yumima/hearth/commit/56e4010) status and rollback: what changed, and the way back
 - [`f04b5ee`](https://github.com/yumima/hearth/commit/f04b5ee) agent: project instructions, git state, repaired arguments, whole lines
