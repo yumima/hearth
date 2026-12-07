@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`56e4010`](https://github.com/yumima/hearth/commit/56e4010) status and rollback: what changed, and the way back
 - [`f04b5ee`](https://github.com/yumima/hearth/commit/f04b5ee) agent: project instructions, git state, repaired arguments, whole lines
 - [`7283d49`](https://github.com/yumima/hearth/commit/7283d49) chat: thinking that thinks, a system prompt, and history sized in tokens
 - [`e5f8374`](https://github.com/yumima/hearth/commit/e5f8374) rag: the embedding model gets the task prefixes it was trained with
