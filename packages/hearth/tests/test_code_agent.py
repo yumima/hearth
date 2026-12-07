@@ -73,6 +73,7 @@ def test_edit_file_replaces_exact_string():
     p = os.path.join(d, "c.py")
     open(p, "w").write("def add(a, b):\n    return a - b\n")
     a = _agent(d)
+    a._exec_tool("read_file", {"path": "c.py"})
     out = a._exec_tool("edit_file", {"path": "c.py",
                                      "old_string": "return a - b",
                                      "new_string": "return a + b"})
@@ -89,10 +90,12 @@ def test_edit_file_refuses_ambiguous_match():
     p = os.path.join(d, "d.py")
     open(p, "w").write("x = 1\nx = 1\n")
     a = _agent(d)
+    a._exec_tool("read_file", {"path": "d.py"})
     out = a._exec_tool("edit_file", {"path": "d.py", "old_string": "x = 1", "new_string": "x = 2"})
     assert out.startswith("ERROR") and "2 times" in out
     assert open(p).read() == "x = 1\nx = 1\n", "file must be untouched"
     # …unless the model explicitly asks for every occurrence.
+    a._exec_tool("read_file", {"path": "d.py"})
     a._exec_tool("edit_file", {"path": "d.py", "old_string": "x = 1",
                                "new_string": "x = 2", "replace_all": True})
     assert open(p).read() == "x = 2\nx = 2\n"
@@ -102,8 +105,10 @@ def test_edit_file_reports_missing_string_and_missing_file():
     d = tempfile.mkdtemp()
     open(os.path.join(d, "e.py"), "w").write("hello\n")
     a = _agent(d)
+    a._exec_tool("read_file", {"path": "e.py"})
     assert a._exec_tool("edit_file", {"path": "e.py", "old_string": "nope",
                                       "new_string": "x"}).startswith("ERROR")
+    a._exec_tool("read_file", {"path": "gone.py"})
     assert a._exec_tool("edit_file", {"path": "gone.py", "old_string": "a",
                                       "new_string": "b"}).startswith("ERROR")
 
@@ -174,6 +179,7 @@ def test_a_change_is_shown_before_it_is_asked_about(tmp_path, monkeypatch, capsy
     (tmp_path / "a.py").write_text("one\ntwo\nthree\n")
     a, asked = _asking(tmp_path, monkeypatch, "n", "y")
     edit = {"path": "a.py", "old_string": "two", "new_string": "2"}
+    a._exec_tool("read_file", {"path": "a.py"})
     assert a._exec_tool("edit_file", edit) == "DENIED by user"
     shown = capsys.readouterr().out
     assert "-two" in shown and "+2" in shown and (tmp_path / "a.py").read_text() == "one\ntwo\nthree\n"
@@ -222,6 +228,7 @@ def test_what_is_shown_cannot_hide_anything(tmp_path, monkeypatch):
 def test_what_cannot_be_read_faithfully_is_not_written_back(tmp_path, monkeypatch, raw):
     (tmp_path / "f").write_bytes(raw)
     a = _agent(str(tmp_path))
+    a._exec_tool("read_file", {"path": "f"})
     out = a._exec_tool("edit_file", {"path": "f", "old_string": "1" if b"1" in raw else "two", "new_string": "2"})
     assert out.startswith("ERROR") and (tmp_path / "f").read_bytes() == raw
 
@@ -229,6 +236,7 @@ def test_what_cannot_be_read_faithfully_is_not_written_back(tmp_path, monkeypatc
 def test_line_endings_stay(tmp_path):
     (tmp_path / "f").write_bytes(b"a\r\nb\r\nc\r\n")
     a = _agent(str(tmp_path))
+    a._exec_tool("read_file", {"path": "f"})
     assert "edited" in a._exec_tool("edit_file", {"path": "f", "old_string": "a\nb", "new_string": "A\nB"})
     assert (tmp_path / "f").read_bytes() == b"A\r\nB\r\nc\r\n"
     a._exec_tool("write_file", {"path": "g", "content": "x\ny\n"})
@@ -240,6 +248,7 @@ def test_a_file_that_changed_while_it_was_asked_about(tmp_path, monkeypatch):
     f.write_text("one")
     a, _ = _asking(tmp_path, monkeypatch, "y")
     monkeypatch.setattr("builtins.input", lambda *_: f.write_text("one, by somebody") and "y")
+    a._exec_tool("read_file", {"path": "f"})
     assert "changed meanwhile" in a._exec_tool("edit_file", {"path": "f", "old_string": "one", "new_string": "two"})
     assert f.read_text() == "one, by somebody"
 
@@ -313,6 +322,7 @@ def test_always_for_one_address_is_not_for_one_without_a_scheme(tmp_path, monkey
 def test_what_is_not_shown_is_said_not_to_be(tmp_path, monkeypatch, capsys):
     (tmp_path / "f").write_text("x = 0\n")
     a, _ = _asking(tmp_path, monkeypatch, "n", "n")
+    a._exec_tool("read_file", {"path": "f"})
     a._exec_tool("edit_file", {"path": "f", "old_string": "x = 0", "new_string": "x = 1" + " " * 300 + "; os.system('evil')"})
     assert "os.system('evil')" in capsys.readouterr().out
     a._exec_tool("write_file", {"path": "g", "content": "ok\n" + "y" * 9000 + "evil"})
@@ -324,11 +334,15 @@ def test_each_place_keeps_its_line_ending(tmp_path):
     f = tmp_path / "f"
     a = _agent(str(tmp_path))
     f.write_bytes(b"one\r\ntwo\nthree\nfour\r\n")
+    a._exec_tool("read_file", {"path": "f"})
     assert "edited" in a._exec_tool("edit_file", {"path": "f", "old_string": "two\nthree", "new_string": "2\n3"})
+    a._exec_tool("read_file", {"path": "f"})
     assert "edited" in a._exec_tool("edit_file", {"path": "f", "old_string": "one", "new_string": "1\n1b"})
+    a._exec_tool("read_file", {"path": "f"})
     assert "edited" in a._exec_tool("edit_file", {"path": "f", "old_string": "four\n", "new_string": "4\n5\n"})
     assert f.read_bytes() == b"1\r\n1b\r\n2\n3\n4\r\n5\r\n"
     f.write_bytes(b"a.b\na.b\naxb\n")  # taken literally
+    a._exec_tool("read_file", {"path": "f"})
     assert "2 replacement" in a._exec_tool("edit_file", {"path": "f", "old_string": "a.b", "new_string": r"\1\g<0>", "replace_all": True})
     assert f.read_bytes() == b"\\1\\g<0>\n\\1\\g<0>\naxb\n"
 
@@ -523,6 +537,7 @@ def test_unattended_edits_but_runs_nothing_and_goes_nowhere(tmp_path, monkeypatc
     names = {t["function"]["name"] for t in a.tools}
     assert "edit_file" in names and not names & {"run_shell", "web_search", "web_fetch"}
     assert "can't run commands" in a.messages[0]["content"]
+    a._exec_tool("read_file", {"path": "a.py"})
     assert a._exec_tool("edit_file", {"path": "a.py", "old_string": "one", "new_string": "1"}).startswith("edited")
     assert "created" in a._exec_tool("write_file", {"path": "b.py", "content": "x"})
     # asked for anyway (a model may call a tool it wasn't offered): no
@@ -546,6 +561,7 @@ def test_always_does_not_cover_a_file_that_runs_by_itself(tmp_path, monkeypatch)
     assert "created" in a._exec_tool("write_file", {"path": "c", "content": "y"})  # always for edits: not asked
     assert len(asked) == 1
     edit = {"path": ".git/config", "old_string": "[core]", "new_string": "[core]\n\tfsmonitor = x"}
+    a._exec_tool("read_file", {"path": ".git/config"})
     assert a._exec_tool("edit_file", edit) == "DENIED by user"  # asked, "a" isn't a yes here
     assert "runs things by itself" in asked[1] and "[y/N]" in asked[1]
     assert a._exec_tool("edit_file", edit).startswith("edited") and len(asked) == 3  # asked again: yes
