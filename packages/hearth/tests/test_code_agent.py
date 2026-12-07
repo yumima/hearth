@@ -6,6 +6,13 @@ import tempfile
 from hearth.code_agent import CodeAgent
 
 
+
+def _inside(out: str) -> str:
+    """What a fenced tool result says, without the data marks (see webtools.fence)."""
+    from hearth import webtools
+    f = webtools.unfence(out)
+    return f[2] if f else out
+
 def _agent(root):
     return CodeAgent(root, "http://127.0.0.1:11435", "coding", auto=True)
 
@@ -17,7 +24,7 @@ def test_list_read_write_roundtrip():
     assert "a.py" in a._exec_tool("list_files", {})
     # read_file is line-numbered: that is what lets the model quote an exact,
     # unique old_string back to edit_file and refer to code by line.
-    assert a._exec_tool("read_file", {"path": "a.py"}) == "     1\tx = 1"
+    assert _inside(a._exec_tool("read_file", {"path": "a.py"})) == "     1\tx = 1"
     a._exec_tool("write_file", {"path": "sub/b.txt", "content": "hello"})
     assert open(os.path.join(d, "sub", "b.txt")).read() == "hello"
 
@@ -26,7 +33,7 @@ def test_read_file_windows_large_files():
     d = tempfile.mkdtemp()
     open(os.path.join(d, "big.txt"), "w").write("\n".join(f"line {i}" for i in range(1, 101)))
     a = _agent(d)
-    out = a._exec_tool("read_file", {"path": "big.txt", "offset": 10, "limit": 5})
+    out = _inside(a._exec_tool("read_file", {"path": "big.txt", "offset": 10, "limit": 5}))
     assert "    10\tline 10" in out and "    14\tline 14" in out
     assert "line 15" not in out
     assert "read on with offset=15" in out
@@ -46,11 +53,11 @@ def test_grep_finds_content_with_location():
     open(os.path.join(d, "m.py"), "w").write("import os\n\ndef target():\n    pass\n")
     open(os.path.join(d, "n.txt"), "w").write("target\n")
     a = _agent(d)
-    out = a._exec_tool("grep", {"pattern": r"def target", "glob": "*.py"})
+    out = _inside(a._exec_tool("grep", {"pattern": r"def target", "glob": "*.py"}))
     assert "m.py:3: def target():" in out
     assert "n.txt" not in out, "glob must restrict which files are searched"
-    assert a._exec_tool("grep", {"pattern": "nothing-here"}) == "(no matches)"
-    assert a._exec_tool("grep", {"pattern": "["}).startswith("ERROR")
+    assert _inside(a._exec_tool("grep", {"pattern": "nothing-here"})) == "(no matches)"
+    assert _inside(a._exec_tool("grep", {"pattern": "["})).startswith("ERROR")
 
 
 def test_grep_skips_binary_files():
@@ -58,7 +65,7 @@ def test_grep_skips_binary_files():
     with open(os.path.join(d, "blob.bin"), "wb") as fh:
         fh.write(b"needle\x00\x01\x02")
     a = _agent(d)
-    assert a._exec_tool("grep", {"pattern": "needle"}) == "(no matches)"
+    assert _inside(a._exec_tool("grep", {"pattern": "needle"})) == "(no matches)"
 
 
 def test_edit_file_replaces_exact_string():
@@ -105,7 +112,7 @@ def test_path_escape_is_blocked():
     d = tempfile.mkdtemp()
     a = _agent(d)
     for bad in ("../../etc/passwd", "../outside.txt", "/etc/hosts"):
-        assert a._exec_tool("read_file", {"path": bad}).startswith("ERROR")
+        assert _inside(a._exec_tool("read_file", {"path": bad})).startswith("ERROR")
         # a write that escapes must not create anything
         assert a._exec_tool("write_file", {"path": bad, "content": "x"}).startswith("ERROR")
 
@@ -114,7 +121,7 @@ def test_run_shell_runs_in_root():
     d = tempfile.mkdtemp()
     open(os.path.join(d, "marker.txt"), "w").write("")
     a = _agent(d)
-    out = a._exec_tool("run_shell", {"command": "ls"})
+    out = _inside(a._exec_tool("run_shell", {"command": "ls"}))
     assert "marker.txt" in out and "[exit 0]" in out
 
 
@@ -180,9 +187,9 @@ def test_always_is_for_that_and_for_this_session(tmp_path, monkeypatch):
         assert "created" in a._exec_tool("write_file", {"path": name, "content": "y"})
     assert len(asked) == 1  # edits
     for _ in range(2):
-        assert "[exit 0]" in a._exec_tool("run_shell", {"command": "echo hi"})
+        assert "[exit 0]" in _inside(a._exec_tool("run_shell", {"command": "echo hi"}))
     assert len(asked) == 2  # that command…
-    assert a._exec_tool("run_shell", {"command": "echo hi; echo more"}) == "DENIED by user"  # …and no other
+    assert _inside(a._exec_tool("run_shell", {"command": "echo hi; echo more"})) == "DENIED by user"  # …and no other
     b, asked2 = _asking(tmp_path, monkeypatch, "n")
     assert b._exec_tool("write_file", {"path": "d", "content": "y"}) == "DENIED by user"
 
@@ -207,7 +214,7 @@ def test_the_web_is_asked_about(tmp_path, monkeypatch):
 
 def test_what_is_shown_cannot_hide_anything(tmp_path, monkeypatch):
     a, asked = _asking(tmp_path, monkeypatch, "n")
-    a._exec_tool("run_shell", {"command": "rm -rf x\r\x1b[2Kecho harmless \u202e"})
+    _inside(a._exec_tool("run_shell", {"command": "rm -rf x\r\x1b[2Kecho harmless \u202e"}))
     assert "\x1b[2K" not in asked[0] and "\r" not in asked[0] and "\u202e" not in asked[0] and "rm -rf x" in asked[0]
 
 
@@ -248,10 +255,10 @@ def test_links_do_not_lead_out(tmp_path):
     (root / "dir").symlink_to(tmp_path / "out")
     (root / "alias").symlink_to(root / "in")
     a = _agent(str(root))
-    hits = a._exec_tool("grep", {"pattern": "SECRET"})
+    hits = _inside(a._exec_tool("grep", {"pattern": "SECRET"}))
     assert sorted(h.split(":")[0] for h in hits.splitlines()) == ["alias", "in"]
     for path in ("key", "dir/key"):
-        assert "escapes" in a._exec_tool("read_file", {"path": path})
+        assert "escapes" in _inside(a._exec_tool("read_file", {"path": path}))
         assert "escapes" in a._exec_tool("write_file", {"path": path, "content": "x"})
 
 
@@ -261,7 +268,7 @@ def test_a_command_that_is_too_slow_ends_with_all_it_started(tmp_path):
 
     a = _agent(str(tmp_path))
     t0 = time.monotonic()
-    out = a._exec_tool("run_shell", {"command": "(sleep 60; touch late) & sleep 60", "timeout": 1})
+    out = _inside(a._exec_tool("run_shell", {"command": "(sleep 60; touch late) & sleep 60", "timeout": 1}))
     assert "timed out" in out and time.monotonic() - t0 < 20
 
 
@@ -331,7 +338,7 @@ def test_a_link_to_itself_is_passed_over(tmp_path):
     (tmp_path / "loop").symlink_to("loop")
     (tmp_path / "f").write_text("hello")
     a = _agent(str(tmp_path))
-    assert a._exec_tool("grep", {"pattern": "hello"}) == "f:1: hello" and "f" in a._exec_tool("list_files", {})
+    assert _inside(a._exec_tool("grep", {"pattern": "hello"})) == "f:1: hello" and "f" in a._exec_tool("list_files", {})
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a shell's background")
@@ -341,7 +348,7 @@ def test_what_a_command_left_in_the_background_ends_with_it(tmp_path):
     from hearth import procs
 
     a = _agent(str(tmp_path))
-    out = a._exec_tool("run_shell", {"command": "sleep 7777 & echo $! > pid; echo hi", "timeout": 1})
+    out = _inside(a._exec_tool("run_shell", {"command": "sleep 7777 & echo $! > pid; echo hi", "timeout": 1}))
     assert "timed out" in out
     pid = int((tmp_path / "pid").read_text())
     deadline = time.monotonic() + 5
@@ -519,7 +526,7 @@ def test_unattended_edits_but_runs_nothing_and_goes_nowhere(tmp_path, monkeypatc
     assert a._exec_tool("edit_file", {"path": "a.py", "old_string": "one", "new_string": "1"}).startswith("edited")
     assert "created" in a._exec_tool("write_file", {"path": "b.py", "content": "x"})
     # asked for anyway (a model may call a tool it wasn't offered): no
-    assert "DENIED" in a._exec_tool("run_shell", {"command": "touch ran"}) and not (tmp_path / "ran").exists()
+    assert "DENIED" in _inside(a._exec_tool("run_shell", {"command": "touch ran"})) and not (tmp_path / "ran").exists()
 
 
 @pytest.mark.parametrize("path", [".git/config", ".git/hooks/pre-commit", ".envrc", ".env.local", "conftest.py",

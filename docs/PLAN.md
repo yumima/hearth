@@ -40,7 +40,7 @@ Status: `todo` · `doing` · `done <commit>` · `user` (needs the user or their 
 | 1.24 | Seeded MCP: pinned versions; file server and RAG index bounded to ~/Documents (no hidden files; old seeds upgraded; out-of-bounds rows hidden from search). Approvals for new hosts → 4.9 (needs the approvals UI) | done |
 | 1.25 | Low: no allow_localhost hint to the model (with 1.22); constant-time key compare, key from HEARTH_API_KEY; files 600 / folders 700; actions pinned by SHA | done |
 | 1.25b | Signed update manifest: needs a signing key and someone to keep it (decision for the user; see R.1) | user |
-| 1.5 | Fetched text marked untrusted | todo |
+| 1.5 | Text from outside marked as data: web results, the agent's file/grep/shell output and the window's MCP results in a random-id fence (escaped source; kept when compacted; hearth's own hints and refusals outside it); the prompts say what it means. Real-model check: crude injection resisted 0/5 with and without, so canaries in M0.9 measure it | done |
 
 ### B. Phase 1 fixes and defaults
 
@@ -52,7 +52,7 @@ M0.1 coding suite · M0.2 RAG suite · M0.3 citation suite · M0.4 tool checks (
 
 ### D-G. Phases 2-5
 
-As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 → 3.13, 4.1 → 4.14, 5.1 → 5.15, respecting the dependencies above. 5.6 is replaced by removing the unused cloud backend and warning on `provider add`; 5.13 is per-client API tokens only.
+As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 → 3.13, 4.1 → 4.22, 5.1 → 5.15, respecting the dependencies above. 4.15-4.22 come from the UX review of 2026-12-07; the terminal items 4.18-4.20 go with 2.1 (the agent core is their first client), 4.17 needs 5.4. 5.6 is replaced by removing the unused cloud backend and warning on `provider add`; 5.13 is per-client API tokens only.
 
 ### R. Release
 
