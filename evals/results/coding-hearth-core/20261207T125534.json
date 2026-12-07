@@ -1,0 +1,172 @@
+{
+ "suite": "coding-hearth-core",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T12:55:34-08:00",
+ "seconds": 674.8,
+ "env": {
+  "commit": "d11b672",
+  "dirty": true,
+  "role": "coding",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": null,
+  "outside_hearth": true,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02",
+  "agent": "hearth-core"
+ },
+ "tasks": [
+  {
+   "id": "backoff",
+   "passed": false,
+   "value": null,
+   "seconds": 79.3,
+   "detail": "2 failed, 2 passed in 0.01s"
+  },
+  {
+   "id": "cli-json",
+   "passed": true,
+   "value": null,
+   "seconds": 30.0,
+   "detail": ""
+  },
+  {
+   "id": "coerce-args",
+   "passed": true,
+   "value": null,
+   "seconds": 67.8,
+   "detail": ""
+  },
+  {
+   "id": "dedupe-results",
+   "passed": true,
+   "value": null,
+   "seconds": 30.3,
+   "detail": ""
+  },
+  {
+   "id": "deep-merge",
+   "passed": true,
+   "value": null,
+   "seconds": 20.4,
+   "detail": ""
+  },
+  {
+   "id": "history-fit",
+   "passed": true,
+   "value": null,
+   "seconds": 35.4,
+   "detail": ""
+  },
+  {
+   "id": "html-text",
+   "passed": true,
+   "value": null,
+   "seconds": 24.7,
+   "detail": ""
+  },
+  {
+   "id": "ip-guard",
+   "passed": true,
+   "value": null,
+   "seconds": 19.4,
+   "detail": ""
+  },
+  {
+   "id": "md-table",
+   "passed": true,
+   "value": null,
+   "seconds": 9.9,
+   "detail": ""
+  },
+  {
+   "id": "page-limit",
+   "passed": true,
+   "value": null,
+   "seconds": 21.2,
+   "detail": ""
+  },
+  {
+   "id": "pagination",
+   "passed": true,
+   "value": null,
+   "seconds": 16.5,
+   "detail": ""
+  },
+  {
+   "id": "path-escape",
+   "passed": true,
+   "value": null,
+   "seconds": 33.4,
+   "detail": ""
+  },
+  {
+   "id": "relative-dates",
+   "passed": true,
+   "value": null,
+   "seconds": 22.1,
+   "detail": ""
+  },
+  {
+   "id": "rename",
+   "passed": true,
+   "value": null,
+   "seconds": 19.5,
+   "detail": ""
+  },
+  {
+   "id": "slugify",
+   "passed": true,
+   "value": null,
+   "seconds": 17.5,
+   "detail": ""
+  },
+  {
+   "id": "sqlite-migrate",
+   "passed": true,
+   "value": null,
+   "seconds": 22.5,
+   "detail": ""
+  },
+  {
+   "id": "token-bucket",
+   "passed": true,
+   "value": null,
+   "seconds": 17.3,
+   "detail": ""
+  },
+  {
+   "id": "token-estimate",
+   "passed": true,
+   "value": null,
+   "seconds": 13.5,
+   "detail": ""
+  },
+  {
+   "id": "trailing-commas",
+   "passed": true,
+   "value": null,
+   "seconds": 111.8,
+   "detail": ""
+  },
+  {
+   "id": "ttl-cache",
+   "passed": true,
+   "value": null,
+   "seconds": 59.1,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "agent core (2.1)",
+ "score": 0.95
+}

@@ -19,7 +19,7 @@ from . import kokoro_tts
 from . import searxng
 from .middleware import SecurityMiddleware
 from .provision import Provisioner
-from .routes import admin, v1, webui
+from .routes import admin, agent, v1, webui
 
 
 def create_app(
@@ -77,5 +77,6 @@ def create_app(
     )
     app.include_router(v1.router, prefix="/v1")
     app.include_router(admin.router, prefix="/admin")
+    app.include_router(agent.router, prefix="/agent/v1")
     app.include_router(webui.router)  # the setup page, at /
     return app
