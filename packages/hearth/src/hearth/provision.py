@@ -367,6 +367,7 @@ class Provisioner:
 
         job.stage = "check"
         on_gpu = offer.fit != "cpu" and hw.best_gpu() is not None if offer else catalog.verdict(hw)[0] in ("recommended", "works")
+        split = bool(offer and offer.fit == "split")
         bound = self.cfg.context_of_model(job.what)
         context = (offer.context if offer and offer.context else 0) or bound or (16384 if on_gpu else 8192)
 
@@ -375,7 +376,7 @@ class Provisioner:
 
         checker = Checker(base, job.what, job.stop.is_set, say)
         try:
-            res = checker.run(context, on_gpu)
+            res = checker.run(context, on_gpu, split)
         finally:
             checker.close()
         job.result = res.as_dict()
@@ -391,16 +392,19 @@ class Provisioner:
         for role in roles:
             self.cfg.roles[role] = cfgmod.RoleBinding(model=job.what, backend=self.ollama().name, context=res.context)
         cfgmod.save(self.cfg)
-        job.message = self._outcome(res, on_gpu, hw, job.what)
+        job.message = self._outcome(res, on_gpu, hw, job.what, split)
         if res.failed:
             job.message += " In use although " + "; ".join(res.failed) + "."
 
-    def _outcome(self, res, on_gpu: bool, hw: hardware.Hardware, model: str) -> str:
+    def _outcome(self, res, on_gpu: bool, hw: hardware.Hardware, model: str, split: bool = False) -> str:
         text = f"Ready: {res.tokens_per_second:.0f} tokens a second, {res.context} tokens of context."
-        if on_gpu and res.gpu_share < 0.995:
+        if split:
+            text += (f" {res.gpu_share * 100:.0f}% of it is on the GPU; the rest is experts in system memory, "
+                     "as a mixture of experts is meant to run.")
+        elif on_gpu and res.gpu_share < 0.995:
             text += f" {res.gpu_share * 100:.0f}% of it is on the GPU; the rest runs on the processor."
         if res.tokens_per_second < (SLOW_GPU if on_gpu else SLOW_CPU):
-            smaller = next((o for o in catalog.offers(hw) if o.fit in ("gpu", "cpu") and (m := catalog.find(o.model))
+            smaller = next((o for o in catalog.offers(hw) if o.fit in ("gpu", "split", "cpu") and (m := catalog.find(o.model))
                             and (c := catalog.find(model)) and m.weights_mib < c.weights_mib * 0.8), None)
             text += " That is slow" + (f"; {smaller.title} would be faster." if smaller else ".")
         return text

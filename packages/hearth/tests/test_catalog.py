@@ -11,7 +11,9 @@ import pytest
 from hearth import catalog
 from hearth.hardware import Gpu, Hardware, _apple
 
-BIT2, FULL = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S", "qwen3.8:27b"
+BIT2, FULL, MOE = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S", "qwen3.8:27b", "qwen4:35b-a3b"
+# Too little system memory to hold a mixture of experts' experts: what the GPU alone can do.
+LOW_RAM = 8000
 
 
 def _hw(vram=None, ram=32000, disk=500_000, vendor="nvidia", **kw):
@@ -30,20 +32,20 @@ def _pick(hw):
 # ── what is recommended ───────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("vram,model", [
-    (24564, FULL), (32768, FULL), (48000, FULL),
+    (24564, FULL), (32768, MOE), (48000, MOE),
     (16384, BIT2), (12282, BIT2), (12227, BIT2), (11264, BIT2),
     (10240, "qwen3.5:9b"), (8188, "qwen3.5:9b"),
     (6144, "qwen3.5:4b"), (4608, "qwen3.5:4b"), (4096, "qwen3.5:4b"), (3072, "qwen3.5:2b"),
 ])
 def test_a_gpu_gets_the_best_model_that_stays_on_it(vram, model):
     for vendor in ("nvidia", "amd"):
-        hw = _hw(vram, vendor=vendor)
+        hw = _hw(vram, ram=LOW_RAM, vendor=vendor)
         assert _pick(hw) == model
         o = catalog.offers(hw)[0]
         assert o.model == model and o.fit == "gpu" and o.context >= catalog.LEAST_CONTEXT
 
 
-@pytest.mark.parametrize("gb,model", [(64, FULL), (48, FULL), (36, BIT2), (24, BIT2), (16, "qwen3.5:9b")])
+@pytest.mark.parametrize("gb,model", [(64, MOE), (48, FULL), (36, BIT2), (24, BIT2), (16, "qwen3.5:9b")])
 def test_a_mac_is_sized_by_its_share_of_the_memory(gb, model):
     assert _pick(_mac(gb)) == model
 
@@ -57,7 +59,7 @@ def test_the_27b_is_never_recommended_where_it_spills():
 
 
 def test_two_small_gpus_are_not_one_large_one():
-    hw = _hw(12288)
+    hw = _hw(12288, ram=LOW_RAM)
     hw.gpus = hw.gpus * 2
     assert _pick(hw) == BIT2
 
@@ -81,7 +83,7 @@ def test_the_verdict_and_the_offers_agree():
             on_gpu = any(o.fit == "gpu" for o in catalog.offers(hw))
             assert on_gpu == (catalog.verdict(hw)[0] in ("recommended", "works"))
             best = catalog.offers(hw)[0]
-            assert best.recommended == (catalog.verdict(hw)[0] != "no") and (not on_gpu or best.fit == "gpu")
+            assert best.recommended == (catalog.verdict(hw)[0] != "no") and (not on_gpu or best.fit in ("gpu", "split"))
 
 
 def test_what_is_here_needs_no_disk():
@@ -103,7 +105,7 @@ def test_a_full_disk():
     full = {o.model: o for o in catalog.offers(hw)}[FULL]
     assert not full.disk_ok and "disk space" in full.note
     assert _pick(_hw(24564, disk=1000)) is None
-    assert _pick(_hw(24564, disk=None)) == FULL  # not known is not full
+    assert _pick(_hw(24564, disk=None)) == MOE  # not known is not full
 
 
 # ── contexts ──────────────────────────────────────────────────────────────────
@@ -129,7 +131,7 @@ def test_roles():
     hw = _hw(12227)
     roles = catalog.recommend_roles(hw)
     # one model for every chat role, so a hop between them does not swap models
-    assert {roles[r] for r in ("primary_chat", "fast_chat", "coding", "vision")} == {BIT2}
+    assert {roles[r] for r in ("primary_chat", "fast_chat", "coding", "vision")} == {MOE}
     assert roles["embedding"] == "nomic-embed-text"
     assert catalog.recommend_roles(_hw(ram=8000)) == {}
 
@@ -157,5 +159,44 @@ def test_the_plan_is_plain_data_and_complete():
         assert len(p["offers"]) == len(catalog.chat_models())
         assert sum(o["recommended"] for o in p["offers"]) == (0 if p["verdict"] == "no" else 1)
         for o in p["offers"]:
-            assert o["note"] and (o["context"] > 0) == (o["fit"] in ("gpu", "cpu"))
+            assert o["note"] and (o["context"] > 0) == (o["fit"] in ("gpu", "split", "cpu"))
         assert p["embedding"]["model"] == "nomic-embed-text"
+
+
+# ── a mixture of experts ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("vram,ram,fit", [
+    (12227, 32000, "split"), (8188, 32000, "split"), (16384, 32000, "split"), (24564, 32000, "split"),
+    (12227, 16000, "no"), (6144, 64000, "no"), (32768, 32000, "gpu"),
+])
+def test_a_mixture_of_experts_splits_where_ram_holds_its_experts(vram, ram, fit):
+    o = {o.model: o for o in catalog.offers(_hw(vram, ram=ram))}[MOE]
+    assert o.fit == fit or (fit == "no" and o.fit in ("no", "spills"))  # not offered, either way
+    assert (o.context >= catalog.GOOD_CONTEXT) == (fit in ("split", "gpu"))
+
+
+def test_this_laptop_gets_qwen4_split_with_a_long_context():
+    """RTX 5070 Ti Laptop, 12 GB; 32 GB of RAM (30.8 GiB as the system counts it)."""
+    o = next(o for o in catalog.offers(_hw(12227, ram=31500)) if o.recommended)
+    assert (o.model, o.fit) == (MOE, "split") and o.context == 65536 and "system memory" in o.note
+
+
+def test_a_mac_does_not_split_its_shared_memory():
+    o = {o.model: o for o in catalog.offers(_mac(48))}[MOE]
+    assert o.fit != "split"
+
+
+def test_split_context_never_shrinks_with_more_memory():
+    m = catalog.find(MOE)
+    for ram in (16000, 24000, 32000, 64000):
+        steps = [catalog.split_context(m, Gpu("nvidia", "t", v, v, None, "cuda"), ram) for v in range(6000, 30000, 250)]
+        assert steps == sorted(steps)
+
+
+def test_sampling_and_options_are_qwens_own():
+    assert catalog.sampling(MOE, True)["temperature"] == 1.0 and catalog.sampling(MOE, True)["top_p"] == 0.95
+    no = catalog.sampling(MOE, False)
+    assert (no["temperature"], no["top_p"], no["presence_penalty"]) == (0.7, 0.8, 1.5)
+    assert catalog.options(MOE) == {"draft_num_predict": 1, "num_batch": 2048}
+    assert catalog.sampling(BIT2, True) == {} and catalog.options("somebody/elses:1b") == {}
+    assert catalog.splits(MOE) and not catalog.splits(BIT2)

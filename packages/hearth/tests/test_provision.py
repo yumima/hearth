@@ -21,8 +21,12 @@ from hearth.provision import Problem, Provisioner
 
 BIT2 = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S"
 EMBED = "nomic-embed-text"
-GOOD_HW = Hardware("linux", "x86_64", "cpu", 8, True, 32000, 32000, 500_000,
+# 16 GB of RAM: too little for a mixture of experts' experts, so the 2-bit 27B is its best.
+GOOD_HW = Hardware("linux", "x86_64", "cpu", 8, True, 16000, 16000, 500_000,
                    [Gpu("nvidia", "RTX", 12227, 12000, None, "cuda")])
+SPLIT_HW = Hardware("linux", "x86_64", "cpu", 8, True, 31500, 31500, 500_000,
+                    [Gpu("nvidia", "RTX", 12227, 12000, None, "cuda")])
+MOE = "qwen4:35b-a3b"
 
 
 class FakeOllama:
@@ -357,6 +361,17 @@ def test_one_job_failing_does_not_stop_the_next(prov, ollama):
     prov.wait(b)
     assert a.stage == "failed" and b.finished
     assert _do(prov).stage == "done"
+
+
+def test_a_mixture_of_experts_keeps_its_context_with_experts_in_system_memory(prov, ollama):
+    """Never wholly on the GPU, by design: the context is not lowered to chase that."""
+    prov._find = lambda: SPLIT_HW
+    ollama.fits = 0  # every context leaves part of it off the GPU
+    job = _do(prov, what=MOE)
+    assert job.stage == "done", job.message
+    assert prov.cfg.roles["primary_chat"].context == 65536 and "experts in system memory" in job.message
+    assert {c["options"]["num_ctx"] for c in ollama.chats} == {65536}
+    assert all(c["options"]["draft_num_predict"] == 1 and c["options"]["num_batch"] == 2048 for c in ollama.chats)  # loaded alike every time
 
 
 def test_on_the_processor_it_is_not_kept_busy_for_minutes(prov, ollama):

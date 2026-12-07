@@ -10,13 +10,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-01)
+## Today's commits (2026-12-06)
 
 Latest first.
 
-- [`a0f122d`](https://github.com/yumima/hearth/commit/a0f122d) status: say when a loaded model runs on the CPU
-- [`5ff81d9`](https://github.com/yumima/hearth/commit/5ff81d9) site: all clones, from the record yumima/site keeps (/hearth-clones.json)
-- [`5e36dd6`](https://github.com/yumima/hearth/commit/5e36dd6) site: the install commands in a framed bar with a copy button
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
@@ -118,6 +115,19 @@ One that spills runs its overflow layers on the processor and leaves the GPU
 waiting: the full 27B managed 3 tokens a second on a 12 GB card, its 2-bit build
 27. What is offered, with measured sizes, is in
 [`catalog.json`](packages/hearth/src/hearth/catalog.json).
+
+A mixture-of-experts model is the exception: Qwen4-35B-A3B uses 3B of its 35B
+parameters for each word, so the experts the GPU has no room for can live in
+system memory while the rest, and the context, stay on the GPU. Ollama places
+them so by itself, and reads the model's 13 GB n-gram embedding table from disk
+as it needs it. Such a model is offered ("split") where the GPU holds its dense
+part and context and the system memory the experts left over, with room to
+spare: from 8 GB of GPU memory with 32 GB of RAM. Each request gets Qwen's
+recommended sampling for thinking or not (a request's own values win) and the
+model's fixed options (`catalog.json`: `sampling`, `options`): one drafted word ahead
+and a 2048-token batch, which read a 21K-token prompt 3.2 times as fast with the
+experts in system memory. On a 12 GB RTX 5070 Ti laptop with 32 GB: 42 tokens a
+second at 64K of context, where the 2-bit 27B managed 22 at 24K.
 
 ## Security
 

@@ -169,7 +169,7 @@ def test_admin_version_and_server_header():
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == "hearth"
-    assert body["contract"] == "0.2"
+    assert body["contract"] == "0.3"
     assert body["engine"].startswith("hearth/")
     # Server header identifies hearth on every passed-through response.
     assert r.headers.get("server", "").startswith("hearth/")
@@ -382,3 +382,56 @@ def iter_input(*lines):
             raise EOFError from None
 
     return read
+
+
+def test_qwen4_gets_its_makers_sampling_under_the_requests_own():
+    client, backend = _client()
+    client.app.state.cfg.roles["primary_chat"].model = "qwen4:35b-a3b"
+    client.post("/v1/chat/completions", json={"model": "primary_chat", "think": False, "temperature": 0.1,
+                                               "messages": [{"role": "user", "content": "hi"}]})
+    sent = backend.last_payload
+    assert sent["_options"]["presence_penalty"] == 1.5 and sent["_options"]["draft_num_predict"] == 1
+    assert sent["temperature"] == 0.1  # the request's own, which the backend lays over _options
+    client.post("/v1/chat/completions", json={"model": "primary_chat", "think": True,
+                                               "messages": [{"role": "user", "content": "hi"}]})
+    assert backend.last_payload["_options"]["temperature"] == 1.0
+    client.app.state.cfg.roles["primary_chat"].model = "qwen3.5:9b"  # one without: nothing added
+    client.post("/v1/chat/completions", json={"model": "primary_chat", "think": False,
+                                               "messages": [{"role": "user", "content": "hi"}]})
+    assert "_options" not in backend.last_payload
+
+
+def test_warm_chat_loads_a_model_with_its_fixed_options(monkeypatch, tmp_path):
+    import asyncio
+
+    from hearth.routes import v1
+
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path))
+    cfg = cfgmod.load()
+    cfg.roles["primary_chat"].model, cfg.roles["primary_chat"].context = "qwen4:35b-a3b", 65536
+    sent = {}
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json):
+            sent.update(json)
+
+    monkeypatch.setattr(v1.httpx, "AsyncClient", FakeClient)
+    asyncio.run(v1._warm_chat(cfg))
+    assert sent["options"] == {"draft_num_predict": 1, "num_batch": 2048, "num_ctx": 65536}
+
+
+def test_a_model_with_fixed_options_always_takes_the_native_path():
+    """Else a request without a context or think would load it with other options."""
+    client, backend = _client()
+    client.app.state.cfg.roles["primary_chat"].model = "qwen4:35b-a3b"
+    client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": [{"role": "user", "content": "hi"}]})
+    assert backend.last_payload["_options"]["num_batch"] == 2048 and backend.last_think is False

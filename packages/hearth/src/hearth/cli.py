@@ -171,7 +171,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         cur = cfg.roles.get("primary_chat")
         if rec and cur and cur.model != rec and not cfg.role_is_remote("primary_chat"):
             print(f"tip: primary_chat = '{cur.model}', but '{rec}' fits your hardware "
-                  f"better (full-GPU speed).\n     apply with:  hearth model install {rec}   (or: hearth setup)", file=sys.stderr)
+                  f"better.\n     apply with:  hearth model install {rec}   (or: hearth setup)", file=sys.stderr)
     except Exception:
         pass
 
@@ -1091,6 +1091,10 @@ def _placement_warnings(cfg, probe=None) -> list[str]:
         for m in loaded:
             size, vram = m.get("size") or 0, m.get("size_vram") or 0
             if size <= 0 or vram >= size:
+                continue
+            # A mixture of experts keeps the experts the GPU has no room for in
+            # system memory by design; only one wholly off the GPU is a fault.
+            if vram > 0 and catalog.splits((m.get("name") or m.get("model") or "").removesuffix(":latest")):
                 continue
             where = ("on the CPU only" if vram <= 0
                      else f"partly on the CPU ({vram * 100 // size}% in GPU memory)")

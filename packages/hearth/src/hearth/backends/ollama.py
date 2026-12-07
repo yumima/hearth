@@ -161,11 +161,12 @@ class OllamaBackend:
         }
         if payload.get("tools"):
             body["tools"] = payload["tools"]
-        opts: dict = {}
-        if payload.get("temperature") is not None:
-            opts["temperature"] = payload["temperature"]
-        if payload.get("top_p") is not None:
-            opts["top_p"] = payload["top_p"]
+        # Hearth's own defaults for the model (routes/v1.py), under what the
+        # request itself sets.
+        opts: dict = dict(payload.get("_options") or {})
+        for name in ("temperature", "top_p", "presence_penalty", "frequency_penalty", "seed"):
+            if payload.get(name) is not None:
+                opts[name] = payload[name]
         if payload.get("max_tokens"):
             opts["num_predict"] = payload["max_tokens"]
         # Per-request context window. Ollama's OpenAI-compatible surface has no

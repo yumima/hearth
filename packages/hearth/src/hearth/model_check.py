@@ -15,6 +15,7 @@ from typing import Callable
 
 import httpx
 
+from . import catalog
 from .catalog import CONTEXT_STEPS, LEAST_CONTEXT
 
 # Below this a chat is too slow to use; the plan then suggests a smaller model.
@@ -50,6 +51,8 @@ class Checker:
         self.base, self.model = base_url.rstrip("/"), model
         self._stopped, self._say = stopped, say
         self._http = httpx.Client(timeout=httpx.Timeout(_TIMEOUT, connect=5.0))
+        # As every request for it will have them: one that differs reloads it.
+        self._options = catalog.options(model)
 
     def close(self) -> None:
         self._http.close()
@@ -66,7 +69,8 @@ class Checker:
     def _chat(self, messages: list[dict], context: int, predict: int, **more) -> dict:
         return self._post("/api/chat", {
             "model": self.model, "messages": messages, "stream": False, "think": False, "keep_alive": "5m",
-            "options": {"num_ctx": context, "num_predict": predict, "temperature": 0, "seed": 7}, **more})
+            "options": {**self._options, "num_ctx": context, "num_predict": predict, "temperature": 0, "seed": 7},
+            **more})
 
     def _chat_any(self, messages: list[dict], context: int, predict: int, **more) -> dict:
         """A model that cannot switch its thinking off refuses the field."""
@@ -77,7 +81,8 @@ class Checker:
                 raise
             return self._post("/api/chat", {
                 "model": self.model, "messages": messages, "stream": False, "keep_alive": "5m",
-                "options": {"num_ctx": context, "num_predict": predict + 600, "temperature": 0, "seed": 7}, **more})
+                "options": {**self._options, "num_ctx": context, "num_predict": predict + 600, "temperature": 0,
+                            "seed": 7}, **more})
 
     # ── loading ──────────────────────────────────────────────────────────────
     def _share(self) -> float:
@@ -92,10 +97,11 @@ class Checker:
         except httpx.HTTPError:
             pass
 
-    def load(self, context: int, on_gpu: bool) -> tuple[int, float, float]:
+    def load(self, context: int, on_gpu: bool, split: bool = False) -> tuple[int, float, float]:
         """(context, share on the GPU, seconds). On a GPU the context is lowered
-        until all of it is there; the least one is kept even if it is not."""
-        steps = [s for s in CONTEXT_STEPS if LEAST_CONTEXT <= s <= context] if on_gpu else [context]
+        until all of it is there; the least one is kept even if it is not. A
+        split model is never all there, by design: its context was sized for it."""
+        steps = [s for s in CONTEXT_STEPS if LEAST_CONTEXT <= s <= context] if on_gpu and not split else [context]
         steps = steps or [context]
         for i, c in enumerate(steps):
             self._say(f"Loading it with room for {c} tokens…")
@@ -163,10 +169,10 @@ class Checker:
         n, t = r.get("eval_count") or 0, (r.get("eval_duration") or 0) / 1e9
         return n / t if t else 0.0
 
-    def run(self, context: int, on_gpu: bool) -> Result:
+    def run(self, context: int, on_gpu: bool, split: bool = False) -> Result:
         res = Result()
         try:
-            res.context, res.gpu_share, res.load_seconds = self.load(context, on_gpu)
+            res.context, res.gpu_share, res.load_seconds = self.load(context, on_gpu, split)
             self._say("Measuring its speed…")
             res.tokens_per_second = round(self._speed(res.context), 1)
             for words, name in self.CHECKS:
