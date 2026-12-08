@@ -40,8 +40,8 @@ from pathlib import Path
 from . import paths
 
 KINDS = ("deny", "ask", "allow")
-ACTIONS = ("run", "edit", "fetch", "search")
-_RULE = re.compile(r"^(run|edit|fetch|search)(?:\((.*)\))?$", re.S)
+ACTIONS = ("run", "edit", "fetch", "search", "mcp")
+_RULE = re.compile(r"^(run|edit|fetch|search|mcp)(?:\((.*)\))?$", re.S)  # mcp(github__*): an MCP server's tools (5.1)
 
 # Commands that read and change nothing: each with the options it may carry (a word not
 # listed, or a bundle of short options with one not listed, makes it a command that asks).
@@ -148,6 +148,8 @@ def matches(rule: str, action: str, target: str, kind: str = "allow") -> bool:
         host = target.lower().rsplit("@", 1)[-1].split(":")[0].strip("[]")
         want = spec.lower().removeprefix("domain:").split(":")[0]
         return host == want or host.endswith("." + want)
+    if action == "mcp":
+        return fnmatch.fnmatchcase(target, spec)
     return action == "search"
 
 

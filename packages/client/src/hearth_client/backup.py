@@ -65,7 +65,7 @@ def _config_without_keys() -> bytes | None:
     return yaml.safe_dump(data, sort_keys=False).encode()
 
 
-_KEPT = {"projects", "images"}
+_KEPT = {"projects", "images", "memory.md"}
 
 
 def _restorable(name: str) -> bool:
@@ -108,6 +108,8 @@ def make(dest: Path) -> Path:
             for sub in ("projects", "images"):
                 if (src / sub).is_dir():
                     tar.add(src / sub, arcname=f"data/{sub}")
+            if (src / "memory.md").is_file():  # (5.2)
+                tar.add(src / "memory.md", arcname="data/memory.md")
             if (cfg := _config_without_keys()) is not None:
                 add_bytes("config.yaml", cfg)
         os.chmod(tmp, 0o600)

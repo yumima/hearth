@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import sqlite3
 import time
 import urllib.parse
@@ -41,7 +42,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import __version__, prompts
 from . import backup
 from . import config as cfgmod
-from . import projects, taint, tutor
+from . import memory, projects, taint, tutor
 
 MAX_TOOL_ROUNDS = 8
 _STOP = object()  # sentinel: tell the host runner to stop
@@ -158,11 +159,35 @@ def _csp(html: str) -> str:
             "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+MEMORY_MODULE = "hearth_client.mcp_servers.memory"
+_NO_TOOLS = re.compile(r"does not support tools|tools? (are|is) not supported|no tool support", re.I)
+
+
+def _servers(cfg: cfgmod.Config) -> dict:
+    """The configured servers, and the window's own memory server (5.2) when
+    memory is on (not written to the config: it comes and goes with the switch)."""
+    servers = dict(cfg.mcp_servers)
+    if not cfg.memory:  # (off is off: a server of the person's that runs it, too)
+        return {n: sc for n, sc in servers.items() if MEMORY_MODULE not in (sc.args or [])}
+    if not any(MEMORY_MODULE in (sc.args or []) for sc in servers.values()):
+        from .mcp_host import ServerConfig
+        name = next(n for n in ("memory", "hearth_memory", *(f"hearth_memory{i}" for i in range(2, 99))) if n not in servers)
+        # (forget asks: one word can match many facts)
+        servers[name] = ServerConfig(command=sys.executable, args=["-m", MEMORY_MODULE],
+                                     auto_approve=["search_past_chats", "recall", "remember"], ask=["forget"])
+    return servers
+
+
+def _memory_servers(cfg: cfgmod.Config) -> set[str]:
+    return {n for n, sc in _servers(cfg).items() if MEMORY_MODULE in (sc.args or [])}
+
+
 def _build_host(cfg: cfgmod.Config):
-    if not cfg.mcp_servers:
+    servers = _servers(cfg)
+    if not servers:
         return None
     from .mcp_host import MCPHost
-    return MCPHost(cfg.mcp_servers)
+    return MCPHost(servers)
 
 
 # ── attachments: server-side document → text extraction ───────────────────────
@@ -290,8 +315,11 @@ def _open_chats_db() -> sqlite3.Connection:
             last = rows[-1][0]
             con.commit()
     con.create_function("hfold", 1, lambda s: _fold(s) if isinstance(s, str) else s, deterministic=True)
-    if "custom_title" not in {r[1] for r in con.execute("PRAGMA table_info(conversations)")}:  # 4.4: renamed
+    conv_cols = {r[1] for r in con.execute("PRAGMA table_info(conversations)")}
+    if "custom_title" not in conv_cols:  # 4.4: renamed
         con.execute("ALTER TABLE conversations ADD COLUMN custom_title INTEGER DEFAULT 0")
+    if "pinned" not in conv_cols:  # 4.16: kept at the top
+        con.execute("ALTER TABLE conversations ADD COLUMN pinned INTEGER DEFAULT 0")
     projects.ensure_schema(con)  # 3.7: projects, conversations.project_id
     # Language tutor: student profile, spaced-repetition items, lesson history.
     tutor.ensure_schema(con)
@@ -595,6 +623,55 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         await asyncio.to_thread(cfgmod.save, app.state.cfg)
         return JSONResponse({"ok": True, "instructions": app.state.cfg.instructions})
 
+    @app.get("/api/memory")
+    async def get_memory() -> dict:
+        """What the window remembers (5.2): the file, and whether memory is on."""
+        return {"enabled": app.state.cfg.memory, "text": await asyncio.to_thread(memory.read),
+                "max": memory.MAX_CHARS}
+
+    @app.put("/api/memory")
+    async def put_memory(request: Request) -> JSONResponse:
+        """{"text": …} the file as the person edits it; {"enabled": bool} memory on or off."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
+        if "text" in body and (not isinstance(body["text"], str) or len(body["text"]) > memory.MAX_CHARS):
+            return JSONResponse({"error": f"text, {memory.MAX_CHARS} characters at most"}, status_code=400)
+        if "enabled" in body and not isinstance(body["enabled"], bool):
+            return JSONResponse({"error": "enabled is true or false"}, status_code=400)
+        if "text" in body:
+            await asyncio.to_thread(memory.write, body["text"])
+        if "enabled" in body:
+            if body["enabled"] != app.state.cfg.memory:
+                app.state.cfg.memory = body["enabled"]
+                await asyncio.to_thread(cfgmod.save, app.state.cfg)
+                await _reload(app)  # (its tools come or go)
+        return JSONResponse({"ok": True, "enabled": app.state.cfg.memory, "text": await asyncio.to_thread(memory.read)})
+
+    @app.get("/api/commands")
+    async def api_commands() -> dict:
+        """Your own slash commands (4.21): ~/.hearth/commands/*.md, as the terminal has them."""
+        from . import slash
+        got = await asyncio.to_thread(slash.load, None)
+        return {"commands": [{"name": n, "description": c["description"], "hint": c["hint"]} for n, c in sorted(got.items())]}
+
+    @app.post("/api/commands/expand")
+    async def api_commands_expand(request: Request) -> JSONResponse:
+        from . import slash
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
+        line = body.get("line") if isinstance(body, dict) else None
+        if not isinstance(line, str):
+            return JSONResponse({"error": "a line is needed"}, status_code=400)
+        text = slash.expand(line, await asyncio.to_thread(slash.load, None))
+        return JSONResponse({"text": text} if text is not None else {"error": "no such command"},
+                            status_code=200 if text is not None else 404)
+
     @app.get("/api/servers")
     async def api_servers() -> dict:
         c = app.state.cfg
@@ -732,37 +809,52 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if not q:
                 return [(*r, None) for r in con.execute(
                     "SELECT c.id, c.title, c.updated, "
-                    "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id "
-                    "FROM conversations c WHERE 1" + only + " ORDER BY c.updated DESC", arg).fetchall()]
+                    "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id, c.pinned "
+                    "FROM conversations c WHERE 1" + only + " ORDER BY c.pinned DESC, c.updated DESC", arg).fetchall()]
             rows = con.execute(
                 "SELECT c.id, c.title, c.updated, "
-                "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id, "
+                "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id, c.pinned, "
                 "(SELECT m.content FROM messages m WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\' "
                 " ORDER BY m.seq LIMIT 1) "
                 "FROM conversations c WHERE (hfold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
-                "WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\'))" + only + " ORDER BY c.updated DESC LIMIT 200",
+                "WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\'))" + only + " ORDER BY c.pinned DESC, c.updated DESC LIMIT 200",
                 (like, like, like, *arg)).fetchall()
-            return [(*r[:5], _snippet(r[5], q)) for r in rows]
+            return [(*r[:6], _snippet(r[6], q)) for r in rows]
 
         async with app.state.db_lock:
             rows = await asyncio.to_thread(_read)
         return JSONResponse({"chats": [
             {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3], "project": r[4],
-             **({"match": r[5]} if r[5] else {})} for r in rows]})
+             **({"pinned": True} if r[5] else {}), **({"match": r[6]} if r[6] else {})} for r in rows]})
 
     @app.patch("/api/chats/{cid}")
     async def rename_chat(cid: str, request: Request) -> JSONResponse:
         """A title the user gives (4.4): kept from then on, not replaced by one
-        made from the first message."""
+        made from the first message. Or {"pinned": bool} (4.16)."""
         try:
             body = await request.json()
         except ValueError:
             return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
-        title = body.get("title") if isinstance(body, dict) else None
+        body = body if isinstance(body, dict) else {}
+        con = _db()
+        if "pinned" in body and "title" in body:
+            return JSONResponse({"error": "rename or pin, one at a time"}, status_code=400)
+        if "pinned" in body:
+            if not isinstance(body["pinned"], bool):
+                return JSONResponse({"error": "pinned is true or false"}, status_code=400)
+
+            def _pin():
+                n = con.execute("UPDATE conversations SET pinned=? WHERE id=?", (int(body["pinned"]), cid)).rowcount
+                con.commit()
+                return n
+            async with app.state.db_lock:
+                n = await asyncio.to_thread(_pin)
+            return JSONResponse({"ok": True, "pinned": body["pinned"]} if n else {"error": "not found"},
+                                status_code=200 if n else 404)
+        title = body.get("title")
         if not isinstance(title, str) or not title.strip():
             return JSONResponse({"error": "a title is needed"}, status_code=400)
         title = " ".join(title.split())[:120]
-        con = _db()
 
         def _write():
             n = con.execute("UPDATE conversations SET title=?, custom_title=1 WHERE id=?", (title, cid)).rowcount
@@ -1378,7 +1470,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         host = app.state.host
         messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
         base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools",
-                                                           "user_instructions", "tools_off")}  # (approve_tools: pre-4.9 pages; ignored)
+                                                           "user_instructions", "tools_off", "style", "style_text", "chat_id")}  # (approve_tools: pre-4.9 pages; ignored)
         # 3.12: a chat that has read untrusted content (tool output, earlier or now)
         # holds MCP actions with side effects until the user allows them by name
         def _untrusted(name: str) -> bool:  # what brings others' words in: the web, reads (not the user's own index)
@@ -1415,6 +1507,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         off = body.get("tools_off")  # (4.15: this chat's own: servers it goes without)
         if isinstance(off, list):
             without = set(without) | {s for s in off if isinstance(s, str) and s in app.state.cfg.mcp_servers}
+        this_chat = body.get("chat_id") if isinstance(body.get("chat_id"), str) else ""
+        if body.get("user_instructions") is False:  # (a lesson: no memory, its note nor its tools, 5.2)
+            without = set(without) | _memory_servers(app.state.cfg)
         tools = (host.openai_tools(without) or None) if (host and host.has_tools()) else None
         # A chat with no system prompt of its own gets hearth's (or the configured
         # one); then the history is held to its share of the model's context, in
@@ -1426,6 +1521,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         messages = prompts.with_system(messages, app.state.cfg.system_prompt)
         if body.get("user_instructions") is not False:  # (4.10; a lesson's tutor prompt goes without them)
             messages = projects.with_user_instructions(messages, app.state.cfg.instructions)
+            messages = prompts.with_style(messages, body.get("style"), body.get("style_text"))  # (4.16)
+            if app.state.cfg.memory:  # (5.2) what it remembers about the person
+                messages = await asyncio.to_thread(memory.with_memory, messages)
         messages = projects.with_instructions(messages, project)  # (3.7)
         ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
         budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
@@ -1438,6 +1536,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
 
         async def gen():
+            nonlocal tools  # (a model that takes no tools: dropped for the rest of the turn)
             # 4.15: how full the model's context is, before this turn's answer (an estimate)
             yield f"data: {json.dumps({'hearth_context': {'used': used, 'limit': ctx or 0, 'budget': budget, 'trimmed': dropped, 'model': base.get('model')}})}\n\n".encode()
             if dropped:
@@ -1533,6 +1632,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             for tc in (delta.get("tool_calls") or []):
                                 _accumulate_tool_call(tcs, tc)
                     except _BackendError as e:
+                        if tools and not content and not tcs and _NO_TOOLS.search(str(e)):  # (a model that takes none:
+                            tools = None                                                 #  the round again, without)
+                            continue
                         yield _err_frame(str(e))
                         return
                     except httpx.HTTPError as e:
@@ -1551,6 +1653,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                     for call in calls:
                         name = (call.get("function") or {}).get("name", "")
                         args, bad = _call_args((call.get("function") or {}).get("arguments"))
+                        if not bad and name.endswith("__search_past_chats") and name.split("__")[0] in _memory_servers(app.state.cfg):
+                            args = {**args, "exclude": this_chat}  # (5.2: "earlier" chats, not this one)
                         cid = call.get("id", "")
                         todo.append((cid, name, args, bad))
                         yield _tool_frame("call", cid, name, {"arguments": args})

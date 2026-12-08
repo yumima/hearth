@@ -24,6 +24,11 @@ import re
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 WEB_TOOLS = frozenset({"web_search", "web_fetch"})
+
+
+def untrusted_tool(name: str) -> bool:
+    """A tool whose results come from outside: the web, or an MCP server (5.1)."""
+    return name in WEB_TOOLS or name.startswith("mcp__") or name == "mcp_resource"
 _URL = re.compile(r"https?://[^\s<>\"'`\]}]+", re.I)
 # hearth's own replies that repeat what the model asked for: not "written out" by anyone else
 _OWN = ("NOT FETCHED:", "DENIED", "HELD:", "ERROR", "not run")

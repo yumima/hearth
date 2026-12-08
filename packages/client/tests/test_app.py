@@ -1091,3 +1091,122 @@ def test_a_chat_can_go_without_a_tool_server_and_is_told_its_context_and_model(t
     c.put("/api/chats/m1", json={"title": "t", "messages": [{"role": "user", "content": "hi"},
                                                            {"role": "assistant", "content": "ok", "model": "qwen4:35b-a3b"}]})
     assert c.get("/api/chats/m1").json()["messages"][1]["model"] == "qwen4:35b-a3b"
+
+
+def test_pinned_chats_come_first_and_a_style_reaches_the_model(tmp_path, monkeypatch):
+    """4.16."""
+    import json
+    from hearth_client import app as appmod
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    sent = []
+
+    async def fake_stream(prov, req, client=None):
+        sent.append(req)
+        yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    c = TestClient(create_app(cfgmod.Config(auto_retrieve=False)), base_url="http://localhost")
+    for cid in ("a", "b", "c"):
+        c.put(f"/api/chats/{cid}", json={"title": cid, "messages": [{"role": "user", "content": cid}]})
+    assert c.patch("/api/chats/a", json={"pinned": True}).json()["pinned"] is True
+    assert c.patch("/api/chats/a", json={"pinned": "yes"}).status_code == 400
+    got = c.get("/api/chats").json()["chats"]
+    assert got[0]["id"] == "a" and got[0]["pinned"] and "pinned" not in got[1]
+    assert c.get("/api/chats", params={"q": "b"}).json()["chats"][0]["id"] == "b"
+    assert [x["id"] for x in c.get("/api/chats", params={"q": "a"}).json()["chats"]][:1] == ["a"]
+    assert c.patch("/api/chats/a", json={"pinned": False, "title": "x"}).status_code == 400
+    c.post("/api/chat", json={"model": "m", "style": "concise", "messages": [{"role": "user", "content": "hi"}]})
+    c.post("/api/chat", json={"model": "m", "style": "custom", "style_text": "Talk like a pirate.",
+                              "messages": [{"role": "user", "content": "hi"}]})
+    c.post("/api/chat", json={"model": "m", "style": "nonsense", "messages": [{"role": "user", "content": "hi"}]})
+    sys_ = [[m["content"] for m in r["messages"] if m["role"] == "system"] for r in sent]
+    assert any("concise" in t for t in sys_[0]) and any("pirate" in t for t in sys_[1])
+    assert not any("Style for this chat" in t for t in sys_[2]) and "style" not in sent[0]
+
+
+def test_your_own_slash_commands_are_listed_and_expanded(tmp_path, monkeypatch):
+    """4.21."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    d = tmp_path / ".hearth" / "commands"
+    d.mkdir(parents=True)
+    (d / "tldr.md").write_text("---\ndescription: Short summary\n---\nSummarise in 3 bullets: $ARGUMENTS")
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    assert c.get("/api/commands").json()["commands"] == [{"name": "tldr", "description": "Short summary", "hint": ""}]
+    assert c.post("/api/commands/expand", json={"line": "/tldr this page"}).json()["text"] == "Summarise in 3 bullets: this page"
+    assert c.post("/api/commands/expand", json={"line": "/nope"}).status_code == 404
+
+
+def test_memory_is_kept_put_in_chats_searched_and_switched_off(tmp_path, monkeypatch):
+    """5.2."""
+    import json
+    from hearth_client import app as appmod
+    from hearth_client import memory
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    sent = []
+
+    async def fake_stream(prov, req, client=None):
+        sent.append(req)
+        yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    assert memory.remember("Prefers metric units") == "Remembered: Prefers metric units"
+    assert memory.remember("prefers METRIC units") == "Already remembered."
+    assert memory.remember("Has a cat named Miso").startswith("Remembered")
+    assert memory.forget("cat") == "Forgot: Has a cat named Miso" and memory.facts() == ["Prefers metric units"]
+    assert memory.forget("a").startswith("Say what")
+    for f in ("Likes tea", "Likes jazz", "Likes rain", "Likes cats"):
+        memory.remember(f)
+    assert memory.forget("likes").startswith("That matches 4")
+    for f in ("tea", "jazz", "rain", "cats"):
+        memory.forget(f"likes {f}")
+    cfg = cfgmod.Config(auto_retrieve=False)
+    c = TestClient(create_app(cfg), base_url="http://localhost")
+    assert c.get("/api/memory").json()["text"] == "- Prefers metric units\n"
+    c.post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    assert any("Prefers metric units" in m["content"] for m in sent[0]["messages"] if m["role"] == "system")
+    c.post("/api/chat", json={"model": "m", "user_instructions": False, "messages": [{"role": "user", "content": "hi"}]})
+    assert not any("metric" in str(m["content"]) for m in sent[1]["messages"])  # (a lesson goes without it)
+    c.put("/api/chats/k1", json={"title": "Trip", "messages": [{"role": "user", "content": "We fly to Lisbon in May"}]})
+    c.put("/api/chats/k2", json={"title": "Other", "messages": [{"role": "user", "content": "Paris maybe"}]})
+    got = memory.search_past_chats("lisbon may")
+    assert [g["id"] for g in got] == ["k1"] and "lisbon" in got[0]["snippets"][0]
+    assert memory.search_past_chats("lisbon", exclude="k1") == []
+    c.delete("/api/chats/k1")
+    assert memory.search_past_chats("lisbon") == []  # (deleted: gone from memory's search too)
+    assert c.put("/api/memory", json={"text": "- Lives in Porto\n"}).json()["text"] == "- Lives in Porto\n"
+    assert c.put("/api/memory", json={"enabled": False}).json()["enabled"] is False
+    assert cfgmod.load().memory is False
+    c.post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    assert not any("Porto" in str(m["content"]) for m in sent[2]["messages"])
+    assert appmod._servers(cfgmod.Config()).get("memory") is not None and not appmod._servers(cfgmod.Config(memory=False))
+    from hearth_client.mcp_host import ServerConfig
+    both = cfgmod.Config(mcp_servers={"memory": ServerConfig(command="x"), "hearth_memory": ServerConfig(command="y")})
+    assert appmod._memory_servers(both) == {"hearth_memory2"}
+    assert c.put("/api/memory", json={"text": "- x\n", "enabled": "no"}).status_code == 400
+    assert memory.read() == "- Lives in Porto\n"  # (nothing half-done)
+
+
+def test_a_model_that_takes_no_tools_is_asked_again_without(tmp_path, monkeypatch):
+    """5.2: memory's tools are on every chat; a vision model without tool calling still answers."""
+    import json
+    from hearth_client import app as appmod
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    seen = []
+
+    async def fake_stream(prov, req, client=None):
+        seen.append(bool(req.get("tools")))
+        if req.get("tools"):
+            raise appmod._BackendError('backend 400: {"error": "llava does not support tools"}')
+        yield json.dumps({"choices": [{"delta": {"content": "a cat"}, "finish_reason": "stop"}]})
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+
+    class Host:
+        def has_tools(self):
+            return True
+
+        def openai_tools(self, without=frozenset()):
+            return [{"type": "function", "function": {"name": "memory__recall"}}]
+    app = create_app(cfgmod.Config(auto_retrieve=False))
+    app.state.host = Host()
+    r = TestClient(app, base_url="http://localhost").post("/api/chat", json={
+        "model": "m", "messages": [{"role": "user", "content": "what is this"}]})
+    assert seen == [True, False] and b"a cat" in r.content and b"does not support" not in r.content

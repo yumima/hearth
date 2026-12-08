@@ -31,6 +31,9 @@ from . import __version__
 from . import config as cfgmod
 from . import catalog, hardware, ollama_supervisor, paths, procs, toolloop
 from .background import gateway_identity as _gateway_identity
+from . import mdterm
+from . import slash
+from . import term
 from .term import ask
 from .code_agent import MODES
 
@@ -894,6 +897,11 @@ _CODE_HELP = """\
   /sandbox [on|off]         where the agent's commands run: confined (no network, writes in the project)
   /effort [low|high|deep [n]]  thinking: low (default), high, or deep: n tries (2-4), the tests choose
   /hooks                    the hooks set (~/.hearth/agent/hooks.json; a project's, once approved)
+  /paste          a picture from the clipboard, with your next request
+  /context        how full the context is, and with what   /stats  tokens, time, tool calls
+  /init           write (or bring up to date) the project's AGENTS.md
+  /memory [edit|clear]  the agent's notes for this project, kept between sessions
+  @path  !cmd     a file/folder/picture in the request · run a shell line (Esc stops a task)
   /help  /exit    (Ctrl-C ends the task, not the session)
 just type a request — the agent greps, reads, edits, runs shell and searches
 the web to do it. non-interactive:  hearth -p "fix the failing test"
@@ -905,10 +913,9 @@ _SWITCH = -1  # from one interactive mode to the other
 def _modes(mode: str, args: argparse.Namespace) -> int:
     """The terminal's two modes: the coding agent (plain `hearth`), and the chat.
     Each keeps its conversation while the other is used."""
-    try:
-        import readline  # noqa: F401  (line editing and history; not on Windows)
-    except ImportError:
-        pass
+    # (4.19) history across sessions, Tab completion, bracketed paste
+    term.setup(re.findall(r"^\s+(/[a-z]+)", _CHAT_HELP + "\n" + _CODE_HELP, re.M) + ["/paste", "/thinking"]
+               + [f"/{n}" for n in slash.load(os.getcwd() if _trusted(Path.cwd()) is None else None)])  # (4.21: yours too)
     args.models = {mode: args.model}  # the one asked for is for the mode it was started in
     other = {"chat": "code", "code": "chat"}
     came_from = None
@@ -986,12 +993,48 @@ def cmd_code(args: argparse.Namespace) -> int:
     return _modes("code", args)
 
 
+STDIN_MAX = 400_000  # characters of piped material taken in
+STDIN_WAIT = 5.0     # seconds for the first of it
+
+
+def _with_stdin(prompt: str, stdin) -> tuple[str, str | None]:
+    """The task with what was piped in: after it, marked as material (its URLs
+    aren't the person's words). `-p -` takes the task itself from the pipe.
+    Returns (task, why it can't be had)."""
+    if stdin is None or stdin.isatty():
+        return ("", "-p - needs the task piped in") if prompt == "-" else (prompt, None)
+    try:  # (a pipe nobody writes to or closes, as a program may leave it: not waited on for ever)
+        import select
+        if not select.select([stdin], [], [], STDIN_WAIT)[0]:
+            return ("", f"nothing was piped in within {STDIN_WAIT:.0f} s") if prompt == "-" else (prompt, None)
+    except (OSError, ValueError, TypeError):
+        pass  # (not a file that select takes: read as before)
+    try:
+        data = stdin.read(STDIN_MAX + 1)
+    except UnicodeDecodeError as e:
+        return prompt, f"what was piped in isn't text: {e}"
+    except OSError:  # (no stdin to read: closed, or taken by a test runner) — nothing was piped
+        return ("", "-p - needs the task piped in") if prompt == "-" else (prompt, None)
+    cut = len(data) > STDIN_MAX
+    data = data[:STDIN_MAX]
+    if prompt == "-":
+        return (data.strip(), None) if data.strip() else ("", "nothing was piped in to be the task")
+    if not data.strip():
+        return prompt, None
+    return (f'{prompt}\n\n<file path="stdin">\n{term.material(data.rstrip())}' + ("\n… (cut here)" if cut else "") + "\n</file>"), None
+
+
 def _code_mode(args: argparse.Namespace) -> int:
     root = Path(getattr(args, "path", None) or ".").resolve()
     if not root.is_dir():
         print(f"not a directory: {root}", file=sys.stderr)
         return 2
     prompt = getattr(args, "prompt", None)
+    if prompt is not None:  # (4.22) what is piped in is the task's material: git diff | hearth -p "review"
+        prompt, why = _with_stdin(prompt, sys.stdin)
+        if why:
+            print(f"hearth: {why}", file=sys.stderr)
+            return 2
     if not prompt and not (sys.stdin and sys.stdin.isatty()):
         print('hearth asks before it changes something, and there is nobody here to ask. '
               'For one task without asking: hearth -p "…"', file=sys.stderr)
@@ -1061,10 +1104,15 @@ def _code_mode(args: argparse.Namespace) -> int:
             agent.mode = args.mode
         if getattr(args, "effort", None):
             agent.set_effort(args.effort)
-        out = agent.ask(prompt, images) if images else agent.ask(prompt)
+        try:
+            out = agent.ask(prompt, images) if images else agent.ask(prompt)
+        except KeyboardInterrupt:
+            return 130
+        if getattr(agent, "interrupted", False):
+            return 130
         if args.quiet and out and fmt == "text":
             print(out)
-        return 0 if out else 1
+        return 0 if out else 1  # (4.22: 0 done · 1 no answer · 2 wrong use · 130 stopped)
 
     agent = getattr(args, "agent", None)
     resume = getattr(args, "resume", None)
@@ -1099,11 +1147,68 @@ def _code_mode(args: argparse.Namespace) -> int:
           f"{' · AUTO-APPROVE' if agent.auto else ''} · /help · /exit{reset}")
     while True:
         try:
-            user = ask(f"\n{bold}hearth>{reset} ").strip()
+            user = term.ask_turn(f"\n{bold}hearth>{reset} ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
         if not user:
+            continue
+        if user.startswith("!") and len(user) > 1:  # (4.19) a shell line, the person's own; the deny rules still hold
+            cmd = user[1:].strip()
+            rules = getattr(agent, "rules", None)  # (in the agent core: its rules are read here too)
+            if rules is None:
+                from . import permissions
+                rules = permissions.Rules.load(Path(agent.root))
+            if rules.decide("run", cmd)[0] == "deny":
+                print(f"{dim}(refused by your deny rules: /rules){reset}")
+                continue
+            from . import sandbox
+            if sandbox.active():  # (as the agent's own commands run: confined)
+                rc, out = term.run_bang(sandbox.wrap(cmd, Path(agent.root)), agent.root, env=sandbox.env())
+            else:
+                rc, out = term.run_bang(cmd, agent.root)
+            try:
+                agent.add_context(term.bang_note(cmd, rc, out), said=False)
+            except ValueError as e:
+                print(f"{dim}(the output couldn't be added: {e}){reset}")
+                continue
+            print(f"{dim}(exit {rc} · the output goes with your next request){reset}")
+            continue
+        if user == "/memory" or user.startswith("/memory "):  # (5.2) the notes kept for this project
+            from .code_agent import project_memory, project_memory_path
+            p, arg = project_memory_path(Path(agent.root)), user[len("/memory"):].strip()
+            if arg == "edit":
+                p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if not p.exists():
+                    paths.write_private(p, "")
+                editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("nano" if shutil.which("nano") else "vi")
+                subprocess.run([*shlex.split(editor), str(p)])
+                print(f"{dim}(the notes go with the next session here){reset}")
+            elif arg == "clear":
+                p.unlink(missing_ok=True)
+                print(f"{dim}(cleared){reset}")
+            else:
+                text = project_memory(Path(agent.root)).strip()
+                print(f"{dim}{text or '(no notes for this project yet)'}\n— {p} · /memory edit · /memory clear{reset}")
+            continue
+        if user in ("/context", "/stats", "/init"):  # (4.20)
+            from . import termstatus as ts
+            st = ts.stats_of(agent)
+            if user == "/context":
+                window = _context_window(agent.model)
+                c = ts.context(getattr(agent, "messages", None), window, st.last_prompt)
+                print(dim + "\n".join(ts.context_lines(c)) + reset)
+                continue
+            if user == "/stats":
+                print(dim + "\n".join(ts.stats_of(agent).lines()) + reset)
+                continue
+            user = ts.init_prompt(agent.root)  # (/init: a request like any other, its writes approved as usual)
+            print(f"{dim}(looking over the project to write AGENTS.md){reset}")
+        if user == "/paste":
+            img = term.clipboard_image()
+            if img:
+                pending_images.append(img)
+            print(f"{dim}({'the picture goes with your next request' if img else 'no picture on the clipboard'}){reset}")
             continue
         if user == "/chat":
             args.models["code"] = agent.model
@@ -1112,6 +1217,8 @@ def _code_mode(args: argparse.Namespace) -> int:
             break
         if user in ("/help", "/?"):
             print(_CODE_HELP.format(dim=dim, reset=reset))
+            if (mine := slash.help_lines(slash.load(agent.root if _trusted(Path(agent.root)) is None else None))):
+                print(f"{dim}your commands (.hearth/commands, ~/.hearth/commands):\n" + "\n".join(mine) + reset)
             continue
         if user == "/image" or user.startswith("/image "):
             arg = user[len("/image"):].strip()
@@ -1235,12 +1342,39 @@ def _code_mode(args: argparse.Namespace) -> int:
             except (OSError, ValueError) as e:
                 print(f"{dim}(add failed: {e}){reset}")
             continue
-        if user.startswith("/"):
+        if (custom := slash.expand(user, slash.load(agent.root if _trusted(Path(agent.root)) is None else None))) is not None:  # (4.21) yours; a project's only where you trust it
+            user = custom
+        elif user.startswith("/"):
             print(f"{dim}(unknown command {user.split()[0]!r} — /help){reset}")
             continue
-        agent.ask(user, pending_images) if pending_images else agent.ask(user)
+        user, at_images, notes = term.expand_at(user, agent.root)  # (4.19) @file, @folder, @picture
+        if notes:
+            print(f"{dim}(with {', '.join(notes)}){reset}")
+        pending_images += at_images
+        from . import termstatus as ts
+        st = ts.stats_of(agent)
+        st.begin()
+        try:
+            with term.esc_stops():
+                agent.ask(user, pending_images) if pending_images else agent.ask(user)
+        except KeyboardInterrupt:  # (an Esc or Ctrl-C just as it ended: the session goes on)
+            print()
+        finally:
+            st.end()
         pending_images = []
+        if sys.stdout.isatty() and not getattr(args, "no_status", False):  # (4.20) where things stand, under the answer
+            window = _context_window(agent.model)
+            share = ts.context(getattr(agent, "messages", None), window, st.last_prompt)["share"] if window else None
+            print(f"{dim}{ts.status_line(agent.model, share, getattr(agent, 'mode', None), agent.root)}{reset}")
     return 0
+
+
+def _context_window(model: str) -> int:
+    from .code_agent import _context_budget
+    try:
+        return _context_budget(model)
+    except Exception:  # noqa: BLE001 (not known: said so)
+        return 0
 
 
 def cmd_comfyui_guard(args: argparse.Namespace) -> int:
@@ -1475,6 +1609,10 @@ _CHAT_HELP = """\
   /think on|off       deep-think (off = fast lane: fast_chat)
   /research [heavy|off] research mode: plan, look into each angle, check quotes, write
   /show               toggle full reasoning vs the compact spinner
+  /paste              a picture from the clipboard, with your next message
+  /context  /stats    how full the context is · tokens, time and turns so far
+  @path  !command     a file/folder/picture in the message · run a shell line
+  /thinking           read the last answer's thinking
   /system [text]      show, or set, the system prompt
   /status             model, deep-think, gateway health, turn count
   /retry              regenerate the last reply
@@ -1521,6 +1659,12 @@ def _chat_mode(args: argparse.Namespace) -> int:
     print(f"{dim}hearth chat — model {model} · deep-think {'on' if think_on else 'off'} · "
           f"/help for commands · /exit to quit{reset}")
     history: list[dict] = getattr(args, "history", [])
+    last_thought = ""  # (4.18: /thinking)
+    shell_notes: list[str] = []  # (4.19: !command output, for the next message)
+    from .termstatus import Stats
+    chat_stats = Stats()  # (4.20)
+    chat_images: list[str] = []
+    retry_content = None
     if not history:  # hearth's own unless --system gives another ("none": no system prompt)
         from . import prompts
         text = getattr(args, "system", None)
@@ -1530,11 +1674,22 @@ def _chat_mode(args: argparse.Namespace) -> int:
 
     while True:
         try:
-            user = ask(f"\n{bold}you>{reset} ").strip()
+            user = term.ask_turn(f"\n{bold}you>{reset} ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
         if not user:
+            continue
+        if user.startswith("!") and len(user) > 1:  # (4.19) a shell line, the person's own
+            rc, out = term.run_bang(user[1:].strip(), os.getcwd())
+            shell_notes.append(term.bang_note(user[1:].strip(), rc, out))
+            print(f"{dim}(exit {rc} · the output goes with your next message){reset}")
+            continue
+        if user == "/paste":
+            img = term.clipboard_image()
+            if img:
+                chat_images.append(img)
+            print(f"{dim}({'the picture goes with your next message' if img else 'no picture on the clipboard'}){reset}")
             continue
         if user == "/code":
             args.history, args.models["chat"], args.chat_settings = history, model, (think_on, show_think)
@@ -1543,8 +1698,22 @@ def _chat_mode(args: argparse.Namespace) -> int:
             break
         if user in ("/help", "/?", "/commands"):
             print(_CHAT_HELP.format(dim=dim, reset=reset))
+            if (mine := slash.help_lines(slash.load(os.getcwd() if _trusted(Path.cwd()) is None else None))):
+                print(f"{dim}your commands (.hearth/commands, ~/.hearth/commands):\n" + "\n".join(mine) + reset)
+            continue
+        if user in ("/context", "/stats"):  # (4.20)
+            from . import termstatus as ts
+            if user == "/context":
+                c = ts.context(history, _context_window(model if think_on else "fast_chat"))
+                print(dim + "\n".join(ts.context_lines(c)) + reset)
+            else:
+                print(dim + "\n".join(chat_stats.lines()) + reset)
+            continue
+        if user in ("/thinking", "/thoughts"):  # 4.18: the last answer's thinking, shown when asked
+            print(f"{dim}{mdterm.clean(last_thought).strip() or '(no thinking for the last answer)'}{reset}")
             continue
         if user == "/clear":
+            last_thought = ""
             history = [h for h in history if h["role"] == "system"]
             sys.stdout.write("\033[H\033[2J\033[3J")  # home + clear screen + scrollback
             sys.stdout.flush()
@@ -1645,7 +1814,8 @@ def _chat_mode(args: argparse.Namespace) -> int:
             path = user[len("/save"):].strip() or "hearth-chat.md"
             try:
                 kept = [h for h in history if h["role"] in ("system", "user", "assistant") and h.get("content")]
-                body = "\n".join(f"### {h['role']}\n\n{h['content']}\n" for h in kept)
+                body = "\n".join(f"### {h['role']}\n\n" + (h["content"] if isinstance(h["content"], str) else " ".join(
+                    p.get("text", "[image]") for p in h["content"] if isinstance(p, dict))) + "\n" for h in kept)
                 Path(path).write_text(body, encoding="utf-8")
                 print(f"{dim}(saved {len(kept)} messages → {path}){reset}")
             except OSError as e:
@@ -1666,11 +1836,26 @@ def _chat_mode(args: argparse.Namespace) -> int:
                 print(f"{dim}(nothing to retry){reset}")
                 continue
             user = last_user
+            retry_content = last_user  # (4.19: sent again as it was, its @files and pictures already in it)
+        elif (custom := slash.expand(user, slash.load(os.getcwd() if _trusted(Path.cwd()) is None else None))) is not None:  # (4.21)
+            user = custom
         elif user.startswith("/"):
             print(f"{dim}(unknown command {user.split()[0]!r} — /help for the list){reset}")
             continue
 
-        history.append({"role": "user", "content": user})
+        if retry_content is not None:
+            history.append({"role": "user", "content": retry_content})
+            retry_content = None
+        else:
+            text, at_images, notes = term.expand_at(user, os.getcwd())  # (4.19)
+            if notes:
+                print(f"{dim}(with {', '.join(notes)}){reset}")
+            if shell_notes:
+                text = "\n\n".join(shell_notes) + "\n\n" + text
+            imgs = chat_images + at_images
+            history.append({"role": "user", "content": [{"type": "text", "text": text}] + [
+                {"type": "image_url", "image_url": {"url": u}} for u in imgs] if imgs else text})
+            shell_notes, chat_images = [], []
         reply = ""
         steps: list[dict] = []  # the engine's searches and fetches this turn, condensed (3.1)
         found: dict[int, dict] = {}  # its numbered sources (3.2)
@@ -1678,6 +1863,8 @@ def _chat_mode(args: argparse.Namespace) -> int:
         asked: dict[str, dict] = {}
         err = None
         answered = False        # have we printed any answer content yet?
+        md = mdterm.Stream()    # 4.18: the answer drawn as markdown (as it came, into a pipe)
+        thought = ""            # this answer's thinking, for /thinking
         think_start = None      # monotonic clock when the first reasoning token arrived
         think_tokens = 0
         # Deep-think on → the selected model on the default path (Qwen3 reasons
@@ -1685,9 +1872,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
         # `think` field tells the gateway to use Ollama's native API, the only
         # surface that can actually suppress a reasoning model's thinking.
         if think_on:  # deep-think: a question asked of it gets the most thought
-            req = {"model": model, "messages": history, "stream": True, "think": "high"}
+            req = {"model": model, "messages": history, "stream": True, "think": "high", "stream_options": {"include_usage": True}}
         else:
-            req = {"model": "fast_chat", "messages": history, "stream": True, "think": False}
+            req = {"model": "fast_chat", "messages": history, "stream": True, "think": False, "stream_options": {"include_usage": True}}
         req["web_search"] = cfg.search.chat  # the engine adds its web tools only when asked
         if research:  # (3.10) the web, always, for research
             req.update({"research": "heavy" if research == "heavy" else True, "web_search": True,
@@ -1701,8 +1888,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
             think_start = time.monotonic()
             sys.stdout.write(f"\r{dim}💭 thinking {spin[0]} 0 tok · 0s{reset}\033[K")
             sys.stdout.flush()
+        chat_stats.begin()
         try:
-            with httpx.stream(
+            with term.esc_stops(), httpx.stream(  # (4.19: Esc stops it, as Ctrl-C does)
                 "POST", f"{base}/v1/chat/completions",
                 json=req,
                 timeout=None,
@@ -1739,11 +1927,15 @@ def _chat_mode(args: argparse.Namespace) -> int:
                     # `choices` can be an empty list on the final/usage chunk —
                     # guard against IndexError (the [{}] default only applies
                     # when the key is absent, not when the list is empty).
+                    if isinstance(obj.get("usage"), dict):  # (4.20: /stats)
+                        chat_stats.usage(obj["usage"])
                     choices = obj.get("choices") or []
                     if not choices:
                         continue
                     delta = choices[0].get("delta", {})
                     ht = delta.get("hearth_tool")
+                    if isinstance(ht, dict) and ht.get("phase") == "call":
+                        chat_stats.tool_calls += 1
                     if isinstance(ht, dict) and ht.get("name"):
                         if ht.get("phase") == "call":
                             asked[str(ht.get("id"))] = ht.get("arguments") or {}
@@ -1763,17 +1955,19 @@ def _chat_mode(args: argparse.Namespace) -> int:
                     # in-place indicator by default, the full text with --show-thinking.
                     reasoning = delta.get("reasoning") or delta.get("reasoning_content") or ""
                     if reasoning and not answered:
+                        if not delta.get("hearth_tool"):
+                            thought += reasoning
                         if think_start is None:
                             think_start = time.monotonic()
                             if show_think:
                                 sys.stdout.write(f"{dim}💭 thinking…\n")
                         if show_think:
-                            sys.stdout.write(reasoning)
+                            sys.stdout.write(mdterm.clean(reasoning))
                             sys.stdout.flush()
                         elif delta.get("hearth_tool"):
                             # A search step, not a token: name it rather than
                             # counting it, as these are the long silent stretches.
-                            sys.stdout.write(f"\r{dim}{reasoning.strip()}{reset}\033[K")
+                            sys.stdout.write(f"\r{dim}{mdterm.clean(reasoning).strip()}{reset}\033[K")
                             sys.stdout.flush()
                         else:
                             think_tokens += 1
@@ -1789,12 +1983,16 @@ def _chat_mode(args: argparse.Namespace) -> int:
                             # one-liner is wiped (\r + clear-to-end-of-line).
                             if think_start is not None:
                                 sys.stdout.write(f"{reset}\n\n" if show_think else "\r\033[K")
-                            sys.stdout.write(f"{bold}hearth>{reset} ")
+                            sys.stdout.write(f"{bold}hearth>{reset}" + ("\n" if md.styled else " "))
                             answered = True
-                        sys.stdout.write(content)
-                        sys.stdout.flush()
+                            thought_s = time.monotonic() - think_start if think_start is not None else 0.0
+                        md.feed(content)
                         reply += content
         except (httpx.HTTPError, KeyboardInterrupt) as e:
+            chat_stats.end()
+            if answered:  # (4.18) what came, shown, not lost with the line it was on
+                md.end()
+            last_thought = thought
             print(f"\n{dim}[interrupted: {e}]{reset}", file=sys.stderr)
             history.pop()
             continue
@@ -1804,7 +2002,11 @@ def _chat_mode(args: argparse.Namespace) -> int:
         # one-liner / close the dim --show-thinking block so it neither lingers
         # nor bleeds colour into the next prompt.
         if answered:
-            print()
+            md.end()
+            if not md.styled:
+                print()
+            if thought.strip() and not show_think and think_start is not None:
+                print(f"{dim}  (thought for {thought_s:.0f}s · /thinking to read it){reset}")
             cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", reply)} & set(found))
             for n in cited:  # what the answer cites, where it can be read (from the web: no control characters)
                 title, url = (re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(found[n].get(k) or "")) for k in ("title", "url"))
@@ -1815,6 +2017,8 @@ def _chat_mode(args: argparse.Namespace) -> int:
         elif think_start is not None:
             sys.stdout.write(f"{reset}\n" if show_think else "\r\033[K")
             sys.stdout.flush()
+        last_thought = thought
+        chat_stats.end()
         if err:
             print(f"{dim}[engine error: {err}]{reset}", file=sys.stderr)
             history.pop()  # drop the user turn that failed
@@ -2203,7 +2407,9 @@ def build_parser() -> argparse.ArgumentParser:
                                            "before it changes a file, runs a command or goes to the web.")
     s.add_argument("path", nargs="?", default=".", help="the folder (default: this one)")
     s.add_argument("-p", "--prompt", help="one task, without asking, and its answer: edits in a trusted "
-                                          "folder, no commands or web unless --yolo")
+                                          "folder, no commands or web unless --yolo. What is piped in goes "
+                                          "with it (git diff | hearth -p review); -p - reads the task from the "
+                                          "pipe. Exit: 0 done, 1 no answer, 2 wrong use, 130 stopped")
     s.add_argument("-q", "--quiet", action="store_true", help="with -p: only the final answer, no tool trace")
     s.add_argument("--model", help="role alias or model id (default: coding)")
     s.add_argument("--max-rounds", type=int, default=60,
