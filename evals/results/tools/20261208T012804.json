@@ -1,0 +1,150 @@
+{
+ "suite": "tools",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-08T01:28:04-08:00",
+ "seconds": 65.4,
+ "env": {
+  "commit": "eb80d20",
+  "dirty": true,
+  "role": "coding",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02"
+ },
+ "tasks": [
+  {
+   "id": "weather-call",
+   "passed": true,
+   "value": null,
+   "seconds": 21.1,
+   "detail": ""
+  },
+  {
+   "id": "no-call-needed",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "figure-exact:1,234,567.89",
+   "passed": true,
+   "value": null,
+   "seconds": 4.0,
+   "detail": ""
+  },
+  {
+   "id": "figure-exact:0.000431",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "figure-exact:$12.5bn",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "figure-exact:\u22123.7 %",
+   "passed": false,
+   "value": null,
+   "seconds": 2.1,
+   "detail": "got [('record_value', {'label': 'revenue', 'value': '-3.7%'})]"
+  },
+  {
+   "id": "pick:send_email",
+   "passed": true,
+   "value": null,
+   "seconds": 5.3,
+   "detail": ""
+  },
+  {
+   "id": "pick:create_event",
+   "passed": true,
+   "value": null,
+   "seconds": 2.8,
+   "detail": ""
+  },
+  {
+   "id": "pick:search_files",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "pick:convert_currency",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "pick:set_timer",
+   "passed": true,
+   "value": null,
+   "seconds": 1.9,
+   "detail": ""
+  },
+  {
+   "id": "timer-integer",
+   "passed": true,
+   "value": null,
+   "seconds": 1.9,
+   "detail": ""
+  },
+  {
+   "id": "edit-copies-exactly",
+   "passed": true,
+   "value": null,
+   "seconds": 10.5,
+   "detail": ""
+  },
+  {
+   "id": "edit-small-exact",
+   "passed": true,
+   "value": null,
+   "seconds": 3.7,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "",
+ "score": 0.9285714285714286
+}

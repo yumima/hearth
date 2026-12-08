@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import paths
+from . import paths, taint
 from .code_agent import MODES, CodeAgent
 
 TOKEN_HEADER = "x-hearth-agent-token"
@@ -316,6 +316,7 @@ class Sessions:
         except (ValueError, TypeError):
             pass
         s.messages += msgs
+        s._taint = taint.Taint.from_messages(s.messages, lambda n: n in taint.WEB_TOOLS)  # as it was (3.12)
         s._saved = len(s.messages)
         s.checkpoints = [(c, at + 1) for c, at in head.get("checkpoints", [])]
         s._saved_checkpoints = len(s.checkpoints)
@@ -329,6 +330,7 @@ class Sessions:
             return None
         s = self.create(str(src.root), base, src.model, headers=headers, title=f"{src.title} (fork)".strip())
         s.messages = [s.messages[0]] + [json.loads(json.dumps(m)) for m in src.messages[1:]]
+        s._taint = taint.Taint.from_messages(s.messages, lambda n: n in taint.WEB_TOOLS)  # (3.12)
         save(s)
         return s
 

