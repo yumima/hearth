@@ -28,7 +28,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import paths
+from . import filelock, paths
 
 log = logging.getLogger(__name__)
 
@@ -77,9 +77,7 @@ def load() -> dict[str, dict]:
 @contextlib.contextmanager
 def editing():
     """The tasks, to change and keep, one writer at a time (the engine, `hearth schedule`)."""
-    import fcntl
-    with open(folder() / ".lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with filelock.exclusive(folder() / ".lock"):
         tasks = load()
         yield tasks
         try:  # (what it couldn't read stays as it was: kept, not dropped)
@@ -172,7 +170,10 @@ _running: subprocess.Popen | None = None
 
 def _kill(p: subprocess.Popen) -> None:
     with contextlib.suppress(OSError):
-        os.killpg(p.pid, 9)
+        if hasattr(os, "killpg"):
+            os.killpg(p.pid, 9)  # (its own session: what it started goes too)
+        else:
+            p.kill()
 
 
 def stop_running() -> None:

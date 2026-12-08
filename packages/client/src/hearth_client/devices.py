@@ -15,7 +15,6 @@ private overlay network (Tailscale, ZeroTier, WireGuard), never port forwarding.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -27,6 +26,8 @@ import socket
 import tempfile
 import time
 from pathlib import Path
+
+from . import filelock
 
 COOKIE = "hearth_device"
 CODE_TTL_S = 15 * 60
@@ -92,8 +93,7 @@ def _save(d: dict) -> None:
 @contextlib.contextmanager
 def _editing():
     data_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(data_dir() / ".devices.lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with filelock.exclusive(data_dir() / ".devices.lock"):
         d = load(strict=True)
         yield d
         _save(d)

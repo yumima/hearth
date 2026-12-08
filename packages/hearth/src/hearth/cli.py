@@ -1948,8 +1948,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
                 print(f"{dim}(usage: /research [on|heavy|off]){reset}")
                 continue
             research = None if arg == "off" or (arg == "" and research) else ("heavy" if arg == "heavy" else "normal")
-            print(f"{dim}(research {'OFF' if not research else research + ': plan, look into each angle, check quotes, '
-                                    'then write; up to ' + ('25' if research == 'heavy' else '8') + ' minutes'}){reset}")
+            said = "OFF" if not research else (f"{research}: plan, look into each angle, check quotes, then write;"
+                                                f" up to {'25' if research == 'heavy' else '8'} minutes")
+            print(f"{dim}(research {said}){reset}")
             continue
         if user == "/show":
             show_think = not show_think

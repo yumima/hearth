@@ -40,7 +40,7 @@ from typing import Callable
 
 import httpx
 
-from . import paths
+from . import filelock, paths
 
 PROTOCOL = "2025-06-18"
 CALL_TIMEOUT = 120.0
@@ -145,11 +145,9 @@ def pins() -> dict:
 
 
 def pin(key: str, digest: dict[str, str]) -> None:
-    import fcntl
     f = _pins_file()
     f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(f.parent / ".mcp-pins.lock", "a") as lk:  # (two sessions starting at once keep both pins)
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with filelock.exclusive(f.parent / ".mcp-pins.lock"):  # (two sessions starting at once keep both pins)
         d = pins()
         d[key] = digest
         paths.write_private(f, json.dumps(d, indent=1, sort_keys=True) + "\n")
