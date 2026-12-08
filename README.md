@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`074dfd7`](https://github.com/yumima/hearth/commit/074dfd7) site: the stylesheet's hash in its link, put in at the build
 - [`7b97e3e`](https://github.com/yumima/hearth/commit/7b97e3e) site: finterm's title row, heading and width
 - [`686aa78`](https://github.com/yumima/hearth/commit/686aa78) site: the projects bar as on finterm's and velorbit's pages
 - [`540e26a`](https://github.com/yumima/hearth/commit/540e26a) site: each project in the bar in its own page's colour
