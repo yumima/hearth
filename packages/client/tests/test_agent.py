@@ -81,7 +81,7 @@ def test_plain_chat_when_no_mcp_servers(monkeypatch):
 
 def test_enable_disable_server_live(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))   # don't touch the real config
-    cfg = cfgmod.Config()
+    cfg = cfgmod.Config(memory=False)  # (5.2: its built-in server aside; this is about another)
     cfg.mcp_servers = {"t": ServerConfig(command=sys.executable, args=[_SERVER],
                                          enabled=False, auto_approve=["add", "echo"])}
     with TestClient(appmod.create_app(cfg), base_url="http://localhost") as client:

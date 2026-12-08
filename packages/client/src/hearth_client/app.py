@@ -173,7 +173,7 @@ def _servers(cfg: cfgmod.Config) -> dict:
         from .mcp_host import ServerConfig
         name = next(n for n in ("memory", "hearth_memory", *(f"hearth_memory{i}" for i in range(2, 99))) if n not in servers)
         # (forget asks: one word can match many facts)
-        servers[name] = ServerConfig(command=sys.executable, args=["-m", MEMORY_MODULE],
+        servers[name] = ServerConfig(command=sys.executable, args=["-m", MEMORY_MODULE], enabled=True,
                                      auto_approve=["search_past_chats", "recall", "remember"], ask=["forget"])
     return servers
 

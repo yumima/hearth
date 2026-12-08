@@ -1177,7 +1177,7 @@ def test_memory_is_kept_put_in_chats_searched_and_switched_off(tmp_path, monkeyp
     assert cfgmod.load().memory is False
     c.post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
     assert not any("Porto" in str(m["content"]) for m in sent[2]["messages"])
-    assert appmod._servers(cfgmod.Config()).get("memory") is not None and not appmod._servers(cfgmod.Config(memory=False))
+    assert appmod._servers(cfgmod.Config())["memory"].enabled and not appmod._servers(cfgmod.Config(memory=False))
     from hearth_client.mcp_host import ServerConfig
     both = cfgmod.Config(mcp_servers={"memory": ServerConfig(command="x"), "hearth_memory": ServerConfig(command="y")})
     assert appmod._memory_servers(both) == {"hearth_memory2"}
