@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`9d5adc6`](https://github.com/yumima/hearth/commit/9d5adc6) code interpreter and its files; no cloud providers unasked; per-client tokens (5.4, 4.17, 5.6, 5.13)
 - [`712ff11`](https://github.com/yumima/hearth/commit/712ff11) memory: the built-in server starts enabled (5.2)
 - [`d36d41f`](https://github.com/yumima/hearth/commit/d36d41f) terminal rendering, input, status and commands; pins and styles; MCP in hearth code; memory (4.16, 4.18-4.22, 5.1, 5.2)
 - [`0150bd1`](https://github.com/yumima/hearth/commit/0150bd1) power profile, backups and export, composer controls (4.14, 4.15)

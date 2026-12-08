@@ -1238,3 +1238,23 @@ def test_files_from_code_runs_come_through_the_window(tmp_path, monkeypatch):
     assert c.get("/api/files/c1/..").status_code == 404 and c.get("/api/files/a.b").status_code == 400
     c.delete("/api/chats/c1")
     assert ("DELETE", "/v1/files/c1") in asked
+
+
+def test_an_artifact_is_served_alone_in_a_sandbox(tmp_path, monkeypatch):
+    """5.3: the canvas's page runs from here, in an opaque origin: no network, no reach into the window."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    c = TestClient(create_app(cfgmod.Config(auto_retrieve=False)), base_url="http://localhost")
+    r = c.post("/api/artifacts", json={"kind": "html", "content": "<h1>Hi</h1><script>1</script>"}).json()
+    got = c.get(r["url"])
+    csp = got.headers["content-security-policy"]
+    assert "<h1>Hi" in got.text and got.text.index("RTCPeerConnection") < got.text.index("<h1>Hi")
+    assert "sandbox allow-scripts;" in csp and "default-src 'none'" in csp and "allow-modals" not in csp
+    for bad in ({"Origin": "null"}, {"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert c.post("/api/artifacts", json={"kind": "html", "content": "x"}, headers=bad).status_code == 403
+    assert c.post("/api/artifacts", json=["x"]).status_code == 400
+    assert "allow-same-origin" not in csp and "connect-src" not in csp and got.headers["x-frame-options"] == "SAMEORIGIN"
+    svg = c.post("/api/artifacts", json={"kind": "svg", "content": "<svg></svg>"}).json()
+    assert "<svg></svg>" in c.get(svg["url"]).text
+    assert c.post("/api/artifacts", json={"kind": "js", "content": "x"}).status_code == 400
+    assert c.get("/api/artifacts/nope").status_code == 404
+    assert c.get("/").headers["x-frame-options"] == "DENY" and "frame-src 'self'" in c.get("/").headers["content-security-policy"]

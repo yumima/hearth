@@ -208,3 +208,19 @@ def test_math_is_not_found_in_brackets_money_or_links_and_stays_in_its_block():
     assert out[3].count("<mtr>") == 2 and ">d<" in out[3]
     assert ">c<" not in out[4] and out[4].count("<mtd>") == 2
     assert "native code" not in out[5]
+
+
+def test_an_artifact_is_a_card_and_its_title_stays_text():
+    out = _render(['```html artifact title="<img src=x onerror=alert(1)>"\n<script>alert(2)</script>\n```',
+                   "```html\n" + "<p>x</p>\n" * 6 + "```", '```svg artifact\n<svg onload="x"></svg>\n```'])
+    assert 'class="artcard"' in out[0] and "<img" not in out[0] and "<script" not in out[0]
+    assert "Preview" in out[1] and "artcard" not in out[1]
+    assert "Image (SVG)" in out[2] and "<svg onload" not in out[2]
+
+
+def test_a_document_fenced_with_four_holds_code_fenced_with_three():
+    doc = '````markdown artifact title="README"\n# Use\n```bash\nmake\n```\nThe end.\n````\nafter'
+    out = _render([doc, "```js\nconst a = 1\n```\ntext"])
+    assert out[0].count('class="artcard"') == 1 and "after" in out[0] and "make" not in out[0].split("artcard")[0]
+    assert "<pre><code" not in out[0]  # (the inner block stays inside the document, not in the chat)
+    assert 'data-lang="js"' in out[1] and "<p>text</p>" in out[1]

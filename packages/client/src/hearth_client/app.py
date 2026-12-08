@@ -85,7 +85,8 @@ class _LocalGuard(BaseHTTPMiddleware):
                 h.get("sec-fetch-site") in ("cross-site", "same-site") and not followed_link):
             return JSONResponse({"error": "cross-origin request refused"}, status_code=403)
         response = await call_next(request)
-        response.headers["X-Frame-Options"] = "DENY"  # not inside another site's page
+        # not inside another site's page (an artifact: inside this one's canvas only, 5.3)
+        response.headers["X-Frame-Options"] = "SAMEORIGIN" if request.url.path.startswith("/api/artifacts/") else "DENY"
         return response
 
 
@@ -156,7 +157,8 @@ def _csp(html: str) -> str:
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data: blob:; media-src 'self' data: blob:; "
             "connect-src 'self'; worker-src 'self' blob:; "
-            "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+            "frame-src 'self'")  # (5.3: the canvas's artifacts, each served sandboxed)
 
 
 MEMORY_MODULE = "hearth_client.mcp_servers.memory"
@@ -683,12 +685,21 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                 "errors": h.errors if h else {}}
 
     @app.post("/api/mcp/{name}/{action}")
-    async def api_mcp(name: str, action: str) -> JSONResponse:
+    async def api_mcp(name: str, action: str, request: Request) -> JSONResponse:
         c = app.state.cfg
         if name not in c.mcp_servers:
             return JSONResponse({"error": f"no such server '{name}'"}, status_code=404)
+        if action == "accept-changes":  # (5.8) its changed tools, read and accepted
+            h = app.state.host
+            try:
+                body = await request.json()
+            except ValueError:
+                body = {}
+            seen = body.get("digests") if isinstance(body, dict) and isinstance(body.get("digests"), dict) else {}
+            n = h.accept_changes(name, seen) if h else 0  # (only what the person was shown)
+            return JSONResponse({"ok": True, "server": name, "accepted": n})
         if action not in ("enable", "disable"):
-            return JSONResponse({"error": "action must be enable or disable"}, status_code=400)
+            return JSONResponse({"error": "action must be enable, disable or accept-changes"}, status_code=400)
         c.mcp_servers[name].enabled = (action == "enable")
         cfgmod.save(c)                       # persist across restarts
         tools = await _reload(app)           # apply live
@@ -1110,6 +1121,47 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             await asyncio.to_thread(rag._do_forget, str(f), pid)
             f.unlink(missing_ok=True)
         return JSONResponse({"ok": True})
+
+    # ── 5.3: artifacts, shown in the canvas: served from here, each its own sandbox
+    # (an opaque origin: no cookies, no reach into this page or its API, no network)
+    _artifacts: dict[str, bytes] = {}
+
+    @app.post("/api/artifacts")
+    async def api_artifact_put(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
+        kind, content = (body.get("kind"), body.get("content")) if isinstance(body, dict) else (None, None)
+        if kind not in ("html", "svg") or not isinstance(content, str) or len(content) > 2_000_000:
+            return JSONResponse({"error": "kind html or svg, and content (2 MB at most)"}, status_code=400)
+        # First, before its own code: no WebRTC (a STUN lookup is a way out that no CSP closes), no DNS prefetch.
+        head = ("<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><script>for (const k of "
+                "[\"RTCPeerConnection\",\"webkitRTCPeerConnection\",\"RTCDataChannel\",\"RTCIceCandidate\"]) "
+                "try { Object.defineProperty(window, k, { value: undefined, writable: false, configurable: false }); } "
+                "catch (e) {}</script>")
+        page = head + (content if kind == "html" else (
+            "<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;display:grid;place-items:center;"
+            "background:#fff}svg{max-width:100%;max-height:100vh}</style>" + content))
+        aid = hashlib.sha256(page.encode()).hexdigest()[:24]
+        _artifacts.pop(aid, None)
+        _artifacts[aid] = page.encode()  # (the last shown last: kept longest)
+        while len(_artifacts) > 32 or sum(map(len, _artifacts.values())) > 24_000_000:
+            _artifacts.pop(next(iter(_artifacts)))
+        return JSONResponse({"id": aid, "url": f"/api/artifacts/{aid}"})
+
+    @app.get("/api/artifacts/{aid}")
+    async def api_artifact_get(aid: str) -> Response:
+        page = _artifacts.get(aid)
+        if page is None:
+            return Response("gone: open it again from the chat", status_code=404, media_type="text/plain")
+        return Response(page, media_type="text/html; charset=utf-8", headers={
+            "X-DNS-Prefetch-Control": "off",
+            "Content-Security-Policy": ("sandbox allow-scripts; default-src 'none'; webrtc 'block'; "
+                                        "script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; "
+                                        "img-src data: blob:; font-src data:; media-src data: blob:; "
+                                        "frame-ancestors 'self'; form-action 'none'; base-uri 'none'"),
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @app.get("/api/files/{session}")
     async def api_files(session: str) -> JSONResponse:

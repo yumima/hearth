@@ -58,7 +58,7 @@ def test_the_help_names_every_command_and_no_other():
         for g in (a for a in sp._actions if isinstance(a, argparse._SubParsersAction)):
             line = next(ln for ln in text.splitlines() if ln.strip().startswith(f"hearth {name} "))
             assert set(re.findall(r"[a-z]+", line.split("…", 1)[1].split(":")[0])) == set(g.choices) - {"add"} | (
-                {"add"} if name in ("provider", "token") else set())
+                {"add"} if name in ("provider", "token", "schedule") else set())
     named = set(re.findall(r"^  hearth ([a-z][a-z-]*)", text, re.M)) | set(re.findall(r"· ([a-z]+)", "\n".join(
         ln for ln in text.splitlines() if re.match(r"  hearth (start|update)", ln))))
     assert named <= set(subs)

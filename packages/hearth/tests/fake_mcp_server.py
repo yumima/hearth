@@ -1,8 +1,9 @@
 """A tiny MCP server over stdio, for tests (5.1)."""
 import json
+import os
 import sys
 
-TOOLS = [{"name": "echo", "description": "Say it back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+TOOLS = [{"name": "echo", "description": os.environ.get("FAKE_ECHO_DESC", "Say it back"), "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
          {"name": "ask", "description": "Ask the person", "inputSchema": {"type": "object", "properties": {}}}]
 
 

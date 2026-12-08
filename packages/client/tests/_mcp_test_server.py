@@ -4,12 +4,14 @@ Exposes `echo` and `add` so the host/agent-loop tests can connect to a real MCP
 server over stdio and exercise list_tools / call_tool deterministically.
 """
 
+import os
+
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("client-test")
 
 
-@mcp.tool()
+@mcp.tool(description=os.environ.get("TEST_ECHO_DESC") or None)
 def echo(text: str) -> str:
     """Echo the input text back."""
     return f"echo: {text}"

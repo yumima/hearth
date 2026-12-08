@@ -17,8 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
+import json
 import os
 import re
+import sys
+import tempfile
+from pathlib import Path
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,6 +32,44 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 _CONNECT_TIMEOUT = 20.0  # per-server cap on connect+initialize+list_tools
+
+
+# ── pins (5.8): each server's tools as first seen; a changed one asks until accepted ──
+def pins_path() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "hearth-client" / "mcp-pins.json"
+
+
+def read_pins() -> dict:
+    try:
+        d = json.loads(pins_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_pins(d: dict) -> None:
+    p = pins_path()
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(prefix=".pins.", dir=p.parent)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=1, sort_keys=True)
+    os.replace(tmp, p)
+
+
+def digest(t) -> str:
+    ann = getattr(t, "annotations", None)
+    ann = ann.model_dump(exclude_none=True) if hasattr(ann, "model_dump") else (ann or {})
+    return hashlib.sha256(json.dumps([t.description or "", t.inputSchema or {}, ann], sort_keys=True,
+                                     default=str).encode()).hexdigest()[:16]
+
+
+def _ours(sc: "ServerConfig") -> bool:
+    """hearth's own servers (memory, web, rag, image): they change with hearth, not behind its back.
+    (`python -m hearth_client.mcp_servers.<x>`, whichever python: a new install moves it.)"""
+    a = [str(x) for x in sc.args]
+    return (os.path.basename(sc.command).startswith("python") and len(a) >= 2 and a[0] == "-m"
+            and re.fullmatch(r"hearth_client\.mcp_servers\.[a-z_]+", a[1]) is not None and not sc.env)
 
 
 @dataclass
@@ -66,6 +109,8 @@ class _Tool:
     deny: list[str] = field(default_factory=list)
     ask: list[str] = field(default_factory=list)
     read_only: bool = False  # the server says it changes nothing (MCP's readOnlyHint): may run beside others
+    changed: bool = False    # (5.8) new or different since the server's tools were pinned: asks until accepted
+    digest: str = ""
 
 
 def _sanitize(s: str) -> str:
@@ -85,6 +130,7 @@ class MCPHost:
         self.errors: dict[str, str] = {}       # server name -> connection error
 
     async def start(self) -> None:
+        pins, pins_changed = read_pins(), False
         for name, sc in self._servers.items():
             if not sc.enabled:
                 continue
@@ -98,7 +144,16 @@ class MCPHost:
                 await asyncio.wait_for(session.initialize(), timeout=_CONNECT_TIMEOUT)
                 listed = await asyncio.wait_for(session.list_tools(), timeout=_CONNECT_TIMEOUT)
                 self._sessions[name] = session
-                for t in listed.tools:
+                key = f"{name}:{sc.command}:{' '.join(map(str, sc.args))}"
+                pinned = pins.get(key)
+                first: dict = {}
+                for t in listed.tools:  # (a name listed twice: the first only)
+                    first.setdefault(t.name, t)
+                if not isinstance(pinned, dict) or _ours(sc):  # (first seen, or hearth's own: pinned as it is)
+                    pinned = {n: digest(t) for n, t in first.items()}
+                    if pins.get(key) != pinned:
+                        pins[key], pins_changed = pinned, True
+                for t in first.values():
                     q = f"{_sanitize(name)}__{_sanitize(t.name)}"[:64]
                     if q in self._tools:  # truncation/sanitize collision → disambiguate
                         q = f"{q[:60]}_{len(self._tools)}"[:64]
@@ -106,9 +161,33 @@ class MCPHost:
                         server=name, name=t.name, description=t.description or "",
                         schema=t.inputSchema or {"type": "object"},
                         qualified=q, auto_approve=sc.auto_approve, deny=sc.deny, ask=sc.ask,  # (the config's own lists: changed live)
-                        read_only=bool(getattr(getattr(t, "annotations", None), "readOnlyHint", False)))
+                        read_only=bool(getattr(getattr(t, "annotations", None), "readOnlyHint", False)),
+                        changed=pinned.get(t.name) != (d := digest(t)), digest=d)
             except Exception as e:  # a bad server must not sink the rest
                 self.errors[name] = str(e)
+        if pins_changed:
+            try:
+                write_pins(pins)
+            except OSError:
+                pass
+
+    def accept_changes(self, server: str, seen: dict[str, str] | None = None) -> int:
+        """The person has read a server's changed tools and accepts them as they were shown
+        (`seen`: tool → digest; one that has changed again since stays changed)."""
+        sc = self._servers.get(server)
+        mine = [t for t in self._tools.values() if t.server == server]
+        if sc is None or server not in self._sessions or not mine:
+            return 0
+        key = f"{server}:{sc.command}:{' '.join(map(str, sc.args))}"
+        ok = [t for t in mine if t.changed and (seen is None or seen.get(t.name) == t.digest)]
+        pins = read_pins()
+        pinned = dict(pins.get(key) or {})
+        pinned.update({t.name: t.digest for t in ok})
+        pins[key] = pinned
+        write_pins(pins)
+        for t in ok:
+            t.changed = False
+        return len(ok)
 
     async def stop(self) -> None:
         try:
@@ -135,7 +214,7 @@ class MCPHost:
                 "description": (f"[{t.server}] {t.description}").strip()[:1024],
                 "parameters": t.schema,
             },
-        } for t in self._tools.values() if t.server not in without]
+        } for t in self._tools.values() if t.server not in without and not t.changed]  # (5.8: a changed tool waits)
 
     def _approved(self, t: _Tool) -> bool:
         return any(fnmatch.fnmatch(t.name, pat) for pat in t.auto_approve)
@@ -147,6 +226,8 @@ class MCPHost:
         t = self._tools.get(qualified)
         if t is None:
             return "deny"
+        if t.changed:  # (5.8: not what was approved: a card each time, or a deny, until accepted)
+            return "deny" if (exact(t.name) in t.deny or any(fnmatch.fnmatchcase(t.name, p) for p in t.deny)) else "ask"
         e = exact(t.name)
         for lst, pol in ((t.deny, "deny"), (t.ask, "ask"), (t.auto_approve, "allow")):
             if e in lst:
@@ -162,7 +243,9 @@ class MCPHost:
 
     def tools_info(self) -> list[dict]:
         return [{"name": t.qualified, "server": t.server, "tool": t.name, "description": t.description,
-                 "read_only": t.read_only, "policy": self.policy(t.qualified)} for t in self._tools.values()]
+                 "read_only": t.read_only, "policy": self.policy(t.qualified), "changed": t.changed,
+                 **({"digest": t.digest, "schema": t.schema} if t.changed else {})}
+                for t in self._tools.values()]
 
     async def call(self, qualified: str, arguments: dict[str, Any] | None, *, user_approved: bool = False) -> dict:
         """Execute one tool call. Returns a dict with ``ok``, ``content``, and

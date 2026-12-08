@@ -48,7 +48,7 @@ import httpx
 
 from . import config as cfgmod
 from . import paths
-from . import checkpoints, hooks, permissions, procs, sandbox, taint, tokens, toolloop, webtools
+from . import checkpoints, hooks, permissions, procs, sandbox, skills, taint, tokens, toolloop, webtools
 from .term import ask
 
 _BOLD, _DIM, _YEL, _CYAN, _RST = "\033[1m", "\033[2m", "\033[33m", "\033[36m", "\033[0m"
@@ -289,7 +289,8 @@ _MODE_NOTES = {
             "have a plan, call exit_plan_mode with it; the user approves it before anything is changed.]",
     "bypass": "[hearth: mode is now bypass — edits, commands and the web go ahead unasked.]",
 }
-_PLAN_TOOLS = {"list_files", "grep", "read_file", "update_tasks", "remember", "run_shell", "web_search", "web_fetch", "explore", "job"}
+_PLAN_TOOLS = {"list_files", "grep", "read_file", "update_tasks", "remember", "run_shell", "web_search", "web_fetch", "explore", "job",
+               "skill", "mcp_tool_search"}
 # What a helper (2.9) may be given: reading and searching, commands that change nothing, the web as asked.
 _HELPER_TOOLS = {"list_files", "grep", "read_file", "run_shell", "web_search", "web_fetch"}
 _HELPER_DEFAULT = {"list_files", "grep", "read_file", "run_shell"}
@@ -382,7 +383,11 @@ class CodeAgent:
             # nobody to ask: no web, and commands only where a rule allows some
             off = {"web_search", "web_fetch"} | (set() if self.rules.allows_any("run") else {"run_shell"})
             self.tools = [t for t in self.tools if t["function"]["name"] not in off]
-        self.messages: list[dict] = [{"role": "system", "content": self._system() + _project_context(self.root)}]
+        self.skills = skills.load(self.root, project=_trusts_folder(self.root))  # (5.8) named in the prompt, loaded when used
+        if self.skills:
+            self.tools = self.tools + [skills.SPEC]
+        self.messages: list[dict] = [{"role": "system", "content": self._system() + _project_context(self.root)
+                                      + skills.listing(self.skills)}]
         self.mcp = None                 # (5.1) the MCP servers, started at the first request
         self._always: set[str] = set()  # what was answered with "always", this session
         self._taint = taint.Taint()     # what this session has read that it can't trust (3.12)
@@ -459,7 +464,9 @@ class CodeAgent:
         """In plan mode: reading, searching, the task list, and exit_plan_mode."""
         if self.mode != "plan":
             return self.tools
-        return [t for t in self.tools if t["function"]["name"] in _PLAN_TOOLS] + [_EXIT_PLAN]
+        # (and an MCP server's tools that say they only read: loaded by mcp_tool_search, or offered at the start)
+        mcp_reads = (lambda n: n.startswith("mcp__") and self.mcp is not None and self.mcp.owns(n) and self.mcp.read_only(n))
+        return [t for t in self.tools if t["function"]["name"] in _PLAN_TOOLS or mcp_reads(t["function"]["name"])] + [_EXIT_PLAN]
 
     def _t_exit_plan_mode(self, args: dict) -> str:
         if self.mode != "plan":
@@ -1263,6 +1270,7 @@ class CodeAgent:
             "multi_edit": self._t_multi_edit, "update_tasks": self._t_update_tasks,
             "exit_plan_mode": self._t_exit_plan_mode, "explore": self._t_explore, "job": self._t_job,
             "remember": self._t_remember,
+            "skill": lambda a: skills.body(getattr(self, "skills", {}), str(a.get("name") or "")),
         }
         try:
             fn = handlers.get(name)
@@ -1823,6 +1831,15 @@ class CodeAgent:
     def _t_mcp(self, name: str, args: dict) -> str:
         """An MCP server's tool (5.1): asked about like a command (mcp(server__tool) rules,
         "always" for the tool), its result untrusted, as the web's is."""
+        if name == "mcp_tool_search":  # (5.8) schemas loaded on request: they join the tools from the next round
+            found = self.mcp.search(str(args.get("query") or ""))
+            if not found:
+                return "No MCP tool matches that; the list is in this tool's description."
+            have = {t["function"]["name"] for t in self.tools}
+            self.tools = self.tools + [t for t in found if t["function"]["name"] not in have]
+            return "Loaded; call them now:\n" + "\n".join(
+                f"- {t['function']['name']}: {t['function']['description'][:300]}  params: "
+                f"{json.dumps(t['function']['parameters'], ensure_ascii=False)[:800]}" for t in found)
         label = json.dumps(args, ensure_ascii=False)
         shown = label if len(label) <= 2000 else label[:2000] + "…"
         target = "resource" if name == "mcp_resource" else name.removeprefix("mcp__")
@@ -2220,6 +2237,17 @@ def _tool_label(name: str, args: dict) -> str:
 # those agents says the same things to this one.
 _INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".hearth/AGENTS.md")
 _INSTRUCTIONS_MAX = 20000
+
+
+def _trusts_folder(root: Path) -> bool:
+    """Has the person said they trust this folder (`hearth` asks; trusted.json keeps it)?"""
+    from . import config as _cfg
+    try:
+        known = [Path(str(p)) for p in json.loads((_cfg.config_path().parent / "trusted.json").read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        return False
+    root = Path(root).resolve()
+    return any(root == k or k in root.parents for k in known)
 
 
 def _project_context(root: Path) -> str:

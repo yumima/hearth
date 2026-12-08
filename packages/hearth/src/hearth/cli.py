@@ -795,6 +795,93 @@ def _bind(cfg: cfgmod.Config, role: str, model: str, backend: str, ctx_arg: int 
     return 0
 
 
+def cmd_schedule(args: argparse.Namespace) -> int:
+    """Scheduled tasks (5.9)."""
+    from . import schedule
+    action = getattr(args, "action", None)
+    tasks = schedule.load()
+    if action in (None, "list"):
+        if not tasks:
+            print("(no scheduled tasks: hearth schedule add NAME --at 08:30 -- \"what to do\")")
+        now = time.time()
+        for n, t in sorted(tasks.items()):
+            nxt = schedule.next_due(t, t.get("last_run") or t.get("created") or now)
+            last = schedule.runs(n)
+            print(f"{n:16s} {schedule.describe(t):28s} next {time.strftime('%a %H:%M', time.localtime(max(nxt, now)))}"
+                  f"  {'plan' if t['mode'] == 'plan' else 'edits':6s} {t['dir']}")
+            print(f"{'':16s} {t['prompt'][:100]}" + (f"   (last: {last[-1].name})" if last else ""))
+        return 0
+    if action == "add":
+        if not schedule._NAME.match(args.name):
+            print("a name: lower-case letters, digits, - and _", file=sys.stderr)
+            return 2
+        if bool(args.at) == bool(args.every):
+            print("give one of --at 08:30 or --every 6h", file=sys.stderr)
+            return 2
+        if args.every and args.days:
+            print("--days goes with --at (an --every task runs every day)", file=sys.stderr)
+            return 2
+        root = Path(args.dir or os.getcwd()).expanduser().resolve()
+        if not root.is_dir():
+            print(f"no folder {root}", file=sys.stderr)
+            return 2
+        if args.mode != "plan" and _trusted(root) is not None:
+            print(f"{root} isn't a folder you trust: a task that may change it runs only in one "
+                  "(run `hearth` there once and say so), or use --mode plan", file=sys.stderr)
+            return 2
+        try:
+            t = {"prompt": " ".join(args.prompt).strip(), "dir": str(root),
+                 "mode": "accept_edits" if args.mode == "edits" else "plan",
+                 "created": time.time(), "enabled": True}
+            if args.every:
+                t["every"] = schedule.parse_every(args.every)
+            else:
+                t["at"], t["days"] = schedule.parse_at(args.at), schedule.parse_days(args.days)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        if not t["prompt"]:
+            print("say what to do, after --", file=sys.stderr)
+            return 2
+        with schedule.editing() as tasks:
+            tasks[args.name] = t
+        print(f"scheduled {args.name!r}: {schedule.describe(t)}, in {root} ({args.mode})")
+        print("the engine runs it (it is to be running then); answers: hearth schedule log " + args.name)
+        return 0
+    t = tasks.get(args.name)
+    if t is None:
+        print(f"no scheduled task {args.name!r}", file=sys.stderr)
+        return 2
+    if action == "remove":
+        with schedule.editing() as tasks:
+            tasks.pop(args.name, None)
+        print(f"removed {args.name!r} (its answers stay in {schedule.folder() / args.name})")
+        return 0
+    if action in ("on", "off"):
+        with schedule.editing() as tasks:
+            if (t := tasks.get(args.name)) is not None:
+                t["enabled"] = action == "on"
+                if action == "on":
+                    t["last_run"] = time.time()  # (from now: not every run it missed while off)
+        print(f"{args.name}: {schedule.describe(t)}")
+        return 0
+    if action == "run":
+        print(f"running {args.name!r} in {t['dir']}…", file=sys.stderr)
+        rc, f = schedule.run_now(args.name, t)
+        print(f.read_text(encoding="utf-8"))
+        return rc
+    if action == "log":
+        got = schedule.runs(args.name)
+        if not got:
+            print("(no runs yet)")
+            return 0
+        print(got[-1].read_text(encoding="utf-8"))
+        if len(got) > 1:
+            print(f"(and {len(got) - 1} before it, in {got[-1].parent})")
+        return 0
+    return 2
+
+
 def cmd_token(args: argparse.Namespace) -> int:
     """Per-client API tokens (5.13)."""
     action = getattr(args, "action", None)
@@ -2362,6 +2449,7 @@ AI on your own computer.
   hearth voice …              list · install · remove
   hearth provider …           list · add · remove: other servers on your network
   hearth token …              list · add · remove · require: each program's own key to the API
+  hearth schedule …           list · add · remove · run · log · on · off: tasks the engine runs at a time
 
   hearth start · stop · restart · status · logs
   hearth autostart on|off     start the engine at login
@@ -2463,6 +2551,26 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_voice_remove)
 
     # ── providers
+    b = group("schedule", "Tasks for the coding agent that the engine runs at a time, with nobody there (5.9): "
+                          "unattended, so what would be asked is refused; the answers kept in ~/.hearth/schedules.")
+    b.add_parser("list", help="which there are, and when next").set_defaults(func=cmd_schedule)
+    s = b.add_parser("add", help="a task: add NAME (--at 08:30 [--days mon-fri] | --every 6h) [--dir D] -- PROMPT")
+    s.add_argument("name")
+    s.add_argument("--at", help="a time of day, 08:30")
+    s.add_argument("--days", help="mon-fri, sat,sun, daily (with --at; daily by default)")
+    s.add_argument("--every", help="30m, 6h, 1d (15 minutes at least)")
+    s.add_argument("--dir", default=None, help="the folder it works in (here by default)")
+    s.add_argument("--mode", choices=["plan", "edits"], default="plan",
+                   help="plan (reads and answers, changes nothing; the default) or edits (may change files: "
+                        "a folder you trust only). Neither runs commands a rule doesn't allow, nor uses the web")
+    s.add_argument("prompt", nargs="+", help="what to do")
+    s.set_defaults(func=cmd_schedule)
+    for name, what in (("remove", "take one out"), ("run", "run one now, here"), ("log", "its last answers"),
+                       ("on", "turn one back on"), ("off", "keep it, but don't run it")):
+        s = b.add_parser(name, help=what)
+        s.add_argument("name")
+        s.set_defaults(func=cmd_schedule)
+
     b = group("token", "Each program that uses hearth's API gets its own token (5.13), taken back by name. "
                        "Off until `hearth token require on`; hearth's terminal and window carry theirs.")
     b.add_parser("list", help="which there are").set_defaults(func=cmd_token)
