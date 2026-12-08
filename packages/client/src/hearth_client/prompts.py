@@ -198,6 +198,8 @@ def _clean_message(m, depth: int) -> dict | None:
         content = [{"type": "text", "text": "[image]"} if isinstance(p, dict) and p.get("type") == "image_url"
                    and len(str((p.get("image_url") or {}).get("url", ""))) > 20_000 else p for p in content]
     out = {"role": m["role"], "content": content}
+    if isinstance(m.get("model"), str) and m["model"]:  # (4.15: which model gave this version)
+        out["model"] = m["model"][:120]
     if st := clean_steps(m.get("steps")):
         out["steps"] = st
     if so := clean_sources(m.get("sources")):

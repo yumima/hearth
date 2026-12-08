@@ -386,7 +386,9 @@ def test_the_windows_web_server_stands_aside_when_the_engine_searches(monkeypatc
         "mysearch": ServerConfig(command="python", args=["-m", "hearth_client.mcp_servers.web"]),
         "files": ServerConfig(command="npx", args=["x"])})
     assert sent(cfg) == ["files__t"]
-    assert sent(cfg, web_search=False) == ["mysearch__t", "files__t"]
+    assert sent(cfg, web_search=False) == ["files__t"]  # (a chat with the web off: no web at all, 4.15)
+    cfg.web_search = False  # (the engine's search off in the settings: the window's own web server is the web)
+    assert sent(cfg) == ["mysearch__t", "files__t"]
 
 
 def test_an_image_question_keeps_its_thinking(monkeypatch):
@@ -871,7 +873,7 @@ def test_an_upgrade_is_snapshotted_first(tmp_path, monkeypatch):
     old.close()
     from hearth_client import app as appmod
     con = appmod._open_chats_db()
-    assert (d / "chats.db.before-schema3").exists()
+    assert (d / "chats.db.before-schema4").exists()
     assert con.execute("SELECT search FROM messages").fetchone()[0] == "strasse and pasta"
     con.close()
 
@@ -1002,3 +1004,90 @@ def test_pages_get_the_models_pushed(monkeypatch):
                 got = json.loads(line[6:])["models"]
                 break
     assert got["up"] and got["data"][0]["id"] == "primary_chat"
+
+
+def test_a_backup_holds_the_chats_without_keys_and_restores_them(tmp_path, monkeypatch):
+    """4.14: backup, export and restore."""
+    import tarfile
+    from hearth_client import backup
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    cfg = cfgmod.Config()
+    cfg.providers["other"] = cfgmod.Provider(type="openai", base_url="http://x/v1", api_key="sk-secret")
+    cfgmod.save(cfg)
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    c.put("/api/chats/k", json={"title": "kept", "messages": [{"role": "user", "content": "remember me"}]})
+    r = c.get("/api/export")
+    assert r.status_code == 200
+    arch = tmp_path / "b.tar.gz"
+    arch.write_bytes(r.content)
+    with tarfile.open(arch) as t:
+        names = t.getnames()
+        assert "data/chats.db" in names and "config.yaml" in names
+        assert b"sk-secret" not in t.extractfile("config.yaml").read()
+    c.delete("/api/chats/k")
+    c.app.state.chats_db.close()
+    got = backup.restore(arch)
+    assert "chats.db" in got["restored"] and got["saved_first"]
+    c2 = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    assert c2.get("/api/chats/k").json()["title"] == "kept"
+    assert cfgmod.load().providers["other"].api_key == "sk-secret"  # (this machine's key kept)
+    # a crafted archive: names outside the format are left alone, a token isn't exported
+    import io
+    import json as _j
+    evil = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil, "w:gz") as t:
+        for name, data in (("hearth-backup.json", _j.dumps({"format": 1}).encode()), ("data/backups/x", b"gone?")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    keep = backup.latest()
+    backup.restore(evil)
+    assert keep.exists() and not (backup.backups_dir() / "x").exists()
+    from hearth_client.mcp_host import ServerConfig
+    c3 = cfgmod.load()
+    c3.mcp_servers = {"gh": ServerConfig(command="x", env={"GITHUB_TOKEN": "ghp_secret"})}
+    cfgmod.save(c3)
+    with tarfile.open(backup.make(tmp_path / "out")) as t:
+        assert b"ghp_secret" not in t.extractfile("config.yaml").read()
+    for k in range(9):
+        (backup.backups_dir() / f"hearth-backup-2026010{k}-000000.tar.gz").write_bytes(b"x")
+    backup.prune()
+    assert len(list(backup.backups_dir().glob("hearth-backup-*"))) == backup.KEEP
+
+
+def test_a_chat_can_go_without_a_tool_server_and_is_told_its_context_and_model(tmp_path, monkeypatch):
+    """4.15: per-chat tools, the context meter's numbers, the model kept with an answer."""
+    import json
+    from hearth_client import app as appmod
+    from hearth_client.mcp_host import ServerConfig
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    sent = []
+
+    async def fake_stream(prov, req, client=None):
+        sent.append(req)
+        yield json.dumps({"model": "qwen4:35b-a3b", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    cfg = cfgmod.Config(auto_retrieve=False)
+    cfg.mcp_servers = {"s": ServerConfig(command="x")}
+
+    class Host(_Host):
+        def openai_tools(self, without=frozenset()):
+            self.last_without = set(without)
+            return [] if "s" in without else [{"type": "function", "function": {"name": "s__find"}}]
+    app = create_app(cfg)
+    app.state.host = Host()
+    c = TestClient(app, base_url="http://localhost")
+    body = c.post("/api/chat", json={"model": "m", "tools_off": ["s", "nope"],
+                                     "messages": [{"role": "user", "content": "hi"}]}).text
+    assert not sent[0].get("tools") and "tools_off" not in sent[0]
+    ctx = next(json.loads(ln[6:])["hearth_context"] for ln in body.splitlines() if "hearth_context" in ln)
+    assert ctx["used"] > 0
+    c.post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    assert sent[1]["tools"]
+    cfg.mcp_servers["web"] = ServerConfig(command="python", args=["-m", "hearth_client.mcp_servers.web"])
+    c.post("/api/chat", json={"model": "m", "web_search": False, "messages": [{"role": "user", "content": "hi"}]})
+    assert app.state.host.last_without >= {"web"}  # (the web off: the window's own web server too)
+    c.put("/api/chats/m1", json={"title": "t", "messages": [{"role": "user", "content": "hi"},
+                                                           {"role": "assistant", "content": "ok", "model": "qwen4:35b-a3b"}]})
+    assert c.get("/api/chats/m1").json()["messages"][1]["model"] == "qwen4:35b-a3b"
