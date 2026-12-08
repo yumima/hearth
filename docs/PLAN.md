@@ -164,5 +164,5 @@ As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 →
 
 | ID | Item | Status |
 |---|---|---|
-| R.1 | Readiness: full tests, CI green on all platforms, suites at or above baseline, README/THIRD_PARTY/contract current, installer end-to-end, upgrade from 0.2.x and rollback, release notes | todo |
-| R.2 | Tag, review the draft release and its assets, publish | todo |
+| R.1 | Readiness: full tests, CI green on all platforms, suites at or above baseline, README/THIRD_PARTY/contract current, installer end-to-end, upgrade from 0.2.x and rollback, release notes. CI green on Linux (3.11, 3.12, 3.14), macOS and Windows for 04ae305 (run 48096027221), after fixing what had broken there since 0.3.0: the lock file (pygments), fcntl imported on Windows, an f-string only 3.12 reads, the interpreter behind uv's linked Python, MCP servers and schedules stopped on Windows, and `hearth update` on Windows (the launcher kept open by an entry-point lookup). Installer, update and rollback tested on all three | done |
+| R.2 | Tag, review the draft release and its assets, publish: v0.4.0 published 2026-12-08 (sums, manifest, wheels and install scripts checked; the site serves its installer) | done |
