@@ -34,6 +34,10 @@ Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth ro
 - **Taint tracking** per session: after a conversation has read something untrusted (a page, a search result, a tool's output), what could carry your data out is asked each time.
 - Every new surface keeps hearth's rule: loopback by default, a foreign Origin or Host refused, what it writes private to its owner. See the README's Security section.
 
+## Platforms
+- Linux, macOS and Windows, tested on each. The coding agent's sandbox is bubblewrap on Linux and Seatbelt on macOS (its temp folders shared; git hooks and editor settings refused outright); Windows has approvals only, and no browser helper.
+- Ollama stays at 0.40.21: 0.40.22 is still a release candidate.
+
 ## Upgrading from 0.3
 - `hearth update`; `hearth rollback` goes back. Settings, chats and models stay.
 - `hearth uninstall` now also removes tokens, scheduled tasks, trusted folders and MCP pins (unless `--keep-settings`).
