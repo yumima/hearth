@@ -372,6 +372,7 @@ def link_programs(version: str, client: bool) -> None:
                 except OSError:
                     pass  # still running
             if link.exists():
+                _let_go_of_launchers()
                 n = next(n for n in range(1000) if not (bin_dir / f"{exe(name)}.{n}.old").exists())
                 for wait in (0.2, 0.5, 1, 2, 4, 0):  # (a scanner may hold a new file for a moment)
                     try:
@@ -443,6 +444,17 @@ def _own_processes() -> list:
 def _running() -> bool:
     cfg = cfgmod.load(create=False)
     return background.gateway_identity(cfg) is not None and procs.listening_on(cfg.bind_port) in {p.pid for p in _own_processes()}
+
+
+def _let_go_of_launchers() -> None:
+    """This process runs from a launcher (a zip, on sys.path): looking up entry points
+    (pygments' plugins) leaves it open, and Windows won't move an open file."""
+    import gc
+    import importlib.metadata as md
+    fast = getattr(md, "FastPath", None)
+    if fast is not None and hasattr(fast.__new__, "cache_clear"):
+        fast.__new__.cache_clear()
+    gc.collect()
 
 
 def _holders(f: Path) -> str:

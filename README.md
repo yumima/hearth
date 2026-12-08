@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`444ca04`](https://github.com/yumima/hearth/commit/444ca04) Windows: the window's tests by platform; a launcher in use says by whom
 - [`f4000b0`](https://github.com/yumima/hearth/commit/f4000b0) Windows: MCP servers stopped by their tree; review fixes; tests by platform
 - [`dd59d25`](https://github.com/yumima/hearth/commit/dd59d25) CI on every platform: the interpreter's links, macOS's sandbox as it is
 - [`0ef4ca4`](https://github.com/yumima/hearth/commit/0ef4ca4) Windows and Python 3.11 again
