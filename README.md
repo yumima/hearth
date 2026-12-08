@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`ee3b7e9`](https://github.com/yumima/hearth/commit/ee3b7e9) site: Code mode in the window, the agent's 0.3.0 features, disk as measured
 - [`318b177`](https://github.com/yumima/hearth/commit/318b177) window: Code mode, on the agent core; Think levels
 - [`862cf6b`](https://github.com/yumima/hearth/commit/862cf6b) **ci:** the repository's own git config, paths as the model writes them, Windows
 - [`30bd489`](https://github.com/yumima/hearth/commit/30bd489) release prep: the window says local, evals tidy up after themselves, R.1 suites
