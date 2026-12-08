@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`5327746`](https://github.com/yumima/hearth/commit/5327746) camera, screen and video; remote access for paired devices (5.5, 5.14)
 - [`db1fb20`](https://github.com/yumima/hearth/commit/db1fb20) artifacts and canvas; MCP pinning, deferred tools and skills; scheduled tasks (5.3, 5.8, 5.9)
 - [`9d5adc6`](https://github.com/yumima/hearth/commit/9d5adc6) code interpreter and its files; no cloud providers unasked; per-client tokens (5.4, 4.17, 5.6, 5.13)
 - [`712ff11`](https://github.com/yumima/hearth/commit/712ff11) memory: the built-in server starts enabled (5.2)
@@ -74,7 +75,7 @@ it. What was in use stays in use if that fails.
 
 | Command | What it does |
 |---|---|
-| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another. A long session is summarised before it outgrows the model's window (kept in `~/.hearth/agent/progress`); `/compact` does it by hand. Its commands run in a sandbox (no network, writes only in the project; `/sandbox`), long ones in the background; hooks (`~/.hearth/agent/hooks.json`, Claude Code's format) can check its steps. After its changes it runs the project's tests (`/verify` sets the command), and hands broad questions to a read-only helper (`explore`; more in `.hearth/agents/*.md`). `/help` lists the rest |
+| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another. A long session is summarised before it outgrows the model's window (kept in `~/.hearth/agent/progress`); `/compact` does it by hand. Its commands run in a sandbox (no network, writes only in the project; `/sandbox`), long ones in the background; hooks (`~/.hearth/agent/hooks.json`, Claude Code's format) can check its steps. After its changes it runs the project's tests (`/verify` sets the command), and hands broad questions to a read-only helper (`explore`; more in `.hearth/agents/*.md`), and pages that need clicking through to a browser helper (`browse`) with a browser of its own. Skills in `~/.hearth/skills` (and a trusted project's `.hearth/skills`) are loaded when a task fits them. `/help` lists the rest |
 | `hearth -p "…"` | one task and its answer, for scripts: in a folder you trust, it edits without asking — not files that run things by themselves (git config and hooks, `.envrc`, editor, CI and test settings) — and runs no commands and uses no web. `--yolo` does all of it unasked |
 | `hearth chat` | chat in the terminal, without files (`/chat` and `/code` go from one to the other) |
 | `hearth client` | the chat window, with the engine started. `client install` builds it and adds **Hearth** to the app menu, `client uninstall` takes it out; `client --help` has its own commands |
@@ -85,6 +86,9 @@ it. What was in use stays in use if that fails.
 | `hearth provider list` · `add` · `remove` | a cloud, or another server that speaks OpenAI's API |
 | `hearth start` · `stop` · `restart` · `status` · `logs` | the engine (the service, where one is installed) |
 | `hearth autostart on\|off` | start it at login |
+| `hearth schedule add NAME --at 08:30 [--days mon-fri] \| --every 6h --dir D -- "…"` | a task the engine runs for you at a time, unattended, in plan mode (`--mode edits` in a folder you trust); `list` · `run` · `log` · `on`/`off` · `remove`. Answers are kept in `~/.hearth/schedules` and announced on the desktop |
+| `hearth token add NAME` · `list` · `remove` · `require on\|off` | an API key per client (only its hash kept); with `require on`, a request without one is refused |
+| `hearth client remote on\|off` · `client device add NAME` | the window from your phone or laptop over Tailscale, ZeroTier or WireGuard (off by default); a device pairs with a one-time code |
 | `hearth serve` | the engine in the foreground: what a service runs |
 | `hearth search "…"` | the engine's web search, without a model |
 | `hearth update` · `uninstall` | see above |
@@ -167,6 +171,26 @@ holding private data plus tools that reach the internet is a way for a hostile
 page to get that data out. `hearth chat` and the chat window ask, unless
 `search.chat: false` is in config.yaml; `hearth code` carries the same tools
 itself; `search.enabled: false` turns all of it off.
+
+**Remote access is off, and stays on the overlay.** `hearth client remote on`
+adds this computer's Tailscale, ZeroTier, WireGuard, Nebula or NetBird
+addresses to the window's, never the LAN's or 0.0.0.0, and answers only requests
+from those networks. A device gets in by pairing (`hearth client device add
+phone`: a one-time code, good for 15 minutes) and keeps a token in an HttpOnly,
+SameSite=Strict cookie; `device remove` ends it. A device chats, talks and reads
+its chats; the coding agent, MCP servers, providers, tool rules, settings,
+export and shutdown stay at the computer, and its "always" to a tool counts once.
+A WireGuard tunnel to a company or a VPN provider counts as an overlay too: turn
+remote access on only where the overlay's other members are yours.
+
+**The browser helper has nothing of yours.** `browse` runs Chrome or Chromium
+headless, in a profile made for the task and deleted after it: no sign-ins,
+cookies, files or memory. Every request it makes is checked, and one to this
+computer or the local network (by name, or by the address the name has) is
+refused, as are other schemes and downloads. A click or Enter that would act for
+you (sending a form, buying, posting, deleting) is asked each time; it types no
+passwords; what it reads is untrusted (3.12), as web pages are. Scheduled tasks
+and `hearth -p` have no browser.
 
 ## Develop
 

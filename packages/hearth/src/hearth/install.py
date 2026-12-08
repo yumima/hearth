@@ -779,6 +779,12 @@ def uninstall(keep_models: bool, keep_settings: bool, say: Say) -> None:
         for f in ("config.yaml", "measured.json", "hearth.log", "hearth.log.1", "ollama.log", "ollama.log.1",
                   "hearth.pid", "ollama.pid", "searxng.log", "searxng.log.1"):
             (paths.home() / f).unlink(missing_ok=True)
+        # (what later items keep: API tokens, scheduled tasks and their answers, trusted folders, MCP pins)
+        for f in ("trusted.json", "agent/mcp-pins.json", "agent/.mcp-pins.lock"):
+            (paths.home() / f).unlink(missing_ok=True)
+        for d in ("tokens", "schedules"):
+            if (paths.home() / d).is_dir() and not (paths.home() / d).is_symlink():
+                shutil.rmtree(paths.home() / d, ignore_errors=True)
         try:
             paths.home().rmdir()  # only if nothing else is in it
         except OSError:
