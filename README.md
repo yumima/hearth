@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`1141795`](https://github.com/yumima/hearth/commit/1141795) search: merged and deduplicated across providers; readable pages and PDFs (3.3, 3.4)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 

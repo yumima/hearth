@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sqlite3
 import sys
+import time
 from array import array
 from pathlib import Path
 
@@ -29,6 +31,12 @@ from mcp.server.fastmcp import FastMCP
 # ── config (env-overridable; loopback defaults match hearth) ──────────────────
 EMBED_URL = os.environ.get("HEARTH_CLIENT_EMBED_URL", "http://127.0.0.1:11435/v1/embeddings")
 EMBED_MODEL = os.environ.get("HEARTH_CLIENT_EMBED_MODEL", "embedding")
+# The engine's CPU reranker (3.5); "" or "none" for none. Without one installed
+# it answers 503 and the fused order stands.
+RERANK_URL = os.environ.get("HEARTH_CLIENT_RERANK_URL",
+                            EMBED_URL[: -len("/embeddings")] + "/rerank" if EMBED_URL.endswith("/embeddings") else "none")
+RERANK_POOL = 30
+RERANK_SECONDS = 15.0
 MAX_FILE_BYTES = 20 * 1024 * 1024
 CHUNK_CHARS = 1000
 CHUNK_OVERLAP = 150
@@ -69,15 +77,23 @@ _INDEXABLE = _TEXT_EXTS | {".pdf", ".docx"}
 
 
 
-def _db_path() -> Path:
+_STORE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+
+
+def _db_path(store: str | None = None) -> Path:
+    """The index: the user's files (rag.db), or a project's own (3.7: rag-<id>.db)."""
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     d = Path(base) / "hearth-client"
     d.mkdir(parents=True, exist_ok=True)
-    return d / "rag.db"
+    if store is None:
+        return d / "rag.db"
+    if not _STORE.fullmatch(store):
+        raise ValueError(f"not a store name: {store!r}")
+    return d / f"rag-{store}.db"
 
 
-def _db() -> sqlite3.Connection:
-    con = sqlite3.connect(_db_path(), timeout=10.0)
+def _db(store: str | None = None) -> sqlite3.Connection:
+    con = sqlite3.connect(_db_path(store), timeout=10.0)
     con.execute("PRAGMA busy_timeout=5000")  # wait, don't error, on concurrent writes
     con.execute("PRAGMA journal_mode=WAL")    # concurrent readers + one writer
     con.execute(
@@ -91,7 +107,47 @@ def _db() -> sqlite3.Connection:
         if not _prefixes():  # made before schemes were kept, the way they are made now
             con.execute("UPDATE chunks SET scheme=?", (_scheme(),))
         con.commit()
+    # words, for the keyword half of hybrid search (3.5): rowid = chunks.id, kept
+    # in step by the database itself (whatever writes chunks, an older hearth too)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 1:
+        _build_words(con)
     return con
+
+
+_fts_ok = True  # SQLite built without FTS5: the keyword half is left out, the rest works
+
+
+def _build_words(con: sqlite3.Connection) -> None:
+    """The keyword table and its triggers, made once (in one transaction: the
+    window and the rag server may open the index at the same moment)."""
+    global _fts_ok
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        if con.execute("PRAGMA user_version").fetchone()[0] >= 1:  # the other one made it meanwhile
+            con.execute("COMMIT")
+            return
+        for stmt in ("""DROP TRIGGER IF EXISTS chunks_ai""", """DROP TRIGGER IF EXISTS chunks_ad""",
+                     """DROP TRIGGER IF EXISTS chunks_au""", """DROP TABLE IF EXISTS chunks_fts""",
+                     """CREATE VIRTUAL TABLE chunks_fts USING fts5(text, tokenize='unicode61 remove_diacritics 2')""",
+                     """CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                        INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END""",
+                     """CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+                        DELETE FROM chunks_fts WHERE rowid = old.id; END""",
+                     """CREATE TRIGGER chunks_au AFTER UPDATE OF text ON chunks BEGIN
+                        DELETE FROM chunks_fts WHERE rowid = old.id;
+                        INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END""",
+                     """INSERT INTO chunks_fts(rowid, text) SELECT id, text FROM chunks""",
+                     """PRAGMA user_version = 1"""):
+            con.execute(stmt)
+        con.execute("COMMIT")
+    except sqlite3.OperationalError as e:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        if "fts5" in str(e).lower():
+            _fts_ok = False
+            print("rag: this SQLite has no FTS5: searching by meaning only", file=sys.stderr)
+        else:
+            raise
 
 
 # How many stale chunks one search makes again: the rest wait for later searches
@@ -99,13 +155,14 @@ def _db() -> sqlite3.Connection:
 REEMBED_PER_SEARCH = 256
 
 
-def _reembed(con: sqlite3.Connection, limit: int | None = None, dim: int | None = None) -> int:
+def _reembed(con: sqlite3.Connection, limit: int | None = None, dim: int | None = None,
+             roots: list[Path] | None = None) -> int:
     """Make again the vectors made another way (another scheme, or a length
     other than `dim`), from the stored text: no file is read. Rows the index may
     no longer show are deleted, not sent to the embedder again. One batch at a
     time, each committed, so a failure costs that batch only (it is tried again
     later) and the database isn't held. Returns how many were made again."""
-    roots = _roots()
+    roots = roots if roots is not None else _roots()
     gone = [(cid,) for cid, src in con.execute("SELECT id, source FROM chunks") if not _allowed(Path(src), roots)]
     if gone:
         con.executemany("DELETE FROM chunks WHERE id=?", gone)
@@ -131,12 +188,12 @@ def _reembed(con: sqlite3.Connection, limit: int | None = None, dim: int | None 
 
 
 # ── embeddings + vector math (pure-Python; numpy not required) ────────────────
-def _embed(texts: list[str], kind: str = "document") -> list[list[float]]:
+def _embed(texts: list[str], kind: str = "document", timeout: float = 120.0) -> list[list[float]]:
     """Vectors for texts that are stored ("document") or asked ("query")."""
     pre = _prefixes().get(kind, "")
     texts = [pre + t for t in texts]
     out: list[list[float]] = []
-    with httpx.Client(timeout=120.0) as client:
+    with httpx.Client(timeout=timeout) as client:
         for i in range(0, len(texts), EMBED_BATCH):
             grp = texts[i : i + EMBED_BATCH]
             r = client.post(EMBED_URL, json={"model": EMBED_MODEL, "input": grp})
@@ -205,11 +262,11 @@ def _read_text(p: Path) -> str | None:
 
 
 # ── core operations (importable for tests; tools below just format these) ─────
-def _roots() -> list[Path]:
+def _roots(raw: str | None = None) -> list[Path]:
     """The folders the model may have indexed: HEARTH_RAG_ROOTS (separated by
     the system's path separator), else ~/Documents. The model chooses what to
     index, and what it reads may tell it to index ~/.ssh: it can't."""
-    raw = os.environ.get("HEARTH_RAG_ROOTS")
+    raw = raw if raw is not None else os.environ.get("HEARTH_RAG_ROOTS")
     roots = [Path(r).expanduser() for r in raw.split(os.pathsep) if r.strip()] if raw else [Path.home() / "Documents"]
     return [r.resolve() for r in roots]
 
@@ -224,8 +281,8 @@ def _allowed(p: Path, roots: list[Path]) -> bool:
     return False
 
 
-def _do_index(path: str) -> dict:
-    roots = _roots()
+def _do_index(path: str, store: str | None = None, roots: list[Path] | None = None) -> dict:
+    roots = roots if roots is not None else _roots()
     root = Path(path).expanduser()
     if not root.is_absolute() and roots:
         root = roots[0] / root
@@ -240,7 +297,7 @@ def _do_index(path: str) -> dict:
     else:
         return {"error": f"no such path: {path}"}
 
-    con = _db()
+    con = _db(store)
     indexed = skipped = total_chunks = 0
     try:
         for p in files:
@@ -271,52 +328,172 @@ def _do_index(path: str) -> dict:
             if len(vecs) != len(chunks):  # never store misaligned text↔vector pairs
                 skipped += 1
                 continue
-            con.execute("DELETE FROM chunks WHERE source=?", (src,))
+            _drop(con, "source=?", (src,))
             con.executemany(
                 "INSERT INTO chunks(source,chunk_idx,text,dim,vec,mtime,scheme) VALUES(?,?,?,?,?,?,?)",
                 [(src, idx, c, len(v), _pack(_normalize(v)), st.st_mtime, _scheme())
                  for idx, (c, v) in enumerate(zip(chunks, vecs))],
             )
+            con.commit()  # each file on its own: the index isn't held while the next is embedded
             indexed += 1
             total_chunks += len(chunks)
         con.commit()
-        remade = _reembed(con)  # after the files: what they didn't replace, made the new way
+        remade = _reembed(con, roots=roots)  # after the files: what they didn't replace, made the new way
     finally:
         con.close()
     out = {"files": indexed, "chunks": total_chunks, "skipped": skipped, "candidates": len(files)}
     return {**out, "remade": remade} if remade else out
 
 
-def _do_search(query: str, k: int = 5) -> list[dict]:
-    q = _normalize(_embed([query], "query")[0])
-    con = _db()
+def _drop(con: sqlite3.Connection, where: str, args: tuple) -> int:
+    """Delete chunks (their words go with them: a trigger)."""
+    return con.execute(f"DELETE FROM chunks WHERE {where}", args).rowcount
+
+
+# How many each half of hybrid search brings to the fusion, and its constant.
+POOL = 50
+RRF_K = 60
+_STOP = set("""a an and are as at be by did do does for from had has have how i if in is it its me my of on or
+should so than that the their them then there these they this to was were what when where which who why will
+with would you your""".split())
+
+
+def _fts_query(query: str) -> str:
+    """The question's words for FTS5, any of them (BM25 ranks those with more,
+    and rarer, first); each quoted, so nothing in it is read as syntax."""
+    words = [w for w in re.findall(r"\w+", query.lower()) if w not in _STOP]
+    return " OR ".join(f'"{w}"' for w in dict.fromkeys(words))
+
+
+def _covers(text: str, terms: list[str]) -> float:
+    """The share of the question's words in a chunk (a word's longer forms count: take, takes)."""
+    if not terms:
+        return 0.0
+    have = set(re.findall(r"\w+", text.lower()))
+    return sum(any(h == t or (len(t) >= 3 and h.startswith(t)) for h in have) for t in terms) / len(terms)
+
+
+def _do_search(query: str, k: int = 5, roots: list[Path] | None = None, store: str | None = None,
+               look_only: bool = False) -> list[dict]:
+    """Hybrid (3.5): the chunks nearest in meaning and those with the question's
+    words (BM25), fused by reciprocal rank: a chunk high in both comes first, and
+    an exact name or number the embedding blurs (K7, a model number) still counts."""
+    if look_only:  # read only: nothing made, migrated or waited on (the server's own search does that)
+        try:
+            con = sqlite3.connect(f"file:{_db_path(store)}?mode=ro", uri=True, timeout=1.0)
+            if con.execute("PRAGMA user_version").fetchone()[0] < 1:
+                con.close()
+                return []
+        except sqlite3.Error:
+            return []
+        con.close()
+    q = _normalize(_embed([query], "query", **({"timeout": 3.0} if look_only else {}))[0])
+    con = (sqlite3.connect(f"file:{_db_path(store)}?mode=ro", uri=True, timeout=1.0) if look_only
+           else _db(store))
     try:
-        _reembed(con, REEMBED_PER_SEARCH, len(q))
+        roots = roots if roots is not None else _roots()
+        if not look_only:  # (a look only reads: what is stale or outside waits for the server's own search)
+            _reembed(con, REEMBED_PER_SEARCH, len(q), roots)
         # only vectors made the way the query was: another way can't be compared
-        rows = con.execute("SELECT source, chunk_idx, text, vec FROM chunks WHERE scheme IS ? AND dim = ?",
+        rows = con.execute("SELECT id, source, chunk_idx, text, vec FROM chunks WHERE scheme IS ? AND dim = ?",
                            (_scheme(), len(q))).fetchall()
+        fq = _fts_query(query) if _fts_ok else ""
+        words = [i for (i,) in con.execute(
+            "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?",
+            (fq, POOL))] if fq else []
+        by_id = {r[0]: r for r in rows}
+        missing = [i for i in words if i not in by_id]
+        if missing:  # a word hit whose vector is stale: still a hit
+            marks = ",".join("?" * len(missing))
+            for r in con.execute(f"SELECT id, source, chunk_idx, text, NULL FROM chunks WHERE id IN ({marks})", missing):
+                by_id[r[0]] = r
     finally:
         con.close()
-    scored = []
-    roots = _roots()
-    for src, idx, text, blob in rows:
-        if not _allowed(Path(src), roots):
-            continue  # indexed before the index had bounds, or the bounds were narrowed: not shown
+    near = []
+    for cid, src, idx, text, blob in rows:
         try:
             v = _unpack(blob)
         except (ValueError, TypeError):
             continue  # corrupt/partial blob — skip this row, don't kill the search
-        if len(v) != len(q):
+        if len(v) == len(q):
+            near.append((sum(a * b for a, b in zip(q, v)), cid))  # cosine (both normalized)
+    near.sort(reverse=True)
+    fused: dict[int, float] = {}
+    cosine = dict((cid, s) for s, cid in near)
+    for ranked in ([cid for _, cid in near[:POOL]], words):
+        for rank, cid in enumerate(ranked):
+            fused[cid] = fused.get(cid, 0.0) + 1.0 / (RRF_K + rank + 1)
+    near_top = {cid for _, cid in near[:AGREE_TOP]}
+    terms = [w for w in dict.fromkeys(re.findall(r"\w+", query.lower())) if w not in _STOP]
+    pool = []
+    for cid in sorted(fused, key=lambda c: (-fused[c], -cosine.get(c, 0.0))):
+        if cid not in by_id:
             continue
-        score = sum(a * b for a, b in zip(q, v))  # cosine (both normalized)
-        scored.append((score, src, idx, text))
-    scored.sort(key=lambda t: t[0], reverse=True)
-    return [{"score": round(s, 4), "source": src, "chunk": idx, "text": txt}
-            for s, src, idx, txt in scored[: max(1, k)]]
+        _, src, idx, text, _ = by_id[cid]
+        if not _allowed(Path(src), roots):
+            continue  # indexed before the index had bounds, or the bounds were narrowed: not shown
+        # score: what the order is by (fused ranks, ×100 to read); cosine: nearness in meaning
+        pool.append({"score": round(fused[cid] * 100, 2), "cosine": round(cosine.get(cid, 0.0), 4), "source": src,
+                     "chunk": idx, "text": text, "both": cid in near_top and _covers(text, terms) >= AGREE_COVER})
+        if len(pool) >= min(max(k, RERANK_POOL), 200):
+            break
+    ranked = _rerank(query, pool, 4.0, backoff=60) if look_only else _rerank(query, pool)
+    return (ranked if ranked is not None else pool)[: max(1, k)]
 
 
-def _do_stats() -> dict:
-    con = _db()
+_rerank_off_until = 0.0
+AGREE_TOP = 10      # "both searches agree": among the nearest this many in meaning,
+AGREE_COVER = 0.5   # and holding this share of the question's words
+AUTO_K = 3          # what auto-retrieval adds at most
+AUTO_RELEVANCE = 0.5
+
+
+def auto(query: str, roots_raw: str | list[Path] | None = None, store: str | None = None) -> list[dict]:
+    """What the user's files say about a question, for a chat that didn't ask
+    (3.6): only chunks that clearly bear on it, so most questions get nothing.
+    Clearly: the reranker scores it relevant, or (without one) it is near in
+    meaning and has the question's words, both. [] when nothing is indexed."""
+    query = query.strip()
+    if len(query) < 8 or len(_fts_query(query).split(" OR ")) < 2:
+        return []  # "thanks", "ok go on": nothing to look up
+    roots = (_roots(roots_raw) if isinstance(roots_raw, str) else [Path(r).resolve() for r in roots_raw]
+             if roots_raw is not None else None)
+    hits = _do_search(query, AUTO_K * 3, roots, store, look_only=True)
+    keep = ([h for h in hits if (h.get("relevance") or 0) >= AUTO_RELEVANCE] if any("relevance" in h for h in hits)
+            else [h for h in hits if h.get("both")])
+    return keep[:AUTO_K]
+
+
+def _rerank(query: str, hits: list[dict], timeout: float = RERANK_SECONDS, backoff: int = 600) -> list[dict] | None:
+    """The hits, best first by the engine's cross-encoder; None when there is
+    none (not installed, not reachable): then the fused order stands. A miss is
+    remembered for a minute, so a search doesn't wait on it every time."""
+    global _rerank_off_until
+    if len(hits) < 2 or RERANK_URL.lower() in ("", "none") or time.monotonic() < _rerank_off_until:
+        return None
+    try:
+        r = httpx.post(RERANK_URL, json={"query": query, "documents": [h["text"] for h in hits]},
+                       timeout=timeout)
+        r.raise_for_status()
+        results = r.json()["results"]
+        order = [x["index"] for x in results if isinstance(x.get("index"), int) and 0 <= x["index"] < len(hits)]
+        if sorted(order) != list(range(len(hits))):
+            raise ValueError("not every hit came back once")
+        if not all(isinstance(x.get("relevance_score"), (int, float)) for x in results):
+            raise ValueError("a result without a relevance score")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        # none installed: asked again in a minute; too slow on this machine: in ten
+        _rerank_off_until = time.monotonic() + (backoff if isinstance(e, httpx.TimeoutException) else 60)
+        print(f"rag: no reranking ({str(e)[:120]})", file=sys.stderr)
+        return None
+    rel = {x["index"]: x.get("relevance_score") for x in results}
+    return [{**hits[i], "relevance": rel[i], "score": round(float(rel[i] or 0), 4)} for i in order]
+
+
+def _do_stats(store: str | None = None) -> dict:
+    if store is not None and not _db_path(store).exists():
+        return {"sources": 0, "chunks": 0}
+    con = _db(store)
     try:
         chunks = con.execute("SELECT count(*) FROM chunks").fetchone()[0]
         sources = con.execute("SELECT count(DISTINCT source) FROM chunks").fetchone()[0]
@@ -325,14 +502,13 @@ def _do_stats() -> dict:
     return {"sources": sources, "chunks": chunks}
 
 
-def _do_forget(source: str) -> dict:
+def _do_forget(source: str, store: str | None = None) -> dict:
     target = str(Path(source).expanduser().resolve())
-    con = _db()
+    con = _db(store)
     try:
-        cur = con.execute("DELETE FROM chunks WHERE source=? OR source LIKE ?",
-                          (target, target.rstrip("/") + "/%"))
+        n = _drop(con, "source=? OR source LIKE ?", (target, target.rstrip("/") + "/%"))
         con.commit()
-        return {"removed_chunks": cur.rowcount}
+        return {"removed_chunks": n}
     finally:
         con.close()
 
@@ -353,7 +529,8 @@ def search(query: str, k: int = 5) -> str:
     if not hits:
         return "No indexed content yet (or no matches). Use `index` to add files first."
     return "\n\n".join(
-        f"[{i+1}] {h['source']} (chunk {h['chunk']}, score {h['score']})\n{h['text']}"
+        f"[{i+1}] {h['source']} (chunk {h['chunk']}, " + (f"relevance {h['relevance']}" if "relevance" in h
+                                                           else f"score {h['score']}") + f")\n{h['text']}"
         for i, h in enumerate(hits)
     )
 

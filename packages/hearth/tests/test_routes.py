@@ -487,3 +487,16 @@ def test_roles_reload_from_disk(tmp_path, monkeypatch):
     client, _ = _client()
     assert client.post("/admin/roles/reload").json()["roles"]["primary_chat"]["model"] == "from-disk"
     assert client.app.state.cfg.roles["primary_chat"].model == "from-disk"
+
+
+def test_rerank_says_when_none_is_installed_and_orders_when_one_is(monkeypatch, tmp_path):
+    from hearth import rerank
+    monkeypatch.setenv("HEARTH_RERANKER_DIR", str(tmp_path / "none"))
+    c, _ = _client()
+    r = c.post("/v1/rerank", json={"query": "q", "documents": ["a", "b"]})
+    assert r.status_code == 503 and "no reranker installed" in r.json()["error"]["message"]
+    monkeypatch.setattr(rerank, "installed", lambda: True)
+    monkeypatch.setattr(rerank.Reranker, "score", lambda self, q, docs: [0.1, 0.9, 0.5][:len(docs)])
+    r = c.post("/v1/rerank", json={"query": "q", "documents": ["a", {"text": "b"}, "c"], "top_n": 2})
+    assert r.json()["results"] == [{"index": 1, "relevance_score": 0.9}, {"index": 2, "relevance_score": 0.5}]
+    assert c.post("/v1/rerank", json={"query": 1, "documents": []}).status_code == 400

@@ -328,7 +328,7 @@ def test_the_chats_are_the_owners(tmp_path, monkeypatch):
     old = os.umask(0o022)
     try:
         con = appmod._open_chats_db()
-        con.execute("INSERT INTO conversations VALUES ('a','t',0,0)")
+        con.execute("INSERT INTO conversations(id,title,created,updated) VALUES ('a','t',0,0)")
         con.commit()
     finally:
         os.umask(old)
@@ -552,3 +552,58 @@ def test_an_answer_s_sources_are_kept_clean():
                 {"n": True, "url": "https://b.org"}]}]
     c.put("/api/chats/s1", json={"title": "t", "messages": msgs})
     assert c.get("/api/chats/s1").json()["messages"][1]["sources"] == [{"n": 1, "title": "A", "url": "https://a.org"}]
+
+
+def test_the_window_looks_in_the_user_s_files_only_when_set_up(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from hearth_client import app as appmod
+    from hearth_client.mcp_servers import rag
+    seen = []
+    monkeypatch.setattr(rag, "auto", lambda q, roots, store=None: seen.append((q, roots)) or
+                        [{"source": "/d/k7.md", "chunk": 0, "text": "K7 takes S-40"}])
+    msgs = [{"role": "user", "content": "which spring does the K7 take"}]
+    cfg = SimpleNamespace(auto_retrieve=True, mcp_servers={"rag": SimpleNamespace(env={"HEARTH_RAG_ROOTS": "/d"})})
+    text, args = asyncio.run(appmod._auto_retrieve(cfg, msgs))
+    assert seen == [("which spring does the K7 take", "/d")] and "K7 takes S-40" in text and args["k"] == 1
+    assert asyncio.run(appmod._auto_retrieve(SimpleNamespace(auto_retrieve=False, mcp_servers=cfg.mcp_servers), msgs)) is None
+    assert asyncio.run(appmod._auto_retrieve(SimpleNamespace(auto_retrieve=True, mcp_servers={}), msgs)) is None
+
+
+def test_files_stay_here_when_the_provider_is_elsewhere(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from hearth_client import app as appmod
+    msgs = [{"role": "user", "content": "which spring does the K7 take"}]
+    env = SimpleNamespace(auto_retrieve=True, mcp_servers={"rag": SimpleNamespace(env={"HEARTH_CLIENT_EMBED_MODEL": "x"})})
+    assert asyncio.run(appmod._auto_retrieve(env, msgs)) is None  # embeds another way: not this process's to look
+
+
+def test_a_project_has_its_instructions_files_and_own_index(tmp_path, monkeypatch):
+    from hearth_client.mcp_servers import rag
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document", timeout=0: [[1.0, 0.0] for _ in texts])
+    from pathlib import Path
+    folder = Path.home() / "notes"
+    folder.mkdir()
+    (folder / "k7.md").write_text("The K7 relief valve takes spring S-40.")
+    c = _client()
+    p = c.post("/api/projects", json={"name": "Valves", "instructions": "Answer in metric.",
+                                       "folders": [str(folder), "relative/x", str(Path.home() / ".hidden"),
+                                                   "/proc", str(Path.home()), "/"]}).json()
+    assert p["folders"] == [str(folder.resolve())] and len(p["refused"]) == 5
+    up = c.post(f"/api/projects/{p['id']}/files", files={"file": ("spec.txt", b"The K9 is inspected yearly.")}).json()
+    assert up["index"]["files"] == 1
+    idx = c.post(f"/api/projects/{p['id']}/index").json()["indexed"]
+    assert idx[str(folder.resolve())]["files"] == 1
+    got = c.get(f"/api/projects/{p['id']}").json()
+    assert got["files"] == [{"name": "spec.txt", "bytes": 27}] and got["index"]["chunks"] == 2
+    assert rag._do_stats()["chunks"] == 0  # the user's own index is untouched
+    assert c.put("/api/chats/s2", json={"title": "t", "project": "0123456789ab", "messages": []}).status_code == 404
+    c.put("/api/chats/s1", json={"title": "t", "project": p["id"], "messages": []})
+    assert c.get("/api/chats/s1").json()["project"] == p["id"]
+    from hearth_client import projects
+    msgs = projects.with_instructions([{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], got)
+    assert [m["role"] for m in msgs] == ["system", "system", "user"] and "Answer in metric." in msgs[1]["content"]
+    assert c.post(f"/api/projects/{p['id']}/files", files={"file": (".env", b"x")}).status_code == 400
+    assert c.delete(f"/api/projects/{p['id']}").json()["ok"] and not rag._db_path(p["id"]).exists()
+    assert c.get("/api/chats/s1").json()["project"] is None

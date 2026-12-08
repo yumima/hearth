@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import pytest
 
 from hearth_client.mcp_servers import rag, web
@@ -232,3 +233,99 @@ def test_without_prefixes_an_old_index_is_not_made_again(rag_env, monkeypatch):
 def test_a_prefix_setting_that_is_not_known_means_none(monkeypatch, capsys):
     monkeypatch.setenv("HEARTH_CLIENT_EMBED_PREFIXES", "off")
     assert rag._prefixes() == {} and "not none or nomic" in capsys.readouterr().err
+
+
+# ── hybrid search and reranking (3.5) ───────────────────────────────────────
+
+def _store(docs, rows):
+    con = rag._db()
+    for i, (name, text, vec) in enumerate(rows):
+        con.execute("INSERT INTO chunks(source,chunk_idx,text,dim,vec,mtime,scheme) VALUES(?,?,?,?,?,?,?)",
+                    (str(docs / name), 0, text, 2, rag._pack(rag._normalize(vec)), 0, rag._scheme()))
+    con.commit()
+    con.close()
+
+
+def test_an_exact_word_the_embedding_blurs_still_finds_its_chunk(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document": [[1.0, 0.0] for _ in texts])
+    _store(docs, [(f"near{i}.md", f"valve notes {i}", [1.0, 0.01 * i]) for i in range(8)]
+           + [("k7.md", "The K7 takes spring S-40.", [0.2, 1.0])])
+    hits = rag._do_search("which spring does the K7 take", 3)
+    assert hits[0]["source"].endswith("k7.md")  # first in words, far in meaning: fused, it leads
+    rag._do_forget(str(docs / "k7.md"))
+    con = rag._db()
+    assert con.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'k7'").fetchone()[0] == 0
+    con.close()
+
+
+def test_the_reranker_orders_the_hits_and_its_absence_costs_nothing(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document": [[1.0, 0.0] for _ in texts])
+    _store(docs, [("a.md", "alpha", [1.0, 0.0]), ("b.md", "beta", [0.9, 0.1]), ("c.md", "gamma", [0.5, 0.5])])
+    base = [h["source"] for h in rag._do_search("q", 3)]
+    monkeypatch.setattr(rag, "RERANK_URL", "http://rerank.test/v1/rerank")
+
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"results": [{"index": 2, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.5},
+                                            {"index": 1, "relevance_score": 0.1}]}
+    monkeypatch.setattr(rag.httpx, "post", lambda *a, **k: R())
+    got = rag._do_search("q", 2)
+    assert [h["source"] for h in got] == [base[2], base[0]] and got[0]["relevance"] == 0.9
+
+    def down(*a, **k):
+        raise rag.httpx.ConnectError("no engine")
+    monkeypatch.setattr(rag.httpx, "post", down)
+    assert [h["source"] for h in rag._do_search("q", 3)] == base
+
+
+def test_words_stay_in_step_whatever_writes_the_chunks(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    rag._db().close()
+    con = sqlite3.connect(rag._db_path())  # as an older hearth would: chunks only
+    con.execute("INSERT INTO chunks(source,chunk_idx,text,dim,vec,mtime,scheme) VALUES(?,?,?,?,?,?,?)",
+                (str(docs / "a.md"), 0, "zebra crossing", 2, rag._pack([1.0, 0.0]), 0, rag._scheme()))
+    con.execute("UPDATE chunks SET text='okapi crossing'")
+    con.commit()
+    con.close()
+    con = rag._db()
+    match = lambda w: con.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH ?", (w,)).fetchone()[0]
+    assert (match("okapi"), match("zebra")) == (1, 0)
+    con.close()
+
+
+def test_auto_retrieval_adds_only_what_both_searches_agree_on(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document", timeout=0: [[1.0, 0.0] for _ in texts])
+    _store(docs, [("k7.md", "The K7 relief valve takes spring S-40.", [1.0, 0.0]),
+                  ("far.md", "spring cleaning list", [0.0, 1.0])])
+    got = rag.auto("which spring does the K7 valve take", str(docs))
+    assert [h["source"] for h in got] == [str(docs / "k7.md")]
+    assert rag.auto("thanks!", str(docs)) == []
+    assert rag.auto("which spring does the K7 valve take", str(tmp_path / "elsewhere")) == []
+
+
+def test_a_look_never_changes_the_index(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document", timeout=0: [[1.0, 0.0] for _ in texts])
+    _store(docs, [("k7.md", "The K7 relief valve takes spring S-40.", [1.0, 0.0])])
+    assert rag.auto("which spring does the K7 valve take", str(tmp_path / "elsewhere")) == []
+    assert rag._do_stats()["chunks"] == 1  # outside the roots it was given: not shown, and not deleted
+
+
+def test_the_words_table_is_built_once_by_whichever_opens_first(tmp_path):
+    a, b = rag._db(), sqlite3.connect(rag._db_path(), timeout=10)
+    rag._build_words(b)  # a second opener, after the first built it: nothing to do
+    assert b.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert b.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'chunks_a%'").fetchone()[0] == 3
+    a.close(); b.close()
