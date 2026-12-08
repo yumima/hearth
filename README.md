@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`6c6760d`](https://github.com/yumima/hearth/commit/6c6760d) browser helper; uninstall removes the new stores; release notes draft (5.15, R.1)
 - [`5327746`](https://github.com/yumima/hearth/commit/5327746) camera, screen and video; remote access for paired devices (5.5, 5.14)
 - [`db1fb20`](https://github.com/yumima/hearth/commit/db1fb20) artifacts and canvas; MCP pinning, deferred tools and skills; scheduled tasks (5.3, 5.8, 5.9)
 - [`9d5adc6`](https://github.com/yumima/hearth/commit/9d5adc6) code interpreter and its files; no cloud providers unasked; per-client tokens (5.4, 4.17, 5.6, 5.13)
