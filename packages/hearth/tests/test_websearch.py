@@ -352,3 +352,68 @@ def test_only_text_is_read(ctype, head, ok):
 ])
 def test_more_text_and_binary(ctype, head, ok):
     assert websearch._is_text(ctype, head) is ok
+
+
+# ── readable pages and PDFs (3.4) ───────────────────────────────────────────
+
+def _pdf(text: str) -> bytes:
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Title (Pump manual) >>"]
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+    return out + b"trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+
+
+def test_a_pdf_is_read_page_by_page():
+    title, text = websearch.pdf_to_text(_pdf("Max pressure is 6 bar"))
+    assert title == "Pump manual" and text.startswith("[page 1]") and "Max pressure is 6 bar" in text
+    assert websearch.pdf_to_text(b"%PDF-1.4 garbage") == ("", "")
+
+
+def test_a_page_s_article_without_its_menus():
+    body = " ".join(f"The valve holds pressure in test {i} and is inspected yearly." for i in range(20))
+    raw = (f"<html><head><title>Valve notes</title></head><body><nav><a href=/>Home</a> <a href=/a>About</a></nav>"
+           f"<article><h1>Valves</h1><p>{body}</p></article><footer>Copyright cookie banner</footer></body></html>")
+    title, text = websearch.readable(raw, "https://v.example/notes")
+    assert title == "Valve notes" and "inspected yearly" in text and "cookie banner" not in text
+    # a page with little article text (a listing): everything visible, as before
+    _, short = websearch.readable("<html><body><ul><li>alpha</li><li>beta</li></ul></body></html>")
+    assert "alpha" in short and "beta" in short
+
+
+def test_pdf_review_cases():
+    import io
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter()
+    for page in PdfReader(io.BytesIO(_pdf("Secret plan"))).pages:
+        w.add_page(page)
+    w.encrypt(user_password="pw", owner_password="pw", algorithm="RC4-128")
+    buf = io.BytesIO()
+    w.write(buf)
+    assert websearch.pdf_to_text(buf.getvalue()) == ("", websearch._ENCRYPTED)
+    assert websearch._title_of('<html><head><title>Real</title></head><body><svg><title>Close</title></svg>') == "Real"
+    assert websearch._title_of("<html><body><titlebar>x</titlebar></body>") == ""
+
+
+def test_a_compressed_body_is_decoded_once():
+    import asyncio, gzip
+    import httpx
+
+    def handler(req):
+        return httpx.Response(200, headers={"content-encoding": "gzip", "content-type": "text/html"},
+                              content=gzip.compress(b"<html><title>T</title><p>hello</p></html>"))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await websearch._get_capped(c, "https://x.test/", 1000)
+    r, cut = asyncio.run(go())
+    assert not cut and "hello" in r.text and r.url == "https://x.test/"
