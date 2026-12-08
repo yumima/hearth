@@ -639,7 +639,7 @@ def _calls(*pairs):
 
 class _Host:
     def __init__(self, read_only=True, wait=0.2):
-        self.ro, self.wait, self.got = read_only, wait, []
+        self.ro, self.wait, self.got, self.spans = read_only, wait, [], []
     def has_tools(self): return True
     def openai_tools(self, without=frozenset()): return [{"type": "function", "function": {"name": "s__find"}}]
     def read_only(self, name): return self.ro
@@ -649,19 +649,20 @@ class _Host:
         return SimpleNamespace(server="s", name=name.split("__")[-1], description="", read_only=self.read_only(name))
     async def call(self, name, args, user_approved=False):
         import asyncio
+        import time
+        began = time.monotonic()
         await asyncio.sleep(self.wait)
+        self.spans.append((began, time.monotonic()))
         self.got.append(args)
         return {"ok": True, "content": f"found {args.get('q')}"}
 
 
 def test_reads_run_side_by_side_and_come_back_in_order(monkeypatch):
-    import time
     done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
     host = _Host()
-    t = time.monotonic()
     sent, _ = _loop(monkeypatch, [[_calls(("s__find", '{"q":"a"}'), ("s__find", '{"q":"b"}'),
                                           ("s__find", '{"q":"c"}'))], [done]], host)
-    assert time.monotonic() - t < 0.5  # three 0.2 s reads together
+    assert max(b for b, _ in host.spans) < min(e for _, e in host.spans)  # three 0.2 s reads together
     tool_msgs = [m for m in sent[1]["messages"] if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in tool_msgs] == ["c0", "c1", "c2"]
     assert [("found a" in m["content"], "found b" in m["content"], "found c" in m["content"]) for m in tool_msgs] == [
@@ -1128,6 +1129,7 @@ def test_pinned_chats_come_first_and_a_style_reaches_the_model(tmp_path, monkeyp
 def test_your_own_slash_commands_are_listed_and_expanded(tmp_path, monkeypatch):
     """4.21."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # (Windows)
     d = tmp_path / ".hearth" / "commands"
     d.mkdir(parents=True)
     (d / "tldr.md").write_text("---\ndescription: Short summary\n---\nSummarise in 3 bullets: $ARGUMENTS")
