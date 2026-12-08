@@ -28,6 +28,7 @@ import httpx
 import psutil
 
 from . import config as cfgmod
+from . import devices
 
 
 def _server_url(cfg: cfgmod.Config) -> str:
@@ -85,6 +86,47 @@ def _open_server_log():
         return None
 
 
+def cmd_remote(args: argparse.Namespace) -> int:
+    cfg = cfgmod.load()
+    addrs = devices.overlay_addresses()
+    if args.action in ("on", "off"):
+        cfg.remote = args.action == "on"
+        cfgmod.save(cfg)
+        print(f"remote access {args.action} (restart the window: hearth client restart)")
+    print(f"remote access: {'on' if cfg.remote else 'off'}")
+    print("overlay network: " + (", ".join(addrs) if addrs else "none up (install Tailscale, ZeroTier or WireGuard)"))
+    if cfg.remote and addrs:
+        print(f"open http://{addrs[0]}:{cfg.port} on a device, then pair it: hearth client device add <name>")
+    return 0
+
+
+def cmd_device(args: argparse.Namespace) -> int:
+    if args.action == "list":
+        rows = devices.listing()
+        for d in rows:
+            print(f"{d['name']:<20} {'paired' if d['paired'] else 'waiting for its code' if d['waiting'] else '-'}")
+        if not rows:
+            print("no devices")
+        return 0
+    if args.action == "remove":
+        try:
+            ok = devices.remove(args.name)
+        except devices.Damaged as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print("removed" if ok else "no device of that name")
+        return 0 if ok else 1
+    try:
+        code = devices.add(args.name)
+    except (ValueError, devices.Damaged) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"on the device, open the window's address and type this code (good for 15 minutes, once):\n\n    {code}\n")
+    if not cfgmod.load().remote:
+        print("(remote access is off: hearth client remote on)")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -110,7 +152,30 @@ def cmd_serve(args: argparse.Namespace) -> int:
                                                log_level=getattr(args, "log_level", "info"),
                                                timeout_graceful_shutdown=5))  # (an open page doesn't hold it up)
         app.state.shutdown = lambda: (setattr(app.state, "closing", True), setattr(server, "should_exit", True))
-        server.run()
+        sockets = None
+        if cfg.remote:  # (5.14: the overlay's own addresses as well; never the LAN, never 0.0.0.0)
+            import socket
+            nets = devices.overlay_networks()
+            addrs = sorted(nets)
+            if not addrs:
+                print("[hearth client] remote access is on, but no overlay network (Tailscale, ZeroTier, WireGuard) is up: local only")
+            else:
+                sockets = []
+                try:
+                    for a in [cfg.host, *addrs]:
+                        s = socket.socket(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM)
+                        sockets.append(s)
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                        s.bind((a, cfg.port))
+                except OSError as e:
+                    for s in sockets:
+                        s.close()
+                    print(f"[hearth client] can't listen on {a}:{cfg.port}: {e}", file=sys.stderr)
+                    return 1
+                app.state.remote_hosts = {a.lower() for a in addrs}
+                app.state.remote_nets = tuple(nets.values())
+                print(f"[hearth client] remote access: http://{addrs[0]}:{cfg.port} for paired devices")
+        server.run(sockets=sockets)
     except KeyboardInterrupt:
         pass  # uvicorn has shut down in order, and raises what it caught
     finally:
@@ -626,6 +691,15 @@ def build_parser() -> argparse.ArgumentParser:
     rs = sub.add_parser("restore", help="put a backup back (the window stopped; what is there is backed up first)")
     rs.add_argument("archive")
     rs.set_defaults(func=cmd_restore)
+    rm = sub.add_parser("remote", help="the window from your phone or laptop, over Tailscale/ZeroTier/WireGuard (off by default)")
+    rm.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
+    rm.set_defaults(func=cmd_remote)
+    dv = sub.add_parser("device", help="pair or remove a device for remote access")
+    dv_sub = dv.add_subparsers(dest="action", required=True)
+    dv_sub.add_parser("list", help="paired devices")
+    for act, h in (("add", "a one-time code to pair a device (15 minutes)"), ("remove", "unpair a device")):
+        dv_sub.add_parser(act, help=h).add_argument("name")
+    dv.set_defaults(func=cmd_device)
     hk = sub.add_parser("hotkey", help="a keyboard shortcut that opens the window (GNOME: --install)")
     hkx = hk.add_mutually_exclusive_group()
     hkx.add_argument("--install", action="store_true", help="add it to GNOME's custom shortcuts")

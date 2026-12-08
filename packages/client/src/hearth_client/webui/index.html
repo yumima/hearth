@@ -150,6 +150,9 @@
     border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); opacity: 0; transition: opacity .12s; }
   .codewrap:hover .copy, .copy:focus-visible { opacity: 1; }
   .codewrap .artopen { right: 64px; }
+  .chip.live .dot { color: #e5484d; margin-right: 2px; animation: blink 1.6s ease-in-out infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .chip.live .dot { animation: none; } }
   /* 5.3: artifacts and the canvas */
   .artcard { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--border-strong);
     border-radius: 12px; padding: 12px 14px; margin: 0 0 14px; background: var(--bg-elev); }
@@ -579,6 +582,7 @@
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
   <symbol id="i-hearth" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="3" rx="1.5" fill="currentColor" stroke="none"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9" stroke-width="2"/><circle cx="12" cy="15" r="2" fill="currentColor" stroke="none"/></symbol>
 </svg>
@@ -621,7 +625,7 @@
         <div id="palette" class="palette hidden"></div>
         <div id="attachBar" class="attachbar hidden"></div>
         <input type="file" id="file" multiple hidden
-               accept="image/*,.pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.log,.py,.js,.ts,.tsx,.html,.css,.sh,.c,.cpp,.h,.rs,.go,.java,.rb,.toml,.ini,.xml,.sql">
+               accept="image/*,video/*,.mkv,.webm,.mp4,.mov,.pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.log,.py,.js,.ts,.tsx,.html,.css,.sh,.c,.cpp,.h,.rs,.go,.java,.rb,.toml,.ini,.xml,.sql">
         <div id="agentBar" class="agentbar hidden" aria-label="Coding agent">
           <span class="atag">Code</span>
           <span id="agentRoot" class="aroot"></span>
@@ -1854,15 +1858,109 @@ function looksLikeCommand(text){
 }
 
 // ── attachments ──────────────────────────────────────────────────────────────
+// ── 5.5: camera and screen ─────────────────────────────────────────────────────
+// Gemini Live's way: what is shown goes with each message (typed or spoken) as one
+// frame, about 768 px, JPEG, and only when it changed since the last one sent.
+// Nothing is recorded or kept but the frames that went with messages.
+const LIVE_SIDE = 768;
+let live = null, liveGen = 0;  // {kind: "camera"|"screen", stream, video, sig}
+const _within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what)), ms))]);
+async function _openStream(kind){
+  if (!navigator.mediaDevices) throw new Error("the browser allows the camera and screen only on this computer's own address (or https)");
+  return kind === "screen" ? navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 2 }, audio: false })
+    : navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+}
+async function _videoOf(stream){
+  const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.srcObject = stream;
+  await _within(v.play(), 8000, "the video didn't start");
+  if (!v.videoWidth) await _within(new Promise(r => { const go = () => v.videoWidth && r(); v.addEventListener("loadeddata", go); v.addEventListener("resize", go); go(); }), 8000, "the video has no picture");
+  return v;
+}
+function _frame(video, side = LIVE_SIDE){
+  const w = video.videoWidth, h = video.videoHeight; if (!w || !h) return null;
+  const k = Math.min(1, side / Math.max(w, h)), c = document.createElement("canvas");
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  return c;
+}
+function _sig(canvas){  // (a 16×16 grey thumbnail: enough to tell a changed view)
+  const t = document.createElement("canvas"); t.width = t.height = 16;
+  const g = t.getContext("2d", { willReadFrequently: true }); g.drawImage(canvas, 0, 0, 16, 16);
+  const d = g.getImageData(0, 0, 16, 16).data, out = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) out[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+  return out;
+}
+async function startLive(kind){
+  const gen = ++liveGen;
+  let stream;
+  try {
+    stream = await _openStream(kind);
+    const video = await _videoOf(stream);
+    if (gen !== liveGen) { for (const t of stream.getTracks()) t.stop(); return; }  // (stopped or switched meanwhile)
+    if (live) for (const t of live.stream.getTracks()) t.stop();
+    live = { kind, stream, video, sig: null };
+    stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (live?.stream === stream) stopLive(); });
+    renderAttachBar(); announce(kind === "screen" ? "Sharing the screen: a frame goes with each message." : "Showing the camera: a frame goes with each message.");
+  } catch (e) {
+    for (const t of stream?.getTracks() || []) t.stop();
+    if (gen === liveGen && e?.name !== "NotAllowedError" && e?.name !== "AbortError") sysMsg(`Couldn't start the ${kind}: ${escapeHtml(String(e?.message || e))}`);
+  }
+}
+function stopLive(){
+  liveGen++;
+  if (!live) return;
+  for (const t of live.stream.getTracks()) t.stop();
+  live = null; renderAttachBar(); announce("Stopped sharing.");
+}
+// The frame for this message, if the view changed since the last one sent (or `force`).
+function liveFrame(force = false){
+  if (!live) return null;
+  const c = _frame(live.video); if (!c) return null;
+  const sig = _sig(c);
+  if (!force && live.sig) { let diff = 0; for (let i = 0; i < 256; i++) diff += Math.abs(sig[i] - live.sig[i]); if (diff / 256 < 3) return null; }
+  return { kind: "image", url: c.toDataURL("image/jpeg", 0.8), name: live.kind === "screen" ? "screen.jpg" : "camera.jpg", sig, from: live };
+}
+// The model saw it: the next message sends a frame only if the view changed from this one.
+function liveSent(f){ if (f?.sig && live && f.from === live) live.sig = f.sig; }
+const VIDEO_FRAMES = 8;
+async function videoFrames(file){
+  const url = URL.createObjectURL(file), v = document.createElement("video");
+  v.muted = true; v.preload = "auto"; v.src = url;
+  try {
+    await _within(new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error("not a video this browser plays")); }), 15000, "it didn't load");
+    const dur = isFinite(v.duration) ? v.duration : 0, n = dur > 2 ? Math.min(VIDEO_FRAMES, Math.max(2, Math.round(dur / 4))) : 1, out = [];
+    for (let i = 0; i < n; i++) {
+      const t = n === 1 ? 0 : (dur * (i + 0.5)) / n;
+      try { await _within(new Promise((res, rej) => { v.onseeked = res; v.onerror = () => rej(new Error("unreadable")); v.currentTime = t; }), 8000, "unreadable"); }
+      catch { if (out.length) break; throw new Error("its pictures couldn't be read"); }
+      const c = _frame(v, LIVE_SIDE);
+      if (c) out.push({ kind: "image", url: c.toDataURL("image/jpeg", 0.8),
+        name: `${file.name || "video"} @ ${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}` });
+    }
+    if (!out.length) throw new Error("no frames");
+    return out;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function takePhoto(){
+  let stream;
+  try {
+    stream = await _openStream("camera");
+    const v = await _videoOf(stream);
+    await new Promise(r => setTimeout(r, 350));  // (a moment for the camera's exposure)
+    const c = _frame(v, IMAGE_SIDE);
+    if (c) { attachments.push({ kind: "image", url: c.toDataURL("image/jpeg", 0.85), name: "photo.jpg" }); renderAttachBar(); $("input").focus(); }
+  } catch (e) { if (e?.name !== "NotAllowedError") sysMsg(`Couldn't take a photo: ${escapeHtml(String(e?.message || e))}`); }
+  finally { for (const t of stream?.getTracks() || []) t.stop(); }
+}
 function renderAttachBar(){
   const bar = $("attachBar");
-  bar.classList.toggle("hidden", !attachments.length);
-  bar.innerHTML = attachments.map((a, i) =>
+  bar.classList.toggle("hidden", !attachments.length && !live);
+  bar.innerHTML = (live ? `<span class="chip live"><span class="dot" aria-hidden="true">●</span><span class="nm">${live.kind === "screen" ? "Sharing the screen" : "Camera on"}</span><button class="x" data-live="1" aria-label="Stop sharing">×</button></span>` : "") + attachments.map((a, i) =>
     `<span class="chip">${a.kind === "image" ? `<img src="${a.url}" alt="">` : icon("doc")}`
     + `<span class="nm">${escapeHtml(a.name)}</span><button class="x" data-i="${i}" aria-label="Remove">×</button></span>`).join("");
   syncSendBtn();
 }
-$("attachBar").addEventListener("click", (e) => { const b = e.target.closest(".x"); if (!b) return; attachments.splice(+b.dataset.i, 1); renderAttachBar(); });
+$("attachBar").addEventListener("click", (e) => { const b = e.target.closest(".x"); if (!b) return; if (b.dataset.live) return stopLive(); attachments.splice(+b.dataset.i, 1); renderAttachBar(); });
 function _readDataURL(file){ return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }); }
 // 4.6: a picture made no bigger than a vision model reads (its long side
 // IMAGE_SIDE): the model's context is spared, and so is the chat's store.
@@ -1887,7 +1985,10 @@ async function _imageForChat(file){
 async function addFiles(files){
   for (const file of files) {
     if (!file) continue;
-    if ((file.type || "").startsWith("image/")) {
+    if ((file.type || "").startsWith("video/") || (!file.type && /\.(mkv|webm|mp4|mov|m4v|avi|ogv)$/i.test(file.name || ""))) {  // (5.5: a few frames across it; the model reads pictures)
+      try { attachments.push(...await videoFrames(file)); }
+      catch (e) { sysMsg(`⚠ couldn't read the video ${escapeHtml(file.name || "")}: ${escapeHtml(String(e?.message || e))}`); }
+    } else if ((file.type || "").startsWith("image/")) {
       try { attachments.push({ kind: "image", url: await _imageForChat(file), name: file.name || "image" }); }
       catch { sysMsg(`⚠ couldn't read ${escapeHtml(file.name || "image")}`); }
     } else {
@@ -2150,7 +2251,7 @@ function renameChat(row, ch){  // (4.4)
 }
 async function loadChat(id){
   await leaveConversation();
-  closeCanvas(); canvasEdited = null;
+  closeCanvas(); canvasEdited = null; stopLive();
   try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; chatProject = j.project || null; loadChatOpts(id); showContext(null); closePlus(); $("topTitle").textContent = j.title || ""; renderHistory(); }
   catch { sysMsg("⚠ couldn't load that conversation"); }
   const a = agentsMap()[id];
@@ -2195,6 +2296,9 @@ async function renderPlusMenu(){
   const focused = a ? (a.dataset.act || (a.dataset.style != null ? "sty:" + a.dataset.style : a.dataset.srv != null ? "srv:" + a.dataset.srv : null)) : null;
   try { servers = ((await (await fetch("/api/servers")).json()).servers || []).filter(s => s.enabled && !s.web); } catch {}
   m.innerHTML = `<button role="menuitem" data-act="attach">${icon("clip")} Add files or photos</button>
+    <button role="menuitem" data-act="photo">${icon("eye")} Take a photo</button>` + (lesson ? "" : `
+    <button role="menuitemcheckbox" aria-checked="${live?.kind === "camera"}" data-act="livecam">${icon("eye")} Show the camera <span class="chk">${live?.kind === "camera" ? "✓" : ""}</span></button>
+    <button role="menuitemcheckbox" aria-checked="${live?.kind === "screen"}" data-act="livescreen">${icon("side")} Share the screen <span class="chk">${live?.kind === "screen" ? "✓" : ""}</span></button>`) + `
     <button role="menuitemcheckbox" aria-checked="${chatOpts.web}" data-act="web">${icon("globe")} Web search <span class="chk">${chatOpts.web ? "✓" : ""}</span></button>
     <button role="menuitemcheckbox" aria-checked="${chatOpts.code}" data-act="code">${icon("keyboard")} Code interpreter <span class="chk">${chatOpts.code ? "✓" : ""}</span></button>` +
     (servers.length ? `<div class="pmhead" role="presentation">Tools in this chat</div>` + servers.map(s => {
@@ -2211,6 +2315,9 @@ async function renderPlusMenu(){
   m.querySelector("#styleText")?.addEventListener("input", (e) => { chatOpts.styleText = e.target.value; saveChatOpts(); $("plus").classList.toggle("on", _optsOn()); });
   m.querySelector("#styleText")?.addEventListener("keydown", (e) => { if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation(); });
   m.querySelector('[data-act="attach"]').addEventListener("click", () => { closePlus(); $("file").click(); });
+  m.querySelector('[data-act="photo"]').addEventListener("click", () => { closePlus(); takePhoto(); });
+  m.querySelector('[data-act="livecam"]')?.addEventListener("click", () => { closePlus(); live?.kind === "camera" ? stopLive() : startLive("camera"); });
+  m.querySelector('[data-act="livescreen"]')?.addEventListener("click", () => { closePlus(); live?.kind === "screen" ? stopLive() : startLive("screen"); });
   m.querySelector('[data-act="web"]').addEventListener("click", () => { chatOpts.web = !chatOpts.web; saveChatOpts(); renderPlusMenu(); });
   m.querySelector('[data-act="code"]').addEventListener("click", () => { chatOpts.code = !chatOpts.code; saveChatOpts(); renderPlusMenu(); });
   m.querySelectorAll("[data-srv]").forEach(b => b.addEventListener("click", () => {
@@ -2328,7 +2435,7 @@ refreshProjects();
 
 async function newChat(){
   await leaveConversation();
-  closeCanvas(); canvasEdited = null;
+  closeCanvas(); canvasEdited = null; stopLive();
   history = []; currentConvId = null; trimNoteShown = false; chatProject = currentProject?.id || null; loadChatOpts(null); showContext(null); closePlus();
   $("thread").innerHTML = ""; $("topTitle").textContent = currentProject ? `New chat in ${currentProject.name}` : ""; setFresh(true);
   showChat(); refreshRecents(); closeSideOnMobile(); $("input").focus();
@@ -2426,7 +2533,7 @@ function renderTasks(wrap, tasks){
 async function codeTurn(text, images, atts){
   while (turnInFlight) await new Promise(r => setTimeout(r, 60));
   turnInFlight = true;
-  try { await _codeTurn(text, images, atts); } finally { turnInFlight = false; }
+  try { return await _codeTurn(text, images, atts); } finally { turnInFlight = false; }
 }
 async function _codeTurn(text, images, atts){
   if (!currentConvId) { currentConvId = _uuid(); rememberAgent(); saveChatOpts(); }
@@ -2501,6 +2608,7 @@ async function _codeTurn(text, images, atts){
   // a plan approved in the engine changes the mode there
   try { const s = await agentApi("GET", "sessions/" + sid); if (agent && agent.sid === sid && s.mode) { agent.mode = s.mode; renderAgentBar(); } } catch {}
   saveChat();
+  return !aborted;
 }
 
 // ── sending + streaming ──────────────────────────────────────────────────────
@@ -2514,7 +2622,7 @@ function _customCmd(text){  // (any /word not built in: the server says whether 
 async function send(){
   if (streaming) { controller?.abort(); return; }
   hidePalette();
-  const text = $("input").value.trim(); if (!text && !attachments.length) return;
+  const text = $("input").value.trim(); if (!text && !attachments.length && !(live && !lesson)) return;
   if (_customCmd(text)) {  // (4.21) a command of your own: its text, with what you typed after it put in
     try {
       const r = await fetch("/api/commands/expand", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ line: text }) });
@@ -2526,13 +2634,16 @@ async function send(){
   return sendExpanded();
 }
 async function sendExpanded(){
-  const text = $("input").value.trim(); if (!text && !attachments.length) return;
+  const text = $("input").value.trim(); if (!text && !attachments.length && !(live && !lesson)) return;
   if (!attachments.length && looksLikeCommand(text)) {
     $("input").value = ""; autogrow(); syncSendBtn();
     handleSlash(text);
     return;
   }
   $("input").value = ""; autogrow(); syncSendBtn();
+  let lf = null;
+  if (live && !lesson) { lf = liveFrame(!text && !attachments.length); if (lf) attachments.push(lf); }  // (5.5: what is shown, if it changed)
+  if (!text && !attachments.length) return;
   const atts = attachments; attachments = []; renderAttachBar();
   const docPrefix = atts.filter(a => a.kind === "doc").map(a => `[Attached document: ${a.name}]\n\n${a.text}`).join("\n\n");
   const images = atts.filter(a => a.kind === "image");
@@ -2547,9 +2658,11 @@ async function sendExpanded(){
   else userContent = text;
   if (agent) {
     const words = (docPrefix ? `${docPrefix}\n\n${text}` : text) || (images.length ? "Look at this picture." : "");
-    await codeTurn(words, images.map(i => i.url), atts); $("input").focus(); return;
+    if (await codeTurn(words, images.map(i => i.url), atts)) liveSent(lf);
+    $("input").focus(); return;
   }
-  await streamTurn(userContent, text, atts);
+  const res = await streamTurn(userContent, text, atts);
+  if (lf && !res?.error && !res?.aborted) liveSent(lf);
   $("input").focus();
 }
 // 4.9: a tool that may not run on its own asks here, in the turn, and the turn
@@ -2758,7 +2871,7 @@ function setSending(on){
 // Gemini/ChatGPT pattern: empty composer shows the voice button; typing swaps in Send.
 function syncSendBtn(){
   const has = streaming || $("input").value.trim() || attachments.length;
-  $("sendbtn").classList.toggle("hidden", !has);
+  $("sendbtn").classList.toggle("hidden", !has && !(live && !lesson));  // (5.5: sharing, Send sends what is shown)
   $("voicebtn").classList.toggle("hidden", !!has);
 }
 
@@ -3256,7 +3369,9 @@ async function voiceLoop(id){
     let turnCtl = null;
     barge?.started.then(onBarge);
     voice.interrupt = onBarge;
-    const res = await streamTurn(text || KICKOFF, text, [], { silentUser: !text, onStart: (c) => turnCtl = c, onDelta: (a, done) => { if (!interrupted && alive()) speak(a, done); } });
+    const lf = text && live && !lesson ? liveFrame() : null;  // (5.5: spoken, with what is shown)
+    const res = await streamTurn(lf ? [{ type: "text", text }, { type: "image_url", image_url: { url: lf.url } }] : (text || KICKOFF), text, lf ? [lf] : [], { silentUser: !text, onStart: (c) => turnCtl = c, onDelta: (a, done) => { if (!interrupted && alive()) speak(a, done); } });
+    if (lf && !res?.error && !interrupted) liveSent(lf);
     if (res?.error && alive()) { barge?.cancel(); setPhase("listening", "Something went wrong — see the chat. Still listening."); if (voice.interrupt === onBarge) voice.interrupt = null; await new Promise(f => setTimeout(f, 1800)); continue; }
     if (!interrupted && alive()) await Promise.race([veIdle(), barge ? barge.started : new Promise(() => {})]);
     if (voice.interrupt === onBarge) voice.interrupt = null;
