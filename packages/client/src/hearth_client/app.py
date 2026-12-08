@@ -58,7 +58,7 @@ def _host_only(value: str) -> str:
 
 
 # The agent paths the window's page may reach through /api/agent (not delete-all, not other engines' paths).
-_AGENT_PATHS = re.compile(r"^(sessions|sessions/[0-9a-f]{16}(/(messages|interrupt|settings|undo|context))?"
+_AGENT_PATHS = re.compile(r"^(sessions|sessions/[0-9a-f]{16}(/(messages|interrupt|settings|undo|compact|context))?"
                           r"|approvals/[0-9a-f]{12})$")
 
 
@@ -880,7 +880,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                         await r.aclose()
                 return StreamingResponse(relay(), media_type="text/event-stream")
             r = await _http().request(request.method, url, headers=headers, content=body or None,
-                                      params=dict(request.query_params), timeout=30.0)
+                                      params=dict(request.query_params),
+                                      timeout=900.0 if path.endswith("/compact") else 30.0)  # a summary takes minutes
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             return JSONResponse({"error": f"the hearth engine: {e}"}, 502)
         return Response(r.content, r.status_code, media_type=r.headers.get("content-type", "application/json"))

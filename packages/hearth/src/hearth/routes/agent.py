@@ -104,7 +104,7 @@ async def fork(request: Request, sid: str):
 
 @router.delete("/sessions/{sid}")
 async def delete(sid: str):
-    if not _sessions.delete(sid):
+    if not await asyncio.to_thread(_sessions.delete, sid):  # (ending its jobs may take seconds)
         raise HTTPException(404, f"no session {sid}")
     return {"deleted": sid}
 
@@ -128,9 +128,12 @@ async def settings(request: Request, sid: str):
             raise HTTPException(400, str(e)) from None
     if d.get("model"):
         s.model = str(d["model"])
-    if not s.busy:
+    if "verify" in d:  # the project's test command; "" off; null: the one found from its files
+        s.set_verify(None if d["verify"] is None else str(d["verify"]).strip())
+    verify = s.verify_command()
+    if not s.busy and d:
         agent_core.save(s)  # kept for a resume (a turn running saves it as it ends)
-    return s.summary()
+    return {**s.summary(), "verify": verify}
 
 
 @router.post("/sessions/{sid}/undo")
@@ -144,6 +147,27 @@ async def undo(request: Request, sid: str):
     finally:
         s._lock.release()
     return {**s.summary(), "said": said}
+
+
+@router.post("/sessions/{sid}/compact")
+async def compact(request: Request, sid: str):
+    """The conversation summarised, to go on from the summary: {"how": "summary" | "reset", "focus": "..."}."""
+    s = _session(request, sid)
+    d = await _body(request)
+    how = str(d.get("how") or "summary")
+    if how not in ("summary", "reset"):
+        raise HTTPException(400, "how: summary or reset")
+    if not s._lock.acquire(blocking=False):
+        raise HTTPException(409, "this session is answering")
+    s._stop.clear()  # (an interrupt ends the summary: POST .../interrupt)
+    try:
+        said = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: s.compact("manual", how, str(d.get("focus") or "")))
+    finally:
+        s._lock.release()
+    if not said and len(s.messages) >= 3:
+        raise HTTPException(502, "the conversation could not be summarised (is the model answering?)")
+    return {**s.summary(), "said": said or "nothing to summarise yet"}
 
 
 @router.post("/sessions/{sid}/context")

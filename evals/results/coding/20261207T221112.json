@@ -1,0 +1,193 @@
+{
+ "suite": "coding",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-07T22:11:12-08:00",
+ "seconds": 698.6,
+ "env": {
+  "commit": "ebe1655",
+  "dirty": true,
+  "role": "coding",
+  "hearth": {
+   "engine": "hearth/0.3.0",
+   "name": "hearth",
+   "version": "0.3.0",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.99.02",
+  "agent": "hearth"
+ },
+ "tasks": [
+  {
+   "id": "backoff",
+   "passed": false,
+   "value": null,
+   "seconds": 164.5,
+   "detail": "1 failed, 3 passed in 0.01s"
+  },
+  {
+   "id": "cli-json",
+   "passed": true,
+   "value": null,
+   "seconds": 19.2,
+   "detail": ""
+  },
+  {
+   "id": "coerce-args",
+   "passed": false,
+   "value": null,
+   "seconds": 68.7,
+   "detail": "1 failed, 2 passed in 0.01s"
+  },
+  {
+   "id": "dedupe-results",
+   "passed": false,
+   "value": null,
+   "seconds": 19.6,
+   "detail": "1 failed, 2 passed in 0.01s"
+  },
+  {
+   "id": "deep-merge",
+   "passed": true,
+   "value": null,
+   "seconds": 24.5,
+   "detail": ""
+  },
+  {
+   "id": "history-fit",
+   "passed": true,
+   "value": null,
+   "seconds": 41.7,
+   "detail": ""
+  },
+  {
+   "id": "html-text",
+   "passed": true,
+   "value": null,
+   "seconds": 24.7,
+   "detail": ""
+  },
+  {
+   "id": "ip-guard",
+   "passed": true,
+   "value": null,
+   "seconds": 16.8,
+   "detail": ""
+  },
+  {
+   "id": "md-table",
+   "passed": true,
+   "value": null,
+   "seconds": 12.7,
+   "detail": ""
+  },
+  {
+   "id": "page-limit",
+   "passed": true,
+   "value": null,
+   "seconds": 23.6,
+   "detail": ""
+  },
+  {
+   "id": "pagination",
+   "passed": true,
+   "value": null,
+   "seconds": 20.3,
+   "detail": ""
+  },
+  {
+   "id": "path-escape",
+   "passed": true,
+   "value": null,
+   "seconds": 24.3,
+   "detail": ""
+  },
+  {
+   "id": "relative-dates",
+   "passed": true,
+   "value": null,
+   "seconds": 36.0,
+   "detail": ""
+  },
+  {
+   "id": "rename",
+   "passed": true,
+   "value": null,
+   "seconds": 22.2,
+   "detail": ""
+  },
+  {
+   "id": "slugify",
+   "passed": true,
+   "value": null,
+   "seconds": 22.4,
+   "detail": ""
+  },
+  {
+   "id": "sqlite-migrate",
+   "passed": true,
+   "value": null,
+   "seconds": 22.4,
+   "detail": ""
+  },
+  {
+   "id": "token-bucket",
+   "passed": true,
+   "value": null,
+   "seconds": 22.0,
+   "detail": ""
+  },
+  {
+   "id": "token-estimate",
+   "passed": true,
+   "value": null,
+   "seconds": 19.6,
+   "detail": ""
+  },
+  {
+   "id": "trailing-commas",
+   "passed": true,
+   "value": null,
+   "seconds": 37.5,
+   "detail": ""
+  },
+  {
+   "id": "ttl-cache",
+   "passed": true,
+   "value": null,
+   "seconds": 52.3,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "",
+ "score": 0.85
+}

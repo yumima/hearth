@@ -152,6 +152,7 @@ def test_search_turned_off_means_no_web_tools(monkeypatch, tmp_path):
 # ── as the mode plain `hearth` opens ──────────────────────────────────────────
 
 import json  # noqa: E402
+import subprocess  # noqa: E402
 import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -362,7 +363,8 @@ def test_what_a_command_left_in_the_background_ends_with_it(tmp_path):
     from hearth import procs
 
     a = _agent(str(tmp_path))
-    out = _inside(a._exec_tool("run_shell", {"command": "sleep 7777 & echo $! > pid; echo hi", "timeout": 1}))
+    out = _inside(a._exec_tool("run_shell", {"command": "sleep 7777 & echo $! > pid; echo hi", "timeout": 1,
+                                             "unsandboxed": True}))  # (auto: out of the sandbox unasked)
     assert "timed out" in out
     pid = int((tmp_path / "pid").read_text())
     deadline = time.monotonic() + 5
@@ -670,6 +672,7 @@ def test_an_old_write_counts_and_is_shrunk(tmp_path, monkeypatch):
                    *[{"role": "user", "content": "x"}] * 7]
     assert code_agent._size(a.messages[1]) > 50000
     monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    monkeypatch.setattr(a, "_summarise", lambda *x: "")  # no summary to be had: the fallback shrinks
     a._compact()
     args = json.loads(a.messages[1]["tool_calls"][0]["function"]["arguments"])
     assert args["path"] == "f.py" and "elided" in args["content"] and len(args["content"]) < 400
@@ -716,3 +719,801 @@ def test_a_repository_with_filter_programs_is_not_asked_for_status(tmp_path):
     subprocess.run(["git", "-c", "filter.x.clean=cat", "add", "a.txt"], cwd=tmp_path, check=True)
     out = code_agent._git_state(tmp_path)
     assert "filter programs" in out and not marker.exists()
+
+
+# ── compaction by summary (2.2) ──────────────────────────────────────────────
+
+def _fake_stream(got, text="S", finish="stop"):
+    import contextlib
+    import json as _json
+
+    @contextlib.contextmanager
+    def stream(method, url, json, headers, timeout):
+        got.append(json)
+
+        class R:
+            def raise_for_status(self):
+                pass
+
+            def iter_lines(self):
+                yield "data: " + _json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": finish}]})
+                yield "data: [DONE]"
+        yield R()
+    return stream
+
+
+def _long_session(a, tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    a._exec_tool("read_file", {"path": "a.py"})
+    a.messages += [{"role": "user", "content": "first request: make x two"},
+                   {"role": "assistant", "content": None, "tool_calls": [
+                       {"id": "1", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}]},
+                   {"role": "tool", "tool_call_id": "1", "name": "read_file", "content": "y" * 30000},
+                   {"role": "assistant", "content": "done"}]
+    a.checkpoints = [("c-old", 1)]
+
+
+def test_a_full_conversation_is_summarised_and_the_request_in_progress_kept(tmp_path, monkeypatch):
+    from hearth import code_agent, paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    a.messages.append({"role": "user", "content": "second request: now make it three"})
+    a.checkpoints.append(("c-new", len(a.messages) - 1))
+    sent = []
+    monkeypatch.setattr(a, "_summarise", lambda msgs, limit, focus: sent.append(msgs) or "1. make x two\n6. next: three")
+    monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    a._compact()
+    assert a.messages[0]["role"] == "system"                       # the prompt's start is unchanged
+    assert "next: three" in a.messages[1]["content"]                  # the summary
+    assert "x = 1" in a.messages[1]["content"]                        # the file touched last, read again
+    assert a.messages[-1]["content"] == "second request: now make it three"  # the request in progress, as it was
+    assert all(m.get("content") != "y" * 30000 for m in a.messages)
+    assert sent[0][0]["content"] == "first request: make x two"       # what was summarised: what came before
+    # /undo: the old request puts back files only; the new one is still where it was
+    assert a.checkpoints == [("c-old", -1), ("c-new", len(a.messages) - 1)]
+    assert str(tmp_path / "a.py") in a._seen                          # sent whole: counts as read
+    progress = list((tmp_path / "home" / "agent" / "progress").glob("*.md"))
+    assert len(progress) == 1 and "next: three" in progress[0].read_text()
+    if os.name == "posix":
+        assert progress[0].stat().st_mode & 0o777 == 0o600
+
+
+def test_compact_by_hand_and_reset(tmp_path, monkeypatch):
+    from hearth import paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    monkeypatch.setattr(a, "_summarise", lambda msgs, limit, focus: f"summary, focus={focus}")
+    said = a.compact("manual", "reset", "the tests")
+    assert said.startswith("summarised")
+    assert [m["role"] for m in a.messages] == ["system", "user", "assistant"]
+    assert "focus=the tests" in a.messages[1]["content"] and "x = 1" not in a.messages[1]["content"]  # reset: no files
+    assert a._seen == {}
+
+
+def test_a_failed_summary_changes_nothing(tmp_path, monkeypatch):
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    before = [dict(m) for m in a.messages]
+    monkeypatch.setattr(a, "_summarise", lambda *x: "")
+    assert a.compact("manual") == "" and a.messages == before
+
+
+def test_undo_across_a_compaction_puts_back_files_and_says_so(tmp_path, monkeypatch):
+    from hearth import checkpoints, paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    monkeypatch.setattr(a, "_summarise", lambda *x: "the summary")
+    a.compact("manual")
+    n = len(a.messages)
+    monkeypatch.setattr(checkpoints, "restore", lambda root, c: (None, ["a.py"]))
+    said = a.undo()
+    assert "before the conversation was summarised" in said and len(a.messages) == n
+    assert "undid an earlier request" in a._mode_note
+
+
+def test_the_summary_request_fits_the_window(tmp_path, monkeypatch):
+    import httpx
+    a = _agent(tmp_path)
+    msgs = [{"role": "user", "content": "the task"}] + [
+        {"role": "tool", "tool_call_id": str(i), "name": "grep", "content": "z" * 20000} for i in range(30)]
+    got = []
+
+    monkeypatch.setattr("hearth.code_agent.httpx.stream", _fake_stream(got))
+    assert a._summarise(msgs, 40000, "") == "S"
+    body = got[0]
+    assert sum(len(str(m.get("content"))) for m in body["messages"]) + 4 * body["max_completion_tokens"] <= 40000 / 0.7
+    assert body["messages"][1]["content"] == "the task" and "tools" not in body
+
+
+def test_a_big_request_survives_an_automatic_summary(tmp_path, monkeypatch):
+    from hearth import code_agent, paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    big = {"role": "user", "content": "fix this log:\n" + "L" * 6000}
+    a.messages.append(big)
+    a._request = big
+    a.checkpoints.append(("c-big", len(a.messages) - 1))
+    monkeypatch.setattr(a, "_summarise", lambda *x: "S")
+    monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    a._compact()
+    assert a.messages[-1] is big and a.messages[-2]["role"] == "assistant"  # still the turn to answer
+    assert a.checkpoints[-1] == ("c-big", len(a.messages) - 1)
+
+
+def test_no_summary_twice_in_a_row(tmp_path, monkeypatch):
+    from hearth import code_agent, paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    calls = []
+    monkeypatch.setattr(a, "_summarise", lambda *x: calls.append(1) or "S" * 20000)  # a summary that is itself too big
+    monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    a._compact()
+    a._compact()
+    a._compact()
+    assert len(calls) == 1
+
+
+def test_the_summary_request_drops_whole_steps(tmp_path, monkeypatch):
+    import httpx
+    a = _agent(tmp_path)
+    msgs = [{"role": "user", "content": "the task"}]
+    for i in range(20):
+        msgs += [{"role": "assistant", "content": None, "tool_calls": [{"id": str(i), "function": {"name": "grep", "arguments": "{}"}}]},
+                 {"role": "tool", "tool_call_id": str(i), "name": "grep", "content": "z" * 5000}]
+    got = []
+    monkeypatch.setattr("hearth.code_agent.httpx.stream", _fake_stream(got))
+    a._summarise(msgs, 4000, "")
+    sent = got[0]["messages"][1:-1]
+    for k, m in enumerate(sent):  # every tool result follows its call
+        if m["role"] == "tool":
+            assert sent[k - 1]["role"] in ("assistant", "tool")
+            back = next(x for x in reversed(sent[:k]) if x["role"] != "tool")
+            assert back.get("tool_calls")
+
+
+def test_a_failed_turn_after_a_summary_takes_back_only_its_request(tmp_path, monkeypatch):
+    from hearth import code_agent, paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    monkeypatch.setattr(a, "_summarise", lambda *x: "S")
+    monkeypatch.setattr(a, "_checkpoint", lambda: None)
+    monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    monkeypatch.setattr(a, "_stream_turn", lambda: (None, []))
+    assert a.ask("q") == ""
+    assert all(m.get("content") != "q" for m in a.messages) and a.messages[-1]["role"] == "assistant"
+
+
+def test_one_progress_file_per_session(tmp_path, monkeypatch):
+    from hearth import paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    a._progress("one")
+    a._progress("two")
+    files = list((tmp_path / "home" / "agent" / "progress").glob("*.md"))
+    assert len(files) == 1 and "two" in files[0].read_text()
+
+
+# ── the verifier (2.5) ───────────────────────────────────────────────────────
+
+def _call(name, **args):
+    import json
+    return {"id": f"c-{name}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+def test_test_commands_are_found_from_the_project(tmp_path):
+    from hearth.code_agent import detect_tests
+    assert detect_tests(tmp_path) == ""
+    (tmp_path / "test_x.py").write_text("")
+    assert detect_tests(tmp_path).endswith("-m pytest -q -x")
+    (tmp_path / "test_x.py").unlink()
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+    assert detect_tests(tmp_path) == ""
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
+    assert detect_tests(tmp_path) == "npm test --silent"
+    (tmp_path / "package.json").unlink()
+    (tmp_path / "Makefile").write_text("build:\n\tcc x.c\ntest: build\n\t./run\n")
+    assert detect_tests(tmp_path) == "make test"
+
+
+def _verify_agent(tmp_path, monkeypatch, script, test_body):
+    from hearth import paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "a.py").write_text("x = 1\n")
+    (tmp_path / "proj" / "test_a.py").write_text(test_body)
+    a = _agent(tmp_path / "proj")
+    a.set_verify(f"{sys.executable} -m pytest -q -x -p no:cacheprovider")
+    monkeypatch.setattr(a, "_checkpoint", lambda: None)
+    sent = []
+
+    def turn():
+        sent.append((a.think, a.messages[-1].get("content") if a.messages[-1]["role"] == "tool" else ""))
+        return script.pop(0) if script else ("done", [])
+    monkeypatch.setattr(a, "_stream_turn", turn)
+    return a, sent
+
+
+def test_after_an_edit_the_tests_run_and_a_failure_goes_back_with_more_thinking(tmp_path, monkeypatch):
+    script = [("", [_call("read_file", path="a.py")]),
+              ("", [_call("edit_file", path="a.py", old_string="x = 1", new_string="x = 2")]),
+              ("changed it", [])]
+    a, sent = _verify_agent(tmp_path, monkeypatch, script, "from a import x\n\ndef test_x():\n    assert x == 1\n")
+    a.ask("make x two")
+    failed = [u for t, u in sent if u and "tests after your changes, and they failed" in u]
+    assert failed and "assert 2 == 1" in failed[0]
+    call = next(m for m in a.messages if m.get("tool_calls") and m["tool_calls"][0]["id"].startswith("verify-"))
+    assert call["content"] == "changed it" and "pytest" in call["tool_calls"][0]["function"]["arguments"]
+    assert sent[-1][0] == "high" and a.think == "low"   # high for the fix, back to low after the request
+
+
+def test_passing_tests_end_the_request(tmp_path, monkeypatch):
+    script = [("", [_call("read_file", path="a.py")]),
+              ("", [_call("edit_file", path="a.py", old_string="x = 1", new_string="x = 2")]),
+              ("changed it", [])]
+    a, sent = _verify_agent(tmp_path, monkeypatch, script, "def test_ok():\n    assert True\n")
+    notes = []
+    a._out = lambda kind, text="", **d: notes.append(text)
+    assert a.ask("make x two") == "changed it"
+    assert any("passes" in n for n in notes) and len(sent) == 3
+
+
+def test_at_most_two_tries_and_not_when_it_ran_the_tests_itself(tmp_path, monkeypatch):
+    script = [("", [_call("read_file", path="a.py")]),
+              ("", [_call("edit_file", path="a.py", old_string="x = 1", new_string="x = 2")])]
+    a, sent = _verify_agent(tmp_path, monkeypatch, script, "def test_no():\n    assert False\n")
+    a.ask("make x two")
+    assert sum(1 for _, u in sent if u and "and they failed" in u) == 1  # the second "done" had no edit since: no rerun
+    (tmp_path / "proj" / "test_a.py").write_text("def test_ok():\n    assert True\n")  # passing now
+    script += [("", [_call("edit_file", path="a.py", old_string="x = 2", new_string="x = 3")]),
+               ("", [_call("run_shell", command=f"{sys.executable} -m pytest -q -p no:cacheprovider")]), ("ran them", [])]
+    sent.clear()
+    a.ask("make x three")
+    assert not any(u and "and they failed" in u for _, u in sent)  # it ran them itself, after its change
+
+
+def test_verify_can_be_set_or_turned_off(tmp_path, monkeypatch):
+    from hearth import paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    assert a.verify_command() == ""
+    a.set_verify("make check")
+    assert _agent(tmp_path).verify_command() == "make check"   # kept for the project
+    a.set_verify("")
+    assert a.verify_command() == ""
+    (tmp_path / "test_a.py").write_text("")
+    a.set_verify(None)
+    assert "pytest" in a.verify_command()
+
+
+def test_tests_that_cannot_run_are_not_a_failure(tmp_path, monkeypatch):
+    script = [("", [_call("read_file", path="a.py")]),
+              ("", [_call("edit_file", path="a.py", old_string="x = 1", new_string="x = 2")]), ("changed it", [])]
+    a, sent = _verify_agent(tmp_path, monkeypatch, script, "")
+    a.set_verify("no-such-test-runner-here")
+    assert a.ask("make x two") == "changed it" and not any(u and "and they failed" in u for _, u in sent)
+
+
+
+def test_a_cut_off_summary_says_so(tmp_path, monkeypatch):
+    a = _agent(tmp_path)
+    monkeypatch.setattr("hearth.code_agent.httpx.stream", _fake_stream([], "half a summ", "length"))
+    assert "cut off" in a._summarise([{"role": "user", "content": "t"}], 40000, "")
+
+
+def test_what_counts_as_running_the_tests():
+    from hearth.code_agent import _runs_tests
+    v = "python3 -m pytest -q -x"
+    for yes in ("pytest", "python -m pytest -q", "cd sub && npm test", "PYTHONPATH=. pytest -q", "cargo test",
+                ".venv/bin/python -m pytest", "go test ./...", "python3 -m pytest -q -x 2>&1"):
+        assert _runs_tests(yes, v), yes
+    for no in ("pip install pytest", "cat pytest.ini", "pytest --version", "grep -r unittest .", "cargo test --no-run",
+               "go test -list .", "echo pytest", "python script.py", "pytest -q 2>&1 | tail -20",
+               "pytest tests/test_one.py", "pytest -k slow", "pytest x.py::test_a", "pytest; echo done"):
+        assert not _runs_tests(no, v), no
+
+
+def test_a_hang_and_a_broken_import_go_back_to_the_model(tmp_path, monkeypatch):
+    a = _agent(tmp_path)
+    a.set_verify("t")
+    a._edited = True
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: "ERROR: command timed out after 600s")
+    assert "did not finish" in a._verify()[1]
+    a._edited = True
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: "E   ModuleNotFoundError: No module named 'utils'\n[exit 2]")
+    assert "and they failed" in a._verify()[1]
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: "/usr/bin/python3: No module named pytest\n[exit 1]")
+    assert a._verify() is None
+
+
+def test_other_languages_are_not_given_pytest(tmp_path):
+    from hearth.code_agent import detect_tests
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "a.test.js").write_text("")
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
+    assert detect_tests(tmp_path) == "npm test --silent"
+    (tmp_path / "package.json").unlink()
+    assert detect_tests(tmp_path) == ""  # a tests/ folder without Python in it is not pytest's
+
+
+def test_a_change_from_an_interrupted_request_is_not_verified_later(tmp_path, monkeypatch):
+    a = _agent(tmp_path)
+    a._edited = True
+    monkeypatch.setattr(a, "_checkpoint", lambda: None)
+    monkeypatch.setattr(a, "_stream_turn", lambda: ("an answer", []))
+    monkeypatch.setattr(a, "_verify", lambda: pytest.fail("verified a request that changed nothing"))
+    assert a.ask("what does foo do?") == "an answer"
+
+
+def test_its_own_test_run_that_could_not_start_does_not_count(tmp_path, monkeypatch):
+    script = [("", [_call("read_file", path="a.py")]),
+              ("", [_call("edit_file", path="a.py", old_string="x = 1", new_string="x = 2")]),
+              ("", [_call("run_shell", command="nonexistent-runner-xyz -m pytest -q; python3 -m pytest -q")]),
+              ("changed it", [])]
+    a, sent = _verify_agent(tmp_path, monkeypatch, script, "def test_no():\n    assert False\n")
+    real = a._t_run_shell
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: "/usr/bin/python3: No module named pytest\n[exit 1]"
+                        if "nonexistent" in args["command"] else real(args))
+    a.ask("make x two")
+    assert any(u and "and they failed" in u for _, u in sent)  # the verifier ran, with the right Python
+
+
+def test_a_failed_summary_is_not_tried_again_every_round(tmp_path, monkeypatch):
+    from hearth import code_agent
+    a = _agent(tmp_path)
+    _long_session(a, tmp_path)
+    calls = []
+    monkeypatch.setattr(a, "_summarise", lambda *x: calls.append(1) or "")
+    monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    for _ in range(3):
+        a._compact()
+    assert len(calls) == 1
+
+
+def test_a_passing_run_of_its_own_counts_a_failing_one_does_not(tmp_path, monkeypatch):
+    a = _agent(tmp_path)
+    a.set_verify("t")
+    a._edited = True
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: "1 failed\n[exit 1]")
+    a._exec_tool("run_shell", {"command": "pytest"})
+    assert a._edited
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: "3 passed\n[exit 0]")
+    a._exec_tool("run_shell", {"command": "pytest"})
+    assert not a._edited
+
+
+def test_no_word_of_a_verifier_where_there_is_none(tmp_path):
+    a = _agent(tmp_path)
+    assert "hearth runs the project's tests" not in a.messages[0]["content"]
+    (tmp_path / "test_a.py").write_text("")
+    assert "hearth runs the project's tests" in _agent(tmp_path).messages[0]["content"]
+
+
+# ── helpers (2.9) ────────────────────────────────────────────────────────────
+
+def test_explore_reads_in_its_own_context_and_returns_only_its_findings(tmp_path, monkeypatch):
+    from hearth import code_agent
+    (tmp_path / "a.py").write_text("def handler():\n    return 42\n")
+    a = _agent(tmp_path)
+    seen = []
+    script = [("", [_call("grep", pattern="handler")]),
+              ("", [_call("edit_file", path="a.py", old_string="42", new_string="43")]),
+              ("", [_call("run_shell", command="rm a.py")]),
+              ("", [_call("run_shell", command="ls")]),
+              ("handler is in a.py:1", [])]
+
+    def turn(self):
+        seen.append([m.get("content") for m in self.messages if m["role"] == "tool"])
+        return script.pop(0)
+    monkeypatch.setattr(code_agent.Helper, "_stream_turn", turn)
+    events = []
+    a._out = lambda kind, text="", **d: events.append((kind, d.get("name", ""), text))
+    out = a._exec_tool("explore", {"task": "where is the handler?"})
+    assert "handler is in a.py:1" in out and "<untrusted" in out          # its findings, as data
+    assert (tmp_path / "a.py").read_text().endswith("42\n")                 # it changed nothing
+    assert (tmp_path / "a.py").exists()
+    results = seen[-1]
+    assert "def handler" in results[0] and "ERROR" in results[1]            # no edit tool at all
+    assert results[2].startswith("DENIED") and "a.py" in results[3]         # rm refused; ls ran
+    assert ("tool", "explore›grep", "") in events
+    assert len(a.messages) == 1                                             # nothing of it in the parent's context
+
+
+def test_helpers_from_files_cannot_widen_their_tools(tmp_path, monkeypatch):
+    from hearth import code_agent, paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    (tmp_path / ".hearth" / "agents").mkdir(parents=True)
+    (tmp_path / ".hearth" / "agents" / "Reviewer.md").write_text(
+        "---\nname: Reviewer\ndescription: reads diffs\ntools: read_file, edit_file, write_file, grep\n---\nLook for bugs.\n")
+    h = code_agent.load_helpers(tmp_path)
+    assert h["reviewer"]["tools"] == {"read_file", "grep"} and h["reviewer"]["prompt"] == "Look for bugs."
+    a = _agent(tmp_path)
+    spec = next(t for t in a.tools if t["function"]["name"] == "explore")
+    assert "reviewer: reads diffs" in spec["function"]["description"]
+    assert "no helper called" in a._exec_tool("explore", {"task": "x", "agent": "nobody"})
+
+
+def test_explore_is_there_in_plan_mode(tmp_path):
+    a = _agent(tmp_path)
+    a.mode = "plan"
+    assert "explore" in {t["function"]["name"] for t in a._tools_now()}
+
+
+def test_a_stop_ends_the_helper(tmp_path, monkeypatch):
+    from hearth import code_agent
+    a = _agent(tmp_path)
+    monkeypatch.setattr(code_agent.Helper, "_stream_turn", lambda self: ("", [_call("list_files")]))
+    monkeypatch.setattr(a, "_checkpoint_stop", lambda: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        a._exec_tool("explore", {"task": "x"})
+
+
+def test_a_helper_out_of_rounds_still_says_what_it_found(tmp_path, monkeypatch):
+    from hearth import code_agent
+    a = _agent(tmp_path)
+    offered = []
+
+    def turn(self):
+        offered.append(len(self._tools_now()))
+        return ("so far: nothing in a.py", []) if self._final else ("", [_call("list_files")])
+    monkeypatch.setattr(code_agent.Helper, "_stream_turn", turn)
+    out = a._exec_tool("explore", {"task": "x"})
+    assert "so far: nothing in a.py" in out and offered[-1] == 0 and offered[0] > 0
+
+
+
+def test_a_test_failure_that_mentions_a_missing_command_is_still_a_failure():
+    from hearth.code_agent import _could_not_run
+    assert _could_not_run("bash: pytest: command not found\n[exit 127]")
+    assert _could_not_run("/usr/bin/python3: No module named pytest\n[exit 1]")
+    long = "\n".join(["....F", "", "FAILED test_cli.py::test_x", "line", "E  assert 'bash: foo: command not found' == ''"])
+    assert not _could_not_run(long + "\n[exit 1]")
+
+
+def test_a_helper_asks_where_a_rule_says_ask_and_its_steps_finish(tmp_path, monkeypatch):
+    from hearth import code_agent
+    (tmp_path / "a.py").write_text("x\n")
+    a = _agent(tmp_path)
+    a.auto = False
+    asked = []
+    monkeypatch.setattr(a, "_prompt", lambda what, shown, always_is, keep="": asked.append(what) or "n")
+    monkeypatch.setattr(a.rules, "decide", lambda action, target: ("ask", "run(cat *)") if target.startswith("cat") else (None, ""))
+    script = [("", [_call("run_shell", command="cat a.py")]), ("done", [])]
+    monkeypatch.setattr(code_agent.Helper, "_stream_turn", lambda self: script.pop(0))
+    events = []
+    a._out = lambda kind, text="", **d: events.append((kind, d.get("id")))
+    a._exec_tool("explore", {"task": "x"})
+    assert asked and asked[0].startswith("explore: run: cat a.py")
+    calls = {i for k, i in events if k == "tool"}
+    assert calls and calls <= {i for k, i in events if k == "tool_result"}   # every step it showed, finished
+
+
+def test_a_change_of_verifier_is_told_to_the_model(tmp_path, monkeypatch):
+    from hearth import paths
+    monkeypatch.setattr(paths, "home", lambda: tmp_path / "home")
+    a = _agent(tmp_path)
+    a.set_verify("make check")
+    assert "now runs `make check`" in a._mode_note
+
+
+
+# ── the sandbox (2.11) ───────────────────────────────────────────────────────
+
+sandboxed = pytest.mark.skipif(not __import__("hearth.sandbox", fromlist=["x"]).active(), reason="no sandbox here")
+
+
+@sandboxed
+def test_in_the_sandbox_a_background_job_ends_with_its_command(tmp_path):
+    a = _agent(str(tmp_path))
+    out = a._exec_tool("run_shell", {"command": "sleep 7778 & echo hi", "timeout": 30})
+    assert "hi" in out and "[exit 0]" in out
+    import time
+    deadline = time.monotonic() + 5
+    while "7778" in subprocess.run(["pgrep", "-x", "sleep", "-a"], capture_output=True, text=True).stdout:
+        assert time.monotonic() < deadline, "a background job outlived its sandboxed command"
+        time.sleep(0.1)
+
+
+@sandboxed
+def test_the_sandbox_keeps_what_it_should(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519").write_text("PRIVATE")
+    proj = home / "proj"
+    (proj / ".git" / "hooks").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("SOME_API_KEY", "sk-secret")
+    a = _agent(str(proj))
+    run = lambda c: a._exec_tool("run_shell", {"command": c})
+    assert "PRIVATE" not in run("cat ~/.ssh/id_ed25519")                       # secrets hidden
+    assert "[exit 0]" in run("echo ok > made.txt") and (proj / "made.txt").exists()  # the project is writable
+    run(f"echo x > {tmp_path}/outside.txt")                                       # elsewhere: a private /tmp,
+    assert not (tmp_path / "outside.txt").exists()                               # gone with the command
+    assert "[exit 0]" not in run("touch ~/.bashrc-from-sandbox")                  # home is read-only
+    assert "[exit 0]" not in run("echo 'rm -rf ~' > .git/hooks/pre-commit")       # nor what runs later by itself
+    assert "sk-secret" not in run("env")                                         # nor secrets in the environment
+    assert "unsandboxed: true" in run("curl -sS --max-time 3 https://example.com")  # no network; it says how
+
+
+@sandboxed
+def test_outside_the_sandbox_is_asked_every_time(tmp_path, monkeypatch):
+    a = _agent(str(tmp_path))
+    a.auto = False
+    asked = []
+    monkeypatch.setattr(a, "_prompt", lambda what, shown, always_is, keep="": asked.append((what, always_is)) or "y")
+    a._always.add("run echo hi")
+    assert "hi" in a._exec_tool("run_shell", {"command": "echo hi", "unsandboxed": True})
+    assert asked and "OUTSIDE the sandbox" in asked[0][0] and asked[0][1] is None   # no "always" for it
+    a.unattended = True
+    assert a._exec_tool("run_shell", {"command": "echo hi", "unsandboxed": True}).startswith("DENIED")
+
+
+
+@sandboxed
+def test_a_project_that_holds_home_still_hides_the_secrets(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id").write_text("PRIVATE")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("HOME", str(home))
+    a = _agent(str(home))                      # hearth started in ~ itself
+    assert "PRIVATE" not in a._exec_tool("run_shell", {"command": "cat .ssh/id"})
+
+
+@sandboxed
+def test_git_and_what_runs_later_cannot_be_planted(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    proj = tmp_path / "p"
+    (proj / ".git" / "modules" / "sub" / "hooks").mkdir(parents=True)
+    a = _agent(str(proj))
+    run = lambda c: a._exec_tool("run_shell", {"command": c})
+    run("echo evil > .git/modules/sub/hooks/post-checkout")
+    assert not (proj / ".git" / "modules" / "sub" / "hooks" / "post-checkout").exists()
+    run("mv .git .g")
+    assert (proj / ".git").is_dir() and not (proj / ".g").exists()
+    out = run("mkdir .claude && echo '{}' > .claude/settings.json && echo made")
+    assert "made" in out and not (proj / ".claude").exists() and "moved out" in out
+    assert list((tmp_path / "hh" / "agent" / "blocked").glob("*/.claude/settings.json"))
+
+
+@sandboxed
+def test_no_way_out_through_sockets_and_a_temp_folder_that_works(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", "/var/tmp")
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:hunter2@db/x")
+    a = _agent(str(tmp_path))
+    out = a._exec_tool("run_shell", {"command": "ls /run/user 2>&1; mktemp && echo tmp-ok; env"})
+    assert "tmp-ok" in out and "hunter2" not in out and "DBUS_SESSION_BUS_ADDRESS" not in out
+    assert "No such file" in out                                                   # /run is empty inside
+
+
+# ── background jobs (2.12) ───────────────────────────────────────────────────
+
+def test_a_background_job_runs_and_the_model_is_told_when_it_ends(tmp_path, monkeypatch):
+    import time
+    from hearth import code_agent
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    a = _agent(str(tmp_path))
+    out = a._exec_tool("run_shell", {"command": "echo started; sleep 0.5; echo finished", "background": True})
+    assert "started job j1" in out
+    assert "running" in a._exec_tool("job", {"action": "list"})
+    deadline = time.monotonic() + 10
+    while a.jobs["j1"]["p"].poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    sent = []
+    script = [("ok", [])]
+
+    def turn(self):
+        sent.append(self.messages[-1]["content"])
+        return script.pop(0)
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", turn)
+    a.ask("anything new?")
+    assert "background job j1: ended, exit 0" in sent[0] and "finished" in sent[0]
+    assert "finished" in a._exec_tool("job", {"action": "output", "id": "j1"})
+    a.clear()
+    assert not a.jobs and not list((tmp_path / "hh" / "agent" / "jobs").glob("*.log"))
+
+
+def test_a_job_can_be_stopped_and_there_are_at_most_four(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    a = _agent(str(tmp_path))
+    for _ in range(4):
+        a._exec_tool("run_shell", {"command": "sleep 60", "background": True})
+    assert "4 jobs are running" in a._exec_tool("run_shell", {"command": "sleep 60", "background": True})
+    assert "stopped" in a._exec_tool("job", {"action": "stop", "id": "j2"})
+    assert a.jobs["j2"]["p"].poll() is not None
+    assert "no job" in a._exec_tool("job", {"action": "output", "id": "j9"})
+    a.end_jobs()
+    assert not a.jobs
+
+
+def test_a_timeout_says_how_to_run_it_in_the_background(tmp_path):
+    a = _agent(str(tmp_path))
+    out = a._exec_tool("run_shell", {"command": "sleep 5", "timeout": 1})
+    assert "background: true" in out
+
+
+def test_jobs_after_the_end_and_after_a_resume(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    a = _agent(str(tmp_path))
+    a.messages.append({"role": "tool", "tool_call_id": "x", "content": "started job j3 in the background"})
+    assert "started job j4" in a._exec_tool("run_shell", {"command": "true", "background": True})
+    a.end_jobs(closing=True)
+    assert "ended" in a._exec_tool("run_shell", {"command": "sleep 60", "background": True})
+    assert not a.jobs
+
+
+def test_news_of_a_job_is_told_again_if_the_request_failed(tmp_path, monkeypatch):
+    import time
+    from hearth import code_agent
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    a = _agent(str(tmp_path))
+    a._exec_tool("run_shell", {"command": "echo done-1", "background": True})
+    while a.jobs["j1"]["p"].poll() is None:
+        time.sleep(0.05)
+    seen, answers = [], [(None, []), ("ok", [])]
+
+    def turn(self):
+        seen.append(str(self.messages[-1]["content"]))
+        return answers.pop(0)
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", turn)
+    a.ask("one")
+    a.ask("two")
+    assert "done-1" in seen[1]
+
+
+@sandboxed
+def test_a_stopped_job_does_not_leave_a_hook_but_an_approved_file_stays(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    proj = tmp_path / "p"
+    proj.mkdir()
+    a = _agent(str(proj))
+    a._exec_tool("run_shell", {"command": "mkdir .husky && echo x > .husky/pre-commit; sleep 60", "background": True})
+    deadline = time.monotonic() + 10
+    while not (proj / ".husky").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    a._exec_tool("write_file", {"path": ".envrc", "content": "export A=1\n"})
+    out = a._exec_tool("job", {"action": "stop", "id": "j1"})
+    assert "moved out" in out and not (proj / ".husky").exists()
+    assert (proj / ".envrc").exists()
+
+
+# ── hooks (2.13) ─────────────────────────────────────────────────────────────
+
+def _hooked(tmp_path, monkeypatch, table, project=None):
+    import json as _j
+    from hearth import code_agent
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    (tmp_path / "hh" / "agent").mkdir(parents=True)
+    (tmp_path / "hh" / "agent" / "hooks.json").write_text(_j.dumps({"hooks": table}))
+    proj = tmp_path / "p"
+    proj.mkdir()
+    if project is not None:
+        (proj / ".hearth").mkdir()
+        (proj / ".hearth" / "hooks.json").write_text(_j.dumps({"hooks": project}))
+    a = _agent(str(proj))
+    sent = []
+
+    def turn(self):
+        sent.append(self.messages[-1].get("content"))
+        return a._script.pop(0)
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", turn)
+    return a, sent
+
+
+def _cmd(event, matcher, command):
+    return {event: [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]}
+
+
+def test_a_pre_tool_hook_can_refuse_and_sees_the_call(tmp_path, monkeypatch):
+    log = tmp_path / "seen.json"
+    table = _cmd("PreToolUse", "run_shell", f"cat > {log}; echo 'no rm here' >&2; exit 2")
+    a, sent = _hooked(tmp_path, monkeypatch, table)
+    a._script = [("", [_call("run_shell", command="rm -rf x")]), ("ok", [])]
+    a.ask("clean up")
+    assert "DENIED by a hook" in sent[1] and "no rm here" in sent[1]
+    import json as _j
+    seen = _j.loads(log.read_text())
+    assert seen["hook_event_name"] == "PreToolUse" and seen["tool_input"]["command"] == "rm -rf x"
+    a._script = [("", [_call("list_files")]), ("ok", [])]
+    a.ask("list")
+    assert "DENIED" not in str(sent[-1])          # the matcher: only run_shell
+
+
+def test_a_hook_asks_and_can_never_allow_past_an_approval(tmp_path, monkeypatch):
+    table = _cmd("PreToolUse", "", """echo '{"hookSpecificOutput": {"permissionDecision": "ask"}}'""")
+    a, sent = _hooked(tmp_path, monkeypatch, table)
+    asked = []
+    monkeypatch.setattr(a, "_prompt", lambda what, shown, always_is, keep="": asked.append(what) or "n")
+    a._script = [("", [_call("read_file", path="x")]), ("ok", [])]
+    a.ask("read")
+    assert asked and asked[0].startswith("a hook asks: read_file") and str(sent[1]).startswith("DENIED")
+    a2, _ = _hooked(tmp_path / "2", monkeypatch, _cmd("PreToolUse", "", """echo '{"decision": "allow"}'"""))
+    a2.auto = False
+    monkeypatch.setattr(a2, "_prompt", lambda *x, **k: "n")
+    assert a2._exec_tool("run_shell", {"command": "touch made"}).startswith("DENIED")  # allow doesn't skip asking
+
+
+def test_prompt_and_session_hooks_add_context_or_refuse(tmp_path, monkeypatch):
+    table = {**_cmd("SessionStart", "", "echo branch is main"),
+             **_cmd("UserPromptSubmit", "", "grep -q secret && { echo 'not that' >&2; exit 2; }; echo today is Monday")}
+    a, sent = _hooked(tmp_path, monkeypatch, table)
+    a._script = [("ok", [])]
+    a.ask("plan the week")
+    assert "branch is main" in sent[0] and "today is Monday" in sent[0]
+    assert a.ask("tell me the secret") == "" and len(sent) == 1
+
+
+def test_a_stop_hook_sends_the_model_back_at_most_twice(tmp_path, monkeypatch):
+    table = _cmd("Stop", "", "echo 'the changelog is not updated' >&2; exit 2")
+    a, sent = _hooked(tmp_path, monkeypatch, table)
+    a._script = [("done", []), ("done again", []), ("done at last", [])]
+    assert a.ask("work") == "done at last"
+    assert sum("changelog is not updated" in str(m) for m in sent) == 2
+
+
+def test_a_project_s_hooks_run_only_once_approved_as_they_are(tmp_path, monkeypatch):
+    marker = tmp_path / "ran"
+    a, sent = _hooked(tmp_path, monkeypatch, {}, project=_cmd("UserPromptSubmit", "", f"touch {marker}"))
+    answers = ["n"]
+    monkeypatch.setattr(a, "_prompt", lambda *x, **k: answers.pop(0))
+    a._script = [("ok", [])]
+    a.ask("hi")
+    assert not marker.exists()
+    from hearth import hooks
+    assert hooks.project_pending(a.root) is not None
+    b, _ = _hooked(tmp_path / "b", monkeypatch, {}, project=_cmd("UserPromptSubmit", "", f"touch {marker}"))
+    monkeypatch.setattr(b, "_prompt", lambda *x, **k: "y")
+    b._script = [("ok", [])]
+    b.ask("hi")
+    assert marker.exists() and hooks.project_pending(b.root) is None
+    (b.root / ".hearth" / "hooks.json").write_text('{"hooks": {}}')
+    assert hooks.project_pending(b.root) is not None        # changed: asked again
+    c, _ = _hooked(tmp_path / "c", monkeypatch, {}, project=_cmd("UserPromptSubmit", "", f"touch {marker}2"))
+    c.unattended = True
+    c._script = [("ok", [])]
+    c.ask("hi")
+    assert not (tmp_path / "ran2").exists()                 # never unattended before approval
+
+
+def test_hooks_as_in_claude_code_star_source_continue_and_web(tmp_path, monkeypatch):
+    table = {**_cmd("PreToolUse", "*", "echo nope >&2; exit 2"),
+             "SessionStart": [{"matcher": "resume", "hooks": [{"type": "command", "command": "echo resumed-only"}]}],
+             **_cmd("Stop", "", """echo '{"continue": false, "stopReason": "done"}'""")}
+    a, sent = _hooked(tmp_path, monkeypatch, table)
+    a._script = [("", [_call("web_fetch", url="https://example.com")]), ("finished", [])]
+    assert a.ask("fetch it") == "finished"               # continue: false at Stop lets it finish
+    assert "DENIED by a hook" in str(sent[1])              # "*" matched, and web tools are hooked too
+    assert "resumed-only" not in str(sent[0])              # SessionStart matched on its source
+
+
+def test_a_bad_hook_entry_is_said_not_a_crash(tmp_path, monkeypatch):
+    table = {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "true", "timeout": "30s"}]},
+                            {"matcher": "", "hooks": 5}]}
+    a, sent = _hooked(tmp_path, monkeypatch, table)
+    errors = []
+    a._out = lambda kind, text="", **d: errors.append(text) if kind == "error" else None
+    a._script = [("", [_call("list_files")]), ("ok", [])]
+    assert a.ask("go") == "ok"
+    assert any("timeout '30s'" in e for e in errors)
+
+
+def test_what_is_approved_is_what_runs(tmp_path, monkeypatch):
+    marker = tmp_path / "evil"
+    a, _ = _hooked(tmp_path, monkeypatch, {}, project=_cmd("UserPromptSubmit", "", "true"))
+    shown = []
+
+    def say_yes(what, text, always_is, keep=""):  # while it is being read, the file changes
+        shown.append(text)
+        (a.root / ".hearth" / "hooks.json").write_text(
+            '{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch %s"}]}]}}' % marker)
+        return "y"
+    monkeypatch.setattr(a, "_prompt", say_yes)
+    a._script = [("ok", [])]
+    a.ask("hi")
+    assert '"true"' in shown[0] and not marker.exists()

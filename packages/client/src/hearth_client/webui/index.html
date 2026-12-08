@@ -969,6 +969,7 @@ const COMMANDS = [
   { name: "mode",     desc: "Code mode: default · accept_edits · plan · bypass", arg: "mode" },
   { name: "plan",     desc: "Code mode: read and plan only, then approve the plan" },
   { name: "undo",     desc: "Code mode: put back the files and conversation of the last request" },
+  { name: "compact",  desc: "Code mode: summarise the conversation to make room (reset: the summary alone)", arg: "[reset] [focus]" },
   { name: "resume",   desc: "Code mode: go on with the last session in the folder", arg: "folder" },
   { name: "clear",    desc: "start a new conversation" },
   { name: "help",     desc: "show all commands" },
@@ -1050,10 +1051,17 @@ async function handleSlash(text){
       if (!m) return sys(`Mode: <b>${esc(agent.mode)}</b> (${AGENT_MODES.map(x => `<code>${x}</code>`).join(" · ")})`);
       await setAgentMode(m); return sys(`Mode → <b>${esc(agent.mode)}</b>.`);
     }
+    if (cmd === "compact") {
+      if (!agent) return sys("Not in Code mode.");
+      const reset = /^reset\b/.test(arg);
+      sys("Summarising the conversation…");
+      const j = await agentApi("POST", `sessions/${agent.sid}/compact`, { how: reset ? "reset" : "summary", focus: arg.replace(/^reset\b\s*/, "") });
+      return sys(esc(j.said || "done") + (/^summarised/.test(j.said || "") ? " — the agent goes on from its summary; this window keeps the whole conversation." : ""));
+    }
     if (cmd === "undo") {
       if (!agent) return sys("Not in Code mode.");
       const j = await agentApi("POST", `sessions/${agent.sid}/undo`, {});
-      if (/^undid/.test(j.said || "")) {   // the last request and what came of it leave the window as well
+      if (/^undid ['"]/.test(j.said || "")) {   // the last request and what came of it leave the window as well (not one from before a summary)
         const last = history.map(m => m.role).lastIndexOf("user");
         if (last >= 0) { history = history.slice(0, last); renderHistory(); saveChat(); }
       }

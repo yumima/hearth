@@ -152,6 +152,7 @@ def test_clear_and_compaction_forget_what_was_read(tmp_path, monkeypatch):
     a.messages.append({"role": "tool", "tool_call_id": "r1", "name": "read_file", "content": a._exec_tool("read_file", {"path": "a.py"})})
     a.messages += [{"role": "user", "content": "z" * 50000}] + [{"role": "user", "content": "k"}] * 6
     monkeypatch.setattr(code_agent, "_context_budget", lambda m: 4000)
+    monkeypatch.setattr(a, "_summarise", lambda *x: "")  # the fallback
     a._compact()
     assert str(tmp_path / "a.py") not in a._seen
 
