@@ -891,6 +891,7 @@ _CODE_HELP = """\
   /compact [reset] [focus]  summarise the conversation to make room (reset: the summary alone)
   /verify [cmd|off|auto]    the tests run after the agent's changes (found from the project's files)
   /sandbox [on|off]         where the agent's commands run: confined (no network, writes in the project)
+  /effort [low|high|deep [n]]  thinking: low (default), high, or deep: n tries (2-4), the tests choose
   /hooks                    the hooks set (~/.hearth/agent/hooks.json; a project's, once approved)
   /help  /exit    (Ctrl-C ends the task, not the session)
 just type a request — the agent greps, reads, edits, runs shell and searches
@@ -1057,6 +1058,8 @@ def _code_mode(args: argparse.Namespace) -> int:
             agent.output = fmt
         if getattr(args, "mode", None) not in (None, "bypass"):
             agent.mode = args.mode
+        if getattr(args, "effort", None):
+            agent.set_effort(args.effort)
         out = agent.ask(prompt, images) if images else agent.ask(prompt)
         if args.quiet and out and fmt == "text":
             print(out)
@@ -1086,6 +1089,8 @@ def _code_mode(args: argparse.Namespace) -> int:
             return 1
         if getattr(args, "mode", None):
             agent.mode = args.mode
+        if getattr(args, "effort", None):
+            agent.set_effort(args.effort)
 
     pending_images: list[str] = []
     bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
@@ -1117,6 +1122,16 @@ def _code_mode(args: argparse.Namespace) -> int:
             continue
         if user == "/undo":
             print(f"{dim}({agent.undo()}){reset}")
+            continue
+        if user == "/effort" or user.startswith("/effort "):
+            words = user[len("/effort"):].split()
+            if words:
+                if words[0] not in ("low", "high", "deep") or (len(words) > 1 and not words[1].isdigit()):
+                    print(f"{dim}(usage: /effort low|high|deep [2-4]){reset}")
+                    continue
+                agent.set_effort(words[0], int(words[1]) if len(words) > 1 else None)
+            print(f"{dim}(effort: {agent.effort}" + (f", up to {agent.attempts} tries, the tests choose"
+                                                     if agent.effort == "deep" else "") + f"){reset}")
             continue
         if user == "/hooks":
             from . import hooks
@@ -2025,6 +2040,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output-format", choices=("text", "json", "stream-json"), help=argparse.SUPPRESS)
     p.add_argument("--image", action="append", metavar="FILE", help=argparse.SUPPRESS)
     p.add_argument("--mode", choices=MODES, help=argparse.SUPPRESS)
+    p.add_argument("--effort", choices=("low", "high", "deep"), help=argparse.SUPPRESS)
     p.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
                    help="go on with the last coding session in this folder (or the one named)")
     sub = p.add_subparsers(dest="cmd", prog="hearth", metavar="command", help=argparse.SUPPRESS, required=False)
@@ -2137,6 +2153,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with -p: the answer as text (default), one JSON result, or every event as a JSON line")
     s.add_argument("--image", action="append", metavar="FILE", help="with -p: a picture to show with the task")
     s.add_argument("--mode", choices=MODES, help="default (ask), accept_edits, plan (read and plan only) or bypass (= --yolo)")
+    s.add_argument("--effort", choices=("low", "high", "deep"),
+                   help="thinking: low (default), high, or deep (several tries, the project's tests choose)")
     s.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
                    help="go on with a session of the agent core (default: the last one in this folder)")
     s.add_argument("--core", action="store_true",

@@ -357,6 +357,8 @@ class CodeAgent:
         # files that run by themselves; there are no commands and no web.
         self.unattended = unattended and not auto
         self.think: bool | str = "low"
+        self.effort, self.attempts = "low", 3  # 2.14: low · high · deep (best of `attempts`, the tests decide)
+        self._changes = 0  # changes made, all told: did a deep try change anything
         self.max_rounds = max_rounds
         self.quiet = quiet
         self.search_cfg = cfgmod.load().search
@@ -552,6 +554,7 @@ class CodeAgent:
         commit, at = self.checkpoints.pop()
         try:
             _, files = checkpoints.restore(self.root, commit)
+            _drop_bytecode(self.root, files)
         except checkpoints.Unavailable as e:
             self.checkpoints.append((commit, at))
             return f"undo failed: {e}"
@@ -968,7 +971,9 @@ class CodeAgent:
         if len(body) > _SHELL_MAX_CHARS:
             half = _SHELL_MAX_CHARS // 2
             body = body[:half] + "\n… (output truncated) …\n" + body[-half:]
-        hint = f"\n{sandbox.NOTE}" if confined and p.returncode != 0 else ""
+        hint = f"\n{sandbox.NOTE}" if confined and p.returncode not in (0, 127) else ""
+        if p.returncode == 127 and (missing := _missing_hint(body, self.root, confined)):
+            hint += f"\n{missing}"
         if confined and (gone := sandbox.moved(self.root, kept)):
             hint += ("\n(hearth moved out what this command made, as it would run later outside the sandbox: "
                      + "; ".join(gone) + ". If it is wanted, make it with the file tools, or unsandboxed.)")
@@ -1115,6 +1120,14 @@ class CodeAgent:
         with self._jobs_lock:
             self._closed = self._closed or closing
             jobs, self.jobs = list(self.jobs.values()), {}
+        self._finish_jobs(jobs)
+
+    def _end_jobs_since(self, before: set[str]) -> None:
+        with self._jobs_lock:
+            jobs = [self.jobs.pop(k) for k in list(self.jobs) if k not in before]
+        self._finish_jobs(jobs)
+
+    def _finish_jobs(self, jobs: list[dict]) -> None:
         for j in jobs:
             if j["p"].poll() is None:
                 self._end(j["p"].pid)
@@ -1222,6 +1235,7 @@ class CodeAgent:
             ok = not out.startswith(("ERROR", "DENIED", "INTERRUPTED"))
             if ok and name in ("edit_file", "write_file", "multi_edit"):
                 self._edited = True
+                self._changes += 1
                 if self.jobs and isinstance(args.get("path"), str):
                     self.note_written(args["path"].removeprefix("./"))
             elif ok and name == "run_shell" and self._edited and _exit_code(out) == "0":
@@ -1286,6 +1300,23 @@ class CodeAgent:
                 "verify them yourself.]")
         self._mode_note = f"{self._mode_note}\n\n{note}" if self._mode_note else note
 
+    def _run_tests(self, cmd: str) -> str:
+        vid = f"verify-{len(self.messages)}-{time.monotonic_ns() % 10**6}"
+        self._out("tool", name="verify", label=cmd, args={"command": cmd}, id=vid)
+        out = self._t_run_shell({"command": cmd, "timeout": 600})
+        self._out("tool_result", out, id=vid, name="verify")
+        return out
+
+    def set_effort(self, level: str, attempts: int | None = None) -> None:
+        """low: think low (the default); high: think high; deep: think high, and up to
+        `attempts` (2-4) tries from the same start, the project's tests choosing."""
+        if level not in EFFORTS:
+            raise ValueError(f"effort is one of {', '.join(EFFORTS)}")
+        self.effort = level
+        self.think = "low" if level == "low" else "high"
+        if attempts is not None:
+            self.attempts = max(2, min(4, int(attempts)))
+
     def _verify(self) -> tuple[str, str] | None:
         """Run the tests after the request's edits. None if they pass (or can't
         run); else (the command, what it said), given to the model as a run_shell
@@ -1294,10 +1325,7 @@ class CodeAgent:
         cmd = self.verify_command()
         if not cmd or not self._has("run_shell") or self.mode == "plan":
             return None
-        vid = f"verify-{len(self.messages)}"
-        self._out("tool", name="verify", label=cmd, args={"command": cmd}, id=vid)
-        out = self._t_run_shell({"command": cmd, "timeout": 600})
-        self._out("tool_result", out, id=vid, name="verify")
+        out = self._run_tests(cmd)
         code = _exit_code(out)
         if out.startswith("DENIED"):
             self._out("note", "(the tests weren't run)")
@@ -1313,6 +1341,7 @@ class CodeAgent:
             self._out("note", f"(the tests couldn't run: {cmd} — /verify <command> sets the right one)")
             return None
         if code == "0" or (code == "5" and "pytest" in cmd):  # 5: pytest found no tests
+            self._passed_at = self._changes  # (deep needn't run them again for these changes)
             self._out("note", f"(verified: {cmd} passes)" if code == "0" else "(no tests to run)")
             return None
         return cmd, (webtools.fence(out, f"run_shell {cmd}")
@@ -1597,6 +1626,98 @@ class CodeAgent:
         """Run one task to completion. Returns the final assistant text. A Ctrl-C
         ends the task, and leaves a conversation that can be gone on with.
         `images`: data: URLs shown with the request (a screenshot, a diagram)."""
+        if self.effort == "deep" and self.mode != "plan" and self._has("run_shell") and not self._one_try:
+            cmd = self.verify_command()
+            if cmd:
+                return self._ask_deep(user_text, images, cmd)
+            self._out("note", "(deep: no tests here to choose between tries, so one try, thinking high; "
+                              "/verify <command> sets them)")
+        return self._ask_once(user_text, images)
+
+    _one_try = False  # (a helper never tries more than once)
+
+    def _ask_deep(self, user_text: str, images: list[str] | None, cmd: str) -> str:
+        """Best of N (2.14): tries from the same start, one after another (one GPU), each
+        checked with the project's tests; the first that passes is kept, else the one
+        with the best score (an import or collection error is worse than any failing
+        test). Never sampled without a verifier: if the tests can't run, the try stands."""
+        n, t0 = self.attempts, time.monotonic()
+        if "pytest" in cmd:  # every failure counted, not the first: tries are compared on all of them
+            cmd = re.sub(r"\s(-x|--exitfirst|--maxfail[= ]?\d+)(?=\s|$)", "", cmd)
+        try:
+            start = checkpoints.snapshot(self.root, "deep: start")
+        except checkpoints.Unavailable as e:
+            self._out("note", f"(deep: can't keep tries apart here ({e}): one try, thinking high)")
+            return self._ask_once(user_text, images)
+        self._out("note", f"(deep: up to {n} tries, each checked with `{cmd}`; up to {n}x the time of one, "
+                          f"at most {DEEP_MINUTES} minutes)")
+        base = self._deep_state()
+        jobs_before = {k for k, _ in self._jobs_now()}
+        tries: list[dict] = []
+        final = ""
+        try:
+            for i in range(n):
+                if i:
+                    self._end_jobs_since(jobs_before)  # (a server a try left running would fail the next)
+                    _drop_bytecode(self.root, checkpoints.restore(self.root, start)[1])
+                    self._deep_state(base)
+                    self._out("note", f"(deep: try {i + 1} of {n}, from the same start)")
+                self._stopped_now, edits, as_left = False, self._changes, None
+                final = self._ask_once(user_text, images)
+                if self._stopped_now:
+                    return final  # a stop ends them all, the files as they are now
+                if self._changes == edits:  # no change made: an answer (or a failure), nothing to choose by tests
+                    if not tries:
+                        return final
+                    break
+                out = ("[exit 0]" if getattr(self, "_passed_at", -1) == self._changes  # just passed, unchanged since
+                       else self._run_tests(cmd))
+                code = _exit_code(out)
+                if out.startswith(("DENIED", "ERROR")) or code is None or _could_not_run(out):
+                    self._out("note", "(deep: the tests couldn't run, so this try stands)")
+                    return final
+                passed = code == "0" or (code == "5" and "pytest" in cmd)
+                tries.append({"final": final, "state": self._deep_state(),
+                              "snap": checkpoints.snapshot(self.root, f"deep: try {i + 1}"),
+                              "passed": passed, "score": (0, 0) if passed else _score(out)})
+                as_left = tries[-1]  # the files are as this try left them, until the next starts
+                if passed:
+                    break
+                if time.monotonic() - t0 > DEEP_MINUTES * 60:
+                    self._out("note", f"(deep: {DEEP_MINUTES} minutes are up: no more tries)")
+                    break
+            best = next((t for t in tries if t["passed"]), None) or min(tries, key=lambda t: t["score"])
+            k = tries.index(best) + 1
+            if best is not as_left:
+                _drop_bytecode(self.root, checkpoints.restore(self.root, best["snap"])[1])
+                self._deep_state(best["state"])
+            self._out("note", f"(deep: try {k} of {len(tries)} kept: " + (
+                "the tests pass)" if best["passed"] else f"{_score_said(best['score'])}; none passed)"))
+            _record_effort(self.root, "deep", len(tries), k, best["passed"], time.monotonic() - t0)
+            return best["final"]
+        except KeyboardInterrupt:
+            self._out("stopped", "(interrupted: the files are as they are now; /undo puts back the start)")
+            return ""
+        except checkpoints.Unavailable as e:
+            self._out("error", f"deep: the tries couldn't be kept apart ({e}); the files are as the last try left them")
+            return final
+
+    def _deep_state(self, put: dict | None = None) -> dict:
+        """The conversation and what goes with it, to start a try again or keep one."""
+        if put is not None:
+            c = json.loads(json.dumps(put))
+            self.messages, self.checkpoints = c["messages"], [tuple(x) for x in c["checkpoints"]]
+            self._mode_note, self._seen, self.tasks, self._touched = c["note"], c["seen"], c["tasks"], c["touched"]
+            self._replaced()
+            return put
+        return json.loads(json.dumps({"messages": self.messages, "checkpoints": self.checkpoints,
+                                      "note": self._mode_note, "seen": self._seen, "tasks": self.tasks,
+                                      "touched": self._touched}))
+
+    def _replaced(self) -> None:
+        """The conversation was replaced as a whole (a deep try): a session writes it again."""
+
+    def _ask_once(self, user_text: str, images: list[str] | None = None) -> str:
         self._checkpoint()
         if self._has("run_shell") and (now := sandbox.active()) != self._sandbox_told:
             self._sandbox_told = now
@@ -1627,6 +1748,8 @@ class CodeAgent:
         self._request = req
         self._edited = False  # (a change from an interrupted request was the user's to judge)
         final, verified, think, stops = "", 0, self.think, 0
+        if self.mode == "plan":
+            self.think = "high"  # planning is where thinking pays (the design's policy)
         try:
             for _ in range(self.max_rounds):
                 self._told_with_request = []
@@ -1685,6 +1808,7 @@ class CodeAgent:
             if self.messages[-1]["role"] != "assistant":
                 self.messages.append({"role": "assistant", "content": "(interrupted by the user)"})
             self._out("stopped", "(interrupted)")
+            self._stopped_now = True
             return ""
         finally:
             self.think = think
@@ -1719,12 +1843,37 @@ class CodeAgent:
             "web_search": False,
             "stream_options": {"include_usage": True},
         }
+        for wait in (*_RETRY_WAITS, None):
+            content, calls, again, err = self._one_stream(body)
+            if err is None or not again or wait is None:
+                break
+            # nothing came yet (the engine restarting, the model loading, a dropped connection): again
+            self._out("note", f"(the engine didn't answer ({err}); trying again in {wait}s)")
+            end = time.monotonic() + wait
+            while time.monotonic() < end:
+                self._checkpoint_stop()
+                time.sleep(0.2)
+        if err is not None:
+            self._out("error", err)
+            return None, []
+        return content, calls
+
+    def _one_stream(self, body: dict) -> tuple[str, list[dict], bool, str | None]:
+        """(content, tool calls, worth trying again, the error if it failed). Again only
+        when nothing came and the engine wasn't there or dropped it: a refusal (4xx), a
+        backend error or a timeout would come out the same."""
         acc: dict = {}
         content = ""
-        printed = False
+        printed = began = False
         try:
             with httpx.stream("POST", f"{self.base}/v1/chat/completions",
                               json=body, headers=self.headers, timeout=900.0) as r:
+                code = getattr(r, "status_code", 200)
+                if code in _RETRY_STATUS:
+                    return "", [], True, f"{code} from the engine"
+                if code >= 400:
+                    r.read()
+                    return "", [], False, f"the engine said {code}: {r.text[:300]}"
                 r.raise_for_status()
                 for line in r.iter_lines():
                     if not line.startswith("data:"):
@@ -1738,12 +1887,14 @@ class CodeAgent:
                         continue
                     if evt.get("error"):
                         msg = (evt["error"] or {}).get("message", "unknown error")
-                        self._out("error", f"backend error: {msg}")
-                        return None, []
+                        if printed:
+                            self._out("text_end")
+                        return "", [], False, f"backend error: {msg}"
                     if evt.get("usage"):
                         self._out("usage", **evt["usage"])
                     self._checkpoint_stop()
                     delta = ((evt.get("choices") or [{}])[0].get("delta")) or {}
+                    began = began or bool(delta.get("content") or delta.get("reasoning") or delta.get("tool_calls"))
                     if delta.get("tool_calls"):
                         toolloop._accumulate(acc, delta["tool_calls"])
                     if delta.get("reasoning"):
@@ -1753,14 +1904,57 @@ class CodeAgent:
                         self._out("text", delta["content"])
                         printed = True
         except httpx.HTTPError as e:
-            self._out("error", f"request failed: {e}")
-            return None, []
+            if printed:
+                self._out("text_end")
+            dropped = isinstance(e, (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError,
+                                     httpx.WriteError, httpx.ConnectTimeout))  # (not a ReadTimeout: slow, not gone)
+            return "", [], dropped and not began, f"request failed: {e}"
         if printed:
             self._out("text_end")
-        return content, toolloop._finalize(acc)
+        return content, toolloop._finalize(acc), began, None
 
 
 # ── finding a project's tests ────────────────────────────────────────────────
+_RETRY_WAITS = (2, 5, 10)  # seconds before each new try of a model request that got nothing back
+_RETRY_STATUS = {429, 502, 503, 504}
+
+# A program that isn't there, and what to use instead: checked by the files being
+# there, never by running anything (a project's interpreter runs the project's code).
+_INSTEAD = {"python": ["python3", ".venv/bin/python", "py"], "pip": ["pip3", ".venv/bin/pip"],
+            "pip3": [".venv/bin/pip"], "pytest": [".venv/bin/pytest", ".venv/bin/python -m pytest"],
+            "node": ["nodejs"], "nodejs": ["node"], "docker-compose": ["docker compose"], "vim": ["vi", "nano"],
+            "rg": ["grep -rn"], "fd": ["find"], "bat": ["cat"], "ipython": ["python3"],
+            "pnpm": ["npm"], "yarn": ["npm"], "gmake": ["make"], "open": ["xdg-open"]}
+_NOT_FOUND = re.compile(r"^\S*(?:sh|bash|dash|ksh): (?:line )?(?:\d+: )?([\w.+-]+): (?:command )?not found\s*$|"
+                        r"^zsh: command not found: ([\w.+-]+)\s*$", re.M)
+
+
+def _there(alt: str, root: Path) -> bool:
+    prog = alt.split()[0]
+    if "/" not in prog:
+        return bool(shutil.which(prog))
+    if not (root / prog).exists():
+        return False
+    if alt.endswith("-m pytest"):  # the module's files in that venv
+        return any((root / ".venv").glob("lib/python*/site-packages/pytest"))
+    return True
+
+
+def _missing_hint(out: str, root: Path, confined: bool = False) -> str:
+    """For a command whose program the shell couldn't find (exit 127): what to use instead."""
+    m = _NOT_FOUND.search(out)
+    if not m:
+        return ""
+    name = m.group(1) or m.group(2)
+    if (host := shutil.which(name)):
+        return (f"(hearth: `{name}` is installed ({host}) but the sandbox can't reach it there; "
+                "run_shell with unsandboxed: true if it is needed)") if confined else ""
+    there = [a for a in _INSTEAD.get(name, []) if _there(a, root)]
+    if there:
+        return f"(hearth: `{name}` isn't installed here; use " + " or ".join(f"`{a}`" for a in there[:2]) + ")"
+    return f"(hearth: `{name}` isn't installed here, and nothing like it is: say so rather than install it unasked)"
+
+
 def _exit_code(out: str) -> str | None:
     """The exit code run_shell put after a command's output ("[exit N]", the last one), None if none."""
     found = re.findall(r"^\[exit (-?\d+)\]$", out, re.M)
@@ -2113,6 +2307,8 @@ class Helper(CodeAgent):
     def compact(self, trigger: str = "manual", how: str = "summary", focus: str = "") -> str:
         return ""  # a helper is short-lived: old output shrunk, no summary, no progress file, no hook
 
+    _one_try = True
+
     def ask(self, user_text: str, images: list[str] | None = None) -> str:
         self._stopped, self._final = False, False
         out = super().ask(user_text, images)
@@ -2178,6 +2374,63 @@ class Helper(CodeAgent):
             self.parent._out(kind, text, **data)
         elif kind == "stopped":
             self._stopped = True
+
+
+EFFORTS = ("low", "high", "deep")
+DEEP_MINUTES = 45
+
+
+def _drop_bytecode(root: Path, files: list[str]) -> None:
+    """Python's cached bytecode for files put back: a file of the same size, written in the
+    same second, would otherwise be run from the other try's cache."""
+    for f in files:
+        if f.endswith(".py"):
+            p = root / f
+            for c in (p.parent / "__pycache__").glob(f"{glob.escape(p.stem)}.*.pyc"):
+                try:
+                    c.unlink()
+                except OSError:
+                    pass
+
+
+def _score(out: str) -> tuple[int, int]:
+    """How badly a test run went, lower better: (0, failing tests), (1, errors: the
+    suite broke at import or collection), (2, 0): failed, the count unknown."""
+    jest = re.search(r"Tests:\s+(\d+) failed", out)  # jest, vitest
+    if jest:
+        return 0, int(jest.group(1))
+    cargo = re.findall(r"test result: FAILED\. \d+ passed; (\d+) failed", out)
+    if cargo:
+        return 0, sum(map(int, cargo))
+    go = len(re.findall(r"^--- FAIL", out, re.M))
+    if go:
+        return 0, go
+    tail = "\n".join(out.splitlines()[-5:])  # pytest's summary line
+    failed = sum(int(x) for x in re.findall(r"(\d+) failed\b", tail))
+    errors = sum(int(x) for x in re.findall(r"(\d+) errors?\b", tail))
+    if errors:
+        return 1, errors + failed
+    return (0, failed) if failed else (2, 0)
+
+
+def _score_said(score: tuple[int, int]) -> str:
+    kind, n = score
+    return (f"the fewest failing tests ({n})" if kind == 0 else
+            f"the tests broke at loading ({n} errors)" if kind == 1 else "how many failed unknown")
+
+
+def _record_effort(root: Path, level: str, tries: int, kept: int, passed: bool, secs: float) -> None:
+    """Which level solved what, for tuning the policy (M0): a line in ~/.hearth/agent/effort.jsonl."""
+    try:
+        p = paths.home() / "agent" / "effort.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with open(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": int(time.time()), "project": hashlib.sha256(str(root).encode()).hexdigest()[:12],
+                                "effort": level, "tries": tries, "kept": kept, "passed": passed,
+                                "seconds": round(secs)}) + "\n")
+    except OSError:
+        pass
 
 
 def _sweep_logs(d: Path) -> None:

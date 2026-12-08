@@ -37,12 +37,14 @@ class RemoteAgent:
         self.headers = {agent_core.TOKEN_HEADER: agent_core.token()}
         self.title = ""
         self.output = "text"  # with -p: "json" (one result object) or "stream-json" (every event, a line each)
+        self.effort, self.attempts = "low", 3
         if session:  # go on with it: its own settings
             got = self._call("GET", f"/sessions/{session}")
             self.root = Path(got["root"])
             self._model, self._auto, self.unattended = got["model"], bool(got["auto"]), bool(got["unattended"])
             self._mode = got.get("mode") or ("bypass" if self._auto else "default")
             self.title = got.get("title") or ""
+            self.effort, self.attempts = got.get("effort") or "low", got.get("attempts") or 3
             self.id = got["id"]
         else:
             self.id = self._new()
@@ -103,6 +105,12 @@ class RemoteAgent:
             raise ValueError(f"mode is one of {', '.join(MODES)}")
         if self._try("mode", lambda: self._call("POST", f"/sessions/{self.id}/settings", json={"mode": m})):
             self._mode, self._auto = m, m == "bypass"
+
+    def set_effort(self, level: str, attempts: int | None = None) -> None:
+        out: list[dict] = []
+        body = {"effort": level, **({"attempts": attempts} if attempts else {})}
+        if self._try("the effort", lambda: out.append(self._call("POST", f"/sessions/{self.id}/settings", json=body))):
+            self.effort, self.attempts = out[0].get("effort", level), out[0].get("attempts", self.attempts)
 
     def undo(self) -> str:
         out: list[str] = []

@@ -128,6 +128,13 @@ async def settings(request: Request, sid: str):
             raise HTTPException(400, str(e)) from None
     if d.get("model"):
         s.model = str(d["model"])
+    if "effort" in d or "attempts" in d:  # low · high · deep (best of attempts, 2-4)
+        if s.busy:
+            raise HTTPException(409, "this session is answering: change the effort when it is done")
+        try:
+            s.set_effort(str(d.get("effort") or s.effort), d.get("attempts"))
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e)) from None
     if "verify" in d:  # the project's test command; "" off; null: the one found from its files
         s.set_verify(None if d["verify"] is None else str(d["verify"]).strip())
     verify = s.verify_command()
