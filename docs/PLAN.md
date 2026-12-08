@@ -103,6 +103,9 @@ The harness is `evals/` (`python -m evals`, [evals/README.md](../evals/README.md
 | 2.16 | `hearth -p --output-format json` (one result: answer, session id, usage, error flag) or `stream-json` (every event a line, then the result); pictures with a task (`--image`, `/image`) | done |
 | 2.1w | The window on the agent core: Code mode (`/code <folder>`) through the window's server (an allowlisted relay to `/agent/v1` that adds the token; the page never has it); approval cards with the diff (yes / always / project / no), modes and plan, Undo, Stop, the task list, resume; Think steps low · medium · high (the rest of 4.9: approvals for MCP tools) | done |
 
+| 3.1 | Condensed tool results kept in history: each answer keeps its steps (searches, pages, the window's tools), each result condensed to 1,500 characters without its marks, at most 8, saved with the chat (`messages.steps`, schema 2) and sent back as the calls and results they were (marked as data again, the same marks each time so the engine's cache holds); `hearth chat` keeps them too | done |
+| 3.2 | Numbered citations: a conversation's sources are numbered as they first appear and keep their numbers (earlier turns, the window's own rounds, a fetched page keeps its search number through redirects); the model cites [n]; the window links each [n] and lists the cited sources under the answer (saved, `messages.sources`); `hearth chat` prints them; without tool frames the model lists them itself. Only hearth's own lines are read as sources, never a page's text | done |
+
 As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 → 3.13, 4.1 → 4.22, 5.1 → 5.15, respecting the dependencies above. 4.15-4.22 come from the UX review of 2026-12-07; the terminal items 4.18-4.20 go with 2.1 (the agent core is their first client), 4.17 needs 5.4. 5.6 is replaced by removing the unused cloud backend and warning on `provider add`; 5.13 is per-client API tokens only.
 
 ### R. Release

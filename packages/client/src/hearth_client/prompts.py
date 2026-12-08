@@ -8,6 +8,9 @@ theirs); a person chatting gets one, as Claude's and Gemini's apps give theirs.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
+import json
+import re
 
 DEFAULT_SYSTEM = """You are hearth, an AI assistant running entirely on this computer: \
 nothing said here leaves it, except the web searches you make.
@@ -99,3 +102,69 @@ def fit(messages: list[dict], budget: int, keep_last: int = 4) -> tuple[list[dic
     if start >= len(rest):  # no user turn in what fits: the last one, whatever it costs
         start = max((i for i, m in enumerate(rest) if m.get("role") == "user"), default=0)
     return system + rest[start:], start
+
+
+# ── what a turn did, kept in its history (3.1) ──────────────────────────────
+
+STEPS_MAX, STEP_CHARS = 8, 1500
+
+
+_SIZE_NOTE = re.compile(r"\n\[… \d+ chars in all\]\Z")
+
+
+def condense(text: str, limit: int = STEP_CHARS) -> str:
+    text = str(text or "").strip()
+    if len(text) <= limit or (_SIZE_NOTE.search(text) and len(text) <= limit + 40):
+        return text  # (short, or condensed already: its own size note kept)
+    return text[:limit].rstrip() + f"\n[… {len(text)} chars in all]"
+
+
+def clean_steps(steps) -> list[dict] | None:
+    """Steps as they are kept: a name, its arguments, its result condensed."""
+    if not isinstance(steps, list):
+        return None
+    out = [{"name": s["name"][:80], "args": s.get("args") if isinstance(s.get("args"), dict) else {},
+            "result": condense(s.get("result") if isinstance(s.get("result"), str) else "")}
+           for s in steps if isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"]]
+    return out[:STEPS_MAX] or None
+
+
+def expand_steps(messages: list[dict], fence) -> list[dict]:
+    """An answer saved with the steps that led to it (searches, pages, tools) goes
+    back to the model as they were: its calls, their condensed results (marked as
+    data again), then the answer. So a later turn can cite the same sources."""
+    out = []
+    for n, m in enumerate(messages):
+        steps = m.get("steps") if m.get("role") == "assistant" else None
+        m = {k: v for k, v in m.items() if k != "steps"}
+        if not isinstance(steps, list) or not steps:
+            out.append(m)
+            continue
+        steps = [s for s in steps if isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"]][:STEPS_MAX]
+        if not steps:
+            out.append(m)
+            continue
+        calls = [{"id": f"h{n}-{i}", "type": "function",
+                  "function": {"name": s["name"], "arguments": json.dumps(s.get("args") if isinstance(s.get("args"), dict) else {})}}
+                 for i, s in enumerate(steps)]
+        out.append({"role": "assistant", "content": None, "tool_calls": calls})
+        for c, s in zip(calls, steps):
+            result = condense(s.get("result", ""))
+            # the same marks every time it is sent: the engine's cache of the conversation holds
+            tag = hashlib.sha256(f"{c['id']}\n{result}".encode()).hexdigest()[:8]
+            args = s.get("args") if isinstance(s.get("args"), dict) else {}
+            fence_from = f"{s['name']} {args.get('url') or args.get('query') or ''}".strip()
+            out.append({"role": "tool", "tool_call_id": c["id"], "name": s["name"],
+                        "content": fence(result, fence_from, tag)})
+        out.append(m)
+    return out
+
+
+def clean_sources(sources) -> list[dict] | None:
+    """An answer's numbered sources as they are kept (3.2): number, title, an http(s) URL."""
+    if not isinstance(sources, list):
+        return None
+    out = [{"n": s["n"], "title": str(s.get("title") or "")[:200], "url": s["url"][:2000]}
+           for s in sources if isinstance(s, dict) and isinstance(s.get("n"), int) and not isinstance(s.get("n"), bool)
+           and isinstance(s.get("url"), str) and re.match(r"https?://", s["url"], re.I)]
+    return out[:50] or None
