@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -19,7 +20,12 @@ _SCRIPT = r"""
 import json, os, sys
 from hearth_client.mcp_servers import rag
 qs = json.load(open(sys.argv[1]))
-print(json.dumps({"index": rag._do_index(sys.argv[2]),
+idx = rag._do_index(sys.argv[2])
+if os.environ.get("HEARTH_EVAL_RAG_NOTES") == "1":  # 3.11: contextual notes, then searched
+    idx["notes"] = got = rag._do_notes()
+    if got.get("error") or got.get("failed") or got.get("left"):  # (a run without its notes measures nothing)
+        sys.exit("notes: " + json.dumps(got))
+print(json.dumps({"index": idx,
                   "hits": {q["id"]: [[h["source"], h["text"]] for h in rag._do_search(q["q"], 5)] for q in qs}}))
 """
 
@@ -32,7 +38,12 @@ def run(only=None) -> list[TaskResult]:
         r = subprocess.run([str(CLIENT_PY), "-c", _SCRIPT, str(DATA / "questions.json"), str(corpus)],
                            capture_output=True, text=True, timeout=1800,
                            env={"PATH": "/usr/bin:/bin", "HOME": tmp, "XDG_DATA_HOME": tmp,
-                                "HEARTH_RAG_ROOTS": str(corpus)})
+                                "HEARTH_RAG_ROOTS": str(corpus),
+                                # 3.11: another embedder (its prefixes by its family), contextual notes
+                                **{k: v for k in ("HEARTH_CLIENT_EMBED_MODEL", "HEARTH_CLIENT_EMBED_URL",
+                                                       "HEARTH_CLIENT_CHAT_URL", "HEARTH_CLIENT_NOTE_MODEL",
+                                                       "HEARTH_EVAL_RAG_NOTES")
+                                   if (v := os.environ.get(k))}})
         if r.returncode != 0:
             return [TaskResult("index", False, detail=r.stderr[-300:])]
         got = json.loads(r.stdout.strip().splitlines()[-1])

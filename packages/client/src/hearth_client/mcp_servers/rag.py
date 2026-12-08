@@ -48,6 +48,13 @@ EMBED_BATCH = 64
 # stored, "search_query: " on what is asked. Another model gets none
 # (HEARTH_CLIENT_EMBED_PREFIXES=none, or =nomic for a nomic model by another name).
 _NOMIC = {"document": "search_document: ", "query": "search_query: "}
+# 3.11's candidates, each with the prefixes its makers give for retrieval:
+# Qwen3-Embedding instructs the query only; EmbeddingGemma marks both; Granite none.
+_FAMILIES = {
+    "qwen3-embedding": {"document": "", "query": "Instruct: Given a question, retrieve passages that answer it\nQuery: "},
+    "embeddinggemma": {"document": "title: none | text: ", "query": "task: search result | query: "},
+    "granite-embedding": {},
+}
 
 
 def _prefixes() -> dict[str, str]:
@@ -59,7 +66,8 @@ def _prefixes() -> dict[str, str]:
         return {}
     if how == "nomic" or EMBED_MODEL == "embedding" or EMBED_MODEL.startswith("nomic-embed-text"):
         return _NOMIC
-    return {}
+    base = EMBED_MODEL.lower().rsplit("/", 1)[-1]
+    return next((p for fam, p in _FAMILIES.items() if base.startswith(fam)), {})
 
 
 def _scheme() -> str:
@@ -109,12 +117,19 @@ def _db(store: str | None = None) -> sqlite3.Connection:
         if not _prefixes():  # made before schemes were kept, the way they are made now
             con.execute("UPDATE chunks SET scheme=?", (_scheme(),))
         con.commit()
+    if "note" not in {r[1] for r in con.execute("PRAGMA table_info(chunks)")}:  # 3.11: contextual notes
+        con.execute("ALTER TABLE chunks ADD COLUMN note TEXT")
+        con.commit()
     # words, for the keyword half of hybrid search (3.5): rowid = chunks.id, kept
     # in step by the database itself (whatever writes chunks, an older hearth too)
     if con.execute("PRAGMA user_version").fetchone()[0] < 1:
         _build_words(con)
     return con
 
+
+# What is embedded and indexed for a chunk: its contextual note (3.11) before it, if it has one.
+# ('' marks a chunk no note could be written for: tried, not tried again)
+_AS_INDEXED = "COALESCE(NULLIF(note, '') || char(10) || char(10), '') || text"
 
 _fts_ok = True  # SQLite built without FTS5: the keyword half is left out, the rest works
 
@@ -138,7 +153,7 @@ def _build_words(con: sqlite3.Connection) -> None:
                      """CREATE TRIGGER chunks_au AFTER UPDATE OF text ON chunks BEGIN
                         DELETE FROM chunks_fts WHERE rowid = old.id;
                         INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END""",
-                     """INSERT INTO chunks_fts(rowid, text) SELECT id, text FROM chunks""",
+                     """INSERT INTO chunks_fts(rowid, text) SELECT id, """ + _AS_INDEXED + """ FROM chunks""",
                      """PRAGMA user_version = 1"""):
             con.execute(stmt)
         con.execute("COMMIT")
@@ -169,21 +184,23 @@ def _reembed(con: sqlite3.Connection, limit: int | None = None, dim: int | None 
     if gone:
         con.executemany("DELETE FROM chunks WHERE id=?", gone)
         con.commit()
-    q = "SELECT id, text FROM chunks WHERE scheme IS NOT ?" + (" OR dim != ?" if dim else "")
+    q = f"SELECT id, {_AS_INDEXED}, note FROM chunks WHERE scheme IS NOT ?" + (" OR dim != ?" if dim else "")
     rows = con.execute(q + (f" LIMIT {int(limit)}" if limit else ""),
                        (_scheme(), dim) if dim else (_scheme(),)).fetchall()
     done = 0
     for i in range(0, len(rows), EMBED_BATCH):
         part = rows[i:i + EMBED_BATCH]
         try:
-            vecs = _embed([t for _, t in part], "document")
+            vecs = _embed([t for _, t, _n in part], "document")
         except (httpx.HTTPError, ValueError, KeyError) as e:
             print(f"rag: re-embedding skipped a batch ({e}); it is tried again later", file=sys.stderr)
             continue
         if len(vecs) != len(part):
             continue
-        con.executemany("UPDATE chunks SET vec=?, dim=?, scheme=? WHERE id=?",
-                        [(_pack(_normalize(v)), len(v), _scheme(), cid) for (cid, _), v in zip(part, vecs)])
+        # (not over a note written meanwhile: its vector, made with the note, stands)
+        con.executemany("UPDATE chunks SET vec=?, dim=?, scheme=? WHERE id=? AND note IS ?",
+                        [(_pack(_normalize(v)), len(v), _scheme(), cid, note)
+                         for (cid, _, note), v in zip(part, vecs)])
         con.commit()
         done += len(part)
     return done
@@ -513,6 +530,118 @@ def _do_forget(source: str, store: str | None = None) -> dict:
         return {"removed_chunks": n}
     finally:
         con.close()
+
+
+# ── contextual notes (3.11) ──────────────────────────────────────────────────
+# A sentence the chat model writes for each chunk, saying where it sits in its
+# document ("This is from the K7 valve's spec, on its spring"). Embedded and
+# indexed with the chunk (its text is unchanged: quotes stay exact). The recipe
+# measured in Anthropic's contextual retrieval; about a second a chunk here, so
+# an idle-time job, asked for, never on its own.
+CHAT_URL = os.environ.get("HEARTH_CLIENT_CHAT_URL",
+                          EMBED_URL[: -len("/embeddings")] + "/chat/completions" if EMBED_URL.endswith("/embeddings")
+                          else "")
+NOTE_MODEL = os.environ.get("HEARTH_CLIENT_NOTE_MODEL", "fast_chat")
+NOTE_HEAD_CHARS = 3000   # the document's opening (title, what it is)
+NOTE_NEAR_CHUNKS = 3     # and the chunks either side of this one
+_NOTE_PROMPT = ("<document>\n{doc}\n</document>\nHere is the chunk we want to situate within the whole document:\n"
+                "<chunk>\n{chunk}\n</chunk>\nGive a short, succinct context (one sentence) to situate this chunk "
+                "within the overall document, to improve search retrieval of the chunk. Answer with the context only.")
+
+
+def _note_for(doc: str, chunk: str) -> str:
+    r = httpx.post(CHAT_URL, timeout=120.0, json={
+        "model": NOTE_MODEL, "think": False, "max_tokens": 120, "temperature": 0,
+        "messages": [{"role": "user", "content": _NOTE_PROMPT.format(doc=doc, chunk=chunk)}]})
+    r.raise_for_status()
+    got = r.json()
+    msg = ((got.get("choices") or [{}])[0].get("message") or {}) if isinstance(got, dict) else {}
+    text = msg.get("content") if isinstance(msg, dict) and isinstance(msg.get("content"), str) else ""
+    text = re.sub(r"<think>.*?(?:</think>|\Z)", "", text, flags=re.S)  # (closed, or cut off unclosed)
+    return re.sub(r"\s+", " ", text).strip()[:400]
+
+
+def _notes_local() -> str | None:
+    """Why notes can't be written here, or None: they send the user's files to
+    the model, so only to hearth on this machine, with the note model not bound
+    to a remote provider."""
+    host = httpx.URL(CHAT_URL).host if CHAT_URL else ""
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return f"notes are written only by a model on this machine (chat endpoint: {host or 'none'})"
+    try:
+        roles = httpx.get(CHAT_URL.rsplit("/v1/", 1)[0] + "/admin/roles", timeout=5.0).json().get("roles") or {}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return "couldn't ask the engine which models are local"
+    if (roles.get(NOTE_MODEL) or {}).get("remote"):
+        return f"{NOTE_MODEL} is bound to a remote provider: notes would send your files there"
+    return None
+
+
+def _context_for(chunks: list[str], i: int) -> str:
+    """What the model sees of the document: its opening, then the chunks near
+    this one (the whole of a long document wouldn't fit; its first pages alone
+    say little about a chunk on page 40)."""
+    head = "\n".join(chunks)[:NOTE_HEAD_CHARS]
+    lo, hi = max(0, i - NOTE_NEAR_CHUNKS), min(len(chunks), i + NOTE_NEAR_CHUNKS + 1)
+    near = "\n".join(chunks[lo:hi])
+    return head if len(head) < NOTE_HEAD_CHARS and lo == 0 else head + "\n[…]\n" + near
+
+
+def _do_notes(store: str | None = None, limit: int | None = None) -> dict:
+    """Write the notes the chunks don't have yet (at most `limit`), embedding
+    and indexing each chunk again with its note. Each one committed, so it can
+    be stopped and taken up again."""
+    if not CHAT_URL:
+        return {"error": "no chat endpoint to write notes with (HEARTH_CLIENT_CHAT_URL)"}
+    if why := _notes_local():
+        return {"error": why}
+    con = _db(store)
+    done = failed = 0
+    roots = _roots() if store is None else None  # (a project's store holds its own files only)
+    try:
+        todo = con.execute("SELECT id, source, chunk_idx, text FROM chunks WHERE note IS NULL "
+                           "ORDER BY source, chunk_idx" + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+        docs: dict[str, list[str]] = {}
+        for cid, src, idx, text in todo:
+            if roots is not None and not _allowed(Path(src), roots):
+                continue  # out of the index's folders now: not sent anywhere (the next index drops it)
+            if src not in docs:
+                docs[src] = [t for (t,) in con.execute(
+                    "SELECT text FROM chunks WHERE source=? ORDER BY chunk_idx", (src,))]
+            try:
+                note = _note_for(_context_for(docs[src], min(idx, len(docs[src]) - 1)), text)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code >= 500:  # the model's trouble, not this chunk's: stop, go on later
+                    print(f"rag: notes stopped ({e.response.status_code})", file=sys.stderr)
+                    break
+                note = ""  # refused for this chunk: marked, so it doesn't block the rest every run
+            except (httpx.HTTPError, ValueError) as e:  # can't reach it: stop, go on later
+                print(f"rag: notes stopped ({str(e)[:100]})", file=sys.stderr)
+                break
+            vec = None
+            if note:
+                try:
+                    vec = _embed([note + "\n\n" + text], "document")[0]
+                except (httpx.HTTPError, ValueError, KeyError, IndexError) as e:
+                    print(f"rag: notes stopped: embedding failed ({str(e)[:100]})", file=sys.stderr)
+                    break
+            # (only on the chunk it was written for: re-indexed meanwhile, its id may hold other text)
+            if vec is not None:
+                cur = con.execute("UPDATE chunks SET note=?, vec=?, dim=?, scheme=? "
+                                  "WHERE id=? AND text=? AND note IS NULL",
+                                  (note, _pack(_normalize(vec)), len(vec), _scheme(), cid, text))
+            else:
+                cur = con.execute("UPDATE chunks SET note='' WHERE id=? AND text=? AND note IS NULL", (cid, text))
+            if cur.rowcount == 1 and vec is not None and _fts_ok:
+                con.execute("DELETE FROM chunks_fts WHERE rowid=?", (cid,))
+                con.execute("INSERT INTO chunks_fts(rowid, text) VALUES(?,?)", (cid, note + "\n\n" + text))
+            con.commit()
+            if cur.rowcount == 1:
+                done, failed = (done + 1, failed) if vec is not None else (done, failed + 1)
+        left = con.execute("SELECT count(*) FROM chunks WHERE note IS NULL").fetchone()[0]
+    finally:
+        con.close()
+    return {"noted": done, "failed": failed, "left": left}
 
 
 # ── MCP tools ─────────────────────────────────────────────────────────────────
