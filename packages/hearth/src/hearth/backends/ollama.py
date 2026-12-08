@@ -29,7 +29,8 @@ class _NoThink(Exception):
 # Ollama serves both chat and embeddings, streams, and (for tool-capable
 # models like Qwen2.5) emits OpenAI `tool_calls`.
 _CAPS = Capabilities(
-    chat=True, embeddings=True, streaming=True, tools=True, vision=True, json_mode=True
+    chat=True, embeddings=True, streaming=True, tools=True, vision=True, json_mode=True,
+    json_schema=True, think=True, load_unload=True,  # (format: <schema>; one request at a time on one GPU)
 )
 
 

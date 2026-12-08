@@ -122,6 +122,8 @@ The harness is `evals/` (`python -m evals`, [evals/README.md](../evals/README.md
 
 | 3.12 | Per-session taint: once a conversation has read the web or a read tool's output, (1) the engine fetches only URLs written out before (the user's messages, results; not the model's own arguments echoed back), else NOT FETCHED, never prefetched; (2) the coding agent asks about every outbound fetch to a host not OK'd for good and every unsandboxed command, whatever the mode (helpers: refused), rebuilt on resume and fork; (3) the window holds MCP actions with side effects and URL tools pointed elsewhere, "Allow once and retry" allows one call. The user's own index doesn't taint. Search queries still go out (to the provider only). Tools 92.9%, citations 90.9% unchanged; live: a composed URL refused | done |
 
+| 3.13 | Runtime interface: `Capabilities` gains json_schema, grammar, think, slots, mtp, prefix_cache, load_unload (shown in /admin/backends); requests needing what a runtime lacks get a 400 naming it; `slot` reaches only runtimes with slots. llama-server adapter (`--type llamacpp`): capabilities and context from /props, `think` as enable_thinking, slot as id_slot, thought renamed per SSE event. Adoption waits for llama-server on this machine (a download) and the suites | done, adoption pending |
+
 As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 → 3.13, 4.1 → 4.22, 5.1 → 5.15, respecting the dependencies above. 4.15-4.22 come from the UX review of 2026-12-07; the terminal items 4.18-4.20 go with 2.1 (the agent core is their first client), 4.17 needs 5.4. 5.6 is replaced by removing the unused cloud backend and warning on `provider add`; 5.13 is per-client API tokens only.
 
 ### R. Release

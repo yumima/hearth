@@ -73,7 +73,7 @@ def _retry_delay(exc: Exception, attempt: int) -> float | None:
 # by model; the route only blocks tools when the flag is False, so leaving them
 # True keeps capable models working and lets the provider reject the rest.
 _CAPS = Capabilities(
-    chat=True, embeddings=True, streaming=True, tools=True, vision=True, json_mode=True
+    chat=True, embeddings=True, streaming=True, tools=True, vision=True, json_mode=True, json_schema=True
 )
 
 

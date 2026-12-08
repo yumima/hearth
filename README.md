@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`b1aa795`](https://github.com/yumima/hearth/commit/b1aa795) security: per-session taint tracking, the trifecta held by construction (3.12)
 - [`eb80d20`](https://github.com/yumima/hearth/commit/eb80d20) knowledge: contextual notes on chunks; embedder families (3.11)
 - [`b1cad1c`](https://github.com/yumima/hearth/commit/b1cad1c) research: quotes checked against their sources; research mode (3.9, 3.10)
 - [`94cffb8`](https://github.com/yumima/hearth/commit/94cffb8) tools: a round's IO side by side; the window loop on the core's rules (3.8)
