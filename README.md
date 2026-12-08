@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`7c6209d`](https://github.com/yumima/hearth/commit/7c6209d) window: streaming render, highlighting, versions, search, kept turns, images, a11y (4.1-4.7)
 - [`6a83347`](https://github.com/yumima/hearth/commit/6a83347) runtime: capability flags and a llama-server backend (3.13)
 - [`b1aa795`](https://github.com/yumima/hearth/commit/b1aa795) security: per-session taint tracking, the trifecta held by construction (3.12)
 - [`eb80d20`](https://github.com/yumima/hearth/commit/eb80d20) knowledge: contextual notes on chunks; embedder families (3.11)

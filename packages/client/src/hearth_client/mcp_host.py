@@ -6,11 +6,11 @@ session, lists the tools, and exposes them to the backend model as OpenAI
 function tools (namespaced ``<server>__<tool>``). Tool calls route back to the
 owning server.
 
-Execution is **deny-by-default**: a tool only runs if its name matches one of
-its server's ``auto_approve`` globs — anything else is refused with a message
-the model (and user) sees. That keeps an autonomous model from touching files /
-shells / networks you didn't explicitly allow. (An interactive approval surface
-is a later milestone; this is the safe floor.)
+Each tool has a policy (4.9): **allow** (its name matches one of its server's
+``auto_approve`` globs), **deny** (one of its ``deny`` globs), or else **ask**:
+the window shows an approval card (allow once, allow always, deny) and the call
+runs only on the user's yes. ``call`` itself still refuses a tool that isn't
+allowed unless the caller says the user approved it: the safe floor stays.
 """
 
 from __future__ import annotations
@@ -36,6 +36,23 @@ class ServerConfig:
     env: dict[str, str] = field(default_factory=dict)
     enabled: bool = False
     auto_approve: list[str] = field(default_factory=list)   # globs over tool names
+    deny: list[str] = field(default_factory=list)           # globs: never run, never asked (4.9)
+    ask: list[str] = field(default_factory=list)            # globs: always asked, whatever else matches
+
+
+def exact(name: str) -> str:
+    """A tool's name as a glob that matches it alone."""
+    return re.sub(r"([*?\[])", r"[\1]", name)
+
+
+def set_policy(sc: ServerConfig, name: str, policy: str) -> None:
+    """One tool set to allow, ask or deny, by its exact name (4.9): an exact
+    entry wins over the server's wider patterns (a seeded "*", say). In place:
+    the host reads these very lists."""
+    e = exact(name)
+    for lst in (sc.auto_approve, sc.deny, sc.ask):
+        lst[:] = [p for p in lst if p != e]
+    {"allow": sc.auto_approve, "deny": sc.deny, "ask": sc.ask}[policy].append(e)
 
 
 @dataclass
@@ -46,6 +63,8 @@ class _Tool:
     schema: dict
     qualified: str          # OpenAI tool name exposed to the model: <server>__<tool>
     auto_approve: list[str]
+    deny: list[str] = field(default_factory=list)
+    ask: list[str] = field(default_factory=list)
     read_only: bool = False  # the server says it changes nothing (MCP's readOnlyHint): may run beside others
 
 
@@ -86,7 +105,7 @@ class MCPHost:
                     self._tools[q] = _Tool(
                         server=name, name=t.name, description=t.description or "",
                         schema=t.inputSchema or {"type": "object"},
-                        qualified=q, auto_approve=list(sc.auto_approve),
+                        qualified=q, auto_approve=sc.auto_approve, deny=sc.deny, ask=sc.ask,  # (the config's own lists: changed live)
                         read_only=bool(getattr(getattr(t, "annotations", None), "readOnlyHint", False)))
             except Exception as e:  # a bad server must not sink the rest
                 self.errors[name] = str(e)
@@ -121,13 +140,41 @@ class MCPHost:
     def _approved(self, t: _Tool) -> bool:
         return any(fnmatch.fnmatch(t.name, pat) for pat in t.auto_approve)
 
-    async def call(self, qualified: str, arguments: dict[str, Any] | None) -> dict:
+    def policy(self, qualified: str) -> str:
+        """"allow", "deny" or "ask" (4.9); an unknown tool: "deny". An entry
+        naming the tool exactly decides first (deny, then ask, then allow);
+        then patterns: deny, then allow; else ask."""
+        t = self._tools.get(qualified)
+        if t is None:
+            return "deny"
+        e = exact(t.name)
+        for lst, pol in ((t.deny, "deny"), (t.ask, "ask"), (t.auto_approve, "allow")):
+            if e in lst:
+                return pol
+        if any(fnmatch.fnmatchcase(t.name, pat) for pat in t.deny):
+            return "deny"
+        if any(fnmatch.fnmatchcase(t.name, pat) for pat in t.ask):
+            return "ask"
+        return "allow" if self._approved(t) else "ask"
+
+    def tool(self, qualified: str) -> _Tool | None:
+        return self._tools.get(qualified)
+
+    def tools_info(self) -> list[dict]:
+        return [{"name": t.qualified, "server": t.server, "tool": t.name, "description": t.description,
+                 "read_only": t.read_only, "policy": self.policy(t.qualified)} for t in self._tools.values()]
+
+    async def call(self, qualified: str, arguments: dict[str, Any] | None, *, user_approved: bool = False) -> dict:
         """Execute one tool call. Returns a dict with ``ok``, ``content``, and
-        (on a policy refusal) ``denied`` — never raises."""
+        (on a policy refusal) ``denied`` — never raises. ``user_approved``: the
+        user said yes to this call (an approval card), so an "ask" tool runs."""
         t = self._tools.get(qualified)
         if t is None:
             return {"ok": False, "tool": qualified, "content": f"unknown tool '{qualified}'"}
-        if not self._approved(t):
+        if self.policy(qualified) == "deny":
+            return {"ok": False, "denied": True, "server": t.server, "tool": t.name,
+                    "content": f"Tool '{t.name}' on server '{t.server}' is set to never run."}
+        if not (user_approved or self.policy(qualified) == "allow"):
             return {"ok": False, "denied": True, "server": t.server, "tool": t.name,
                     "content": (f"Tool '{t.name}' on server '{t.server}' is not auto-approved. "
                                 f"Add it to that server's auto_approve list to allow it.")}

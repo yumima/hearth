@@ -8,3 +8,12 @@ def _in_process_agent(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("HEARTH_AGENT_CORE", "0")
     # checkpoints, sessions and the agent token go to a test's own folder, never ~/.hearth
     monkeypatch.setenv("HEARTH_HOME", str(tmp_path_factory.mktemp("hearth-home")))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gpu_switch(monkeypatch, tmp_path_factory):
+    """The laptop's GPU switch is this machine's: tests see none (4.12)."""
+    from hearth import gpu
+    none = tmp_path_factory.mktemp("no-asus")
+    monkeypatch.setattr(gpu, "_ASUS", none)
+    monkeypatch.setattr(gpu, "_ARMOURY", none)

@@ -7,6 +7,7 @@ hang here (design doc §1 admin endpoints, F5–F9).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 
 import httpx
@@ -86,6 +87,14 @@ async def ready(request: Request):
 @router.get("/hardware")
 async def hw(_: Request):
     return hardware.as_dict()
+
+
+@router.get("/gpu")
+async def gpu_state(request: Request):
+    """Who has the GPU (4.12), who else is on it, and whether it is on."""
+    from .. import gpu
+    return {"leases": request.app.state.gpu.state(), "others": await asyncio.to_thread(gpu.others),
+            "mode": await asyncio.to_thread(gpu.mode)}
 
 
 @router.get("/backends")

@@ -153,6 +153,19 @@ def files(pid: str) -> list[dict]:
     return [{"name": f.name, "bytes": f.stat().st_size} for f in sorted(d.iterdir()) if f.is_file()]
 
 
+def with_user_instructions(messages: list[dict], text: str) -> list[dict]:
+    """The user's own instructions for every chat (4.10), as a system message
+    after the chat's own system messages."""
+    text = (text or "").strip()
+    if not text:
+        return messages
+    note = {"role": "system", "content": f"The user's instructions, for every chat:\n{text}"}
+    n = 0
+    while n < len(messages) and messages[n].get("role") == "system":
+        n += 1
+    return [*messages[:n], note, *messages[n:]]
+
+
 def with_instructions(messages: list[dict], project: dict | None) -> list[dict]:
     """The project's instructions, as a system message after the chat's own (so
     what comes before them, and the engine's cache of it, stays the same)."""

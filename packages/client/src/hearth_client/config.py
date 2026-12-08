@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import threading
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
@@ -57,6 +59,9 @@ class Config:
     # The system prompt a chat starts with when it has none of its own: "" for
     # hearth's (prompts.DEFAULT_SYSTEM), "none" for no system prompt at all.
     system_prompt: str = ""
+    # What the user tells every chat about themselves and how to answer (4.10):
+    # added after the system prompt, before a project's instructions.
+    instructions: str = ""
     tts_model: str = ""           # the engine of that voice, as /audio/voices names it
     tts_voice: str = ""           # voice id for read-aloud (e.g. "en_US-amy-medium");
                                   # "" lets the backend pick its default voice
@@ -93,6 +98,13 @@ def log_path() -> Path:
     return state_dir() / "hearth-client.log"
 
 
+def _globs(v) -> list[str]:
+    """A list of patterns, as written: one pattern alone (a string) is a list of one."""
+    if isinstance(v, str):
+        return [v] if v.strip() else []
+    return [str(x) for x in v if isinstance(x, (str, int))] if isinstance(v, list) else []
+
+
 def load() -> Config:
     """Load config, falling back to all-defaults (hearth on :11435) when the file
     is absent or unreadable — it must never fail to start over config."""
@@ -118,6 +130,7 @@ def load() -> Config:
     cfg.model = data.get("model", cfg.model)
     cfg.vision_model = data.get("vision_model", cfg.vision_model)
     cfg.system_prompt = str(data.get("system_prompt") or "")
+    cfg.instructions = str(data.get("instructions") or "")[:8000]
     cfg.tts_voice = data.get("tts_voice", cfg.tts_voice)
     cfg.tts_model = data.get("tts_model", cfg.tts_model)
     # Off unless it plainly says on: a typo must not put a chat on the web.
@@ -146,7 +159,9 @@ def load() -> Config:
                 args=list(v.get("args") or []),
                 env=dict(v.get("env") or {}),
                 enabled=bool(v.get("enabled", False)),
-                auto_approve=list(v.get("auto_approve") or []),
+                auto_approve=_globs(v.get("auto_approve")),
+                deny=_globs(v.get("deny")),
+                ask=_globs(v.get("ask")),
             )
         _upgrade_seeds(out)
         cfg.mcp_servers = out
@@ -194,6 +209,9 @@ def _upgrade_seeds(servers: dict) -> None:
         rag.env["HEARTH_RAG_ROOTS"] = os.pathsep.join(a for a in fs.args[2:] if not a.startswith("-"))
 
 
+_SAVE_LOCK = threading.Lock()
+
+
 def save(cfg: Config) -> Path:
     """Write ``cfg`` back to ~/.config/hearth-client/config.yaml; returns the path."""
     p = config_path()
@@ -205,6 +223,7 @@ def save(cfg: Config) -> Path:
         "model": cfg.model,
         "vision_model": cfg.vision_model,
         **({"system_prompt": cfg.system_prompt} if cfg.system_prompt else {}),
+        **({"instructions": cfg.instructions} if cfg.instructions else {}),
         "tts_model": cfg.tts_model,
         "tts_voice": cfg.tts_voice,
         "web_search": cfg.web_search,
@@ -218,15 +237,21 @@ def save(cfg: Config) -> Path:
     if cfg.mcp_servers:
         data["mcp_servers"] = {
             n: {"command": s.command, "args": s.args, "env": s.env,
-                "enabled": s.enabled, "auto_approve": s.auto_approve}
+                "enabled": s.enabled, "auto_approve": s.auto_approve,
+                **({"deny": s.deny} if getattr(s, "deny", None) else {}),
+                **({"ask": s.ask} if getattr(s, "ask", None) else {})}
             for n, s in cfg.mcp_servers.items()
         }
-    # may hold provider API keys → owner-only, from the first byte
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    if os.name == "posix":
-        os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(yaml.safe_dump(data, sort_keys=False))
-    tmp.replace(p)
+    # may hold provider API keys → owner-only, from the first byte (mkstemp: 0600);
+    # one save at a time, each its own temporary file
+    text = yaml.safe_dump(data, sort_keys=False)
+    with _SAVE_LOCK:
+        fd, tmp = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=p.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, p)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
     return p

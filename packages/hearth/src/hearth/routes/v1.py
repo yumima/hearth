@@ -15,6 +15,7 @@ import os
 import random
 import shutil
 import tempfile
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +25,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from .. import gpu
 from .. import (catalog, citecheck, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, rerank, speech_text, toolloop, tts,
                webtools)
 from .. import research as researcher
@@ -539,6 +541,25 @@ async def audio_voices():
 # The model (default "base") is loaded once and cached; it downloads on first use.
 
 _whisper_cache: dict = {}
+# 4.8: greedy decoding (beam 1) by default: on CPU it is several times faster than
+# beam 5 for a short utterance, at a small cost in accuracy (HEARTH_WHISPER_BEAM
+# to change). A partial (the utterance so far, while the user still speaks) is
+# always greedy, without VAD, and skipped when the model is busy: the next one
+# will have more words anyway.
+def _whisper_beam() -> int:
+    v = (os.environ.get("HEARTH_WHISPER_BEAM") or "").strip()
+    return max(1, min(10, int(v))) if v.isdigit() else 1
+
+
+_whisper_busy = threading.Lock()
+_finals_waiting = [0]  # finals waiting for the model: partials give way to them
+
+
+def _whisper_threads() -> int:
+    env = os.environ.get("HEARTH_WHISPER_THREADS")
+    if env and env.isdigit():
+        return max(1, int(env))
+    return max(2, min(8, (os.cpu_count() or 4) // 2))  # (physical cores, roughly; the rest for the browser and TTS)
 # Allowlisted faster-whisper sizes. A non-size string is treated by faster-whisper
 # as a HuggingFace repo id (outbound fetch) or a local path, so reject anything else.
 _WHISPER_SIZES = {
@@ -560,10 +581,10 @@ def _get_whisper(size: str):
         device = os.environ.get("HEARTH_WHISPER_DEVICE", "cpu")
         what = whisper_model(size)
         try:
-            model = WhisperModel(what, device=device,
+            model = WhisperModel(what, device=device, cpu_threads=_whisper_threads(),
                                  compute_type="float16" if device == "cuda" else "int8")
         except Exception:
-            model = WhisperModel(what, device="cpu", compute_type="int8")
+            model = WhisperModel(what, device="cpu", compute_type="int8", cpu_threads=_whisper_threads())
         _whisper_cache[size] = model
     return model
 
@@ -587,20 +608,42 @@ async def audio_transcriptions(request: Request):
     # Optional ISO language hint (e.g. 'it', 'fr', 'zh') — sharply improves accuracy
     # for a learner speaking a non-English language; None = whisper auto-detect.
     language = (form.get("language") or "").strip() or None
+    partial = (form.get("partial") or "").strip().lower() in ("1", "true", "yes")
+    if partial and (_whisper_busy.locked() or _finals_waiting[0]):  # (skipped, not queued: the next has more)
+        return JSONResponse({"text": None, "busy": True})
     suffix = Path(getattr(upload, "filename", "") or "audio.wav").suffix or ".wav"
     data = await upload.read()
     tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
     tmp.write(data)
     tmp.close()
 
-    def _run() -> str:
-        model = _get_whisper(size)  # may download the model on first call
-        # vad_filter strips non-speech (whisper hallucinates repeated phantom text
-        # on silence/noise); condition_on_previous_text=False stops repeat loops.
-        segments, _info = model.transcribe(
-            tmp.name, beam_size=5, language=language,
-            vad_filter=True, condition_on_previous_text=False)
-        return "".join(seg.text for seg in segments).strip()
+    def _run() -> str | None:
+        if partial and _finals_waiting[0]:
+            return None
+        model = _get_whisper(size)  # may download the model on first call (outside the lock)
+        if partial:
+            if not _whisper_busy.acquire(blocking=False):
+                return None
+        else:
+            _finals_waiting[0] += 1
+            try:
+                _whisper_busy.acquire()
+            finally:
+                _finals_waiting[0] -= 1
+        try:
+            # vad_filter strips non-speech (whisper hallucinates repeated phantom text
+            # on silence/noise); condition_on_previous_text=False stops repeat loops.
+            segments, _info = model.transcribe(
+                tmp.name, beam_size=1 if partial else _whisper_beam(), language=language,
+                vad_filter=True, condition_on_previous_text=False, without_timestamps=True)
+            out = []
+            for seg in segments:  # (decoded as they're taken)
+                if partial and _finals_waiting[0]:  # a final is waiting: this partial is dropped
+                    return None
+                out.append(seg.text)
+            return "".join(out).strip()
+        finally:
+            _whisper_busy.release()
 
     try:
         loop = asyncio.get_running_loop()
@@ -613,7 +656,7 @@ async def audio_transcriptions(request: Request):
             os.unlink(tmp.name)
         except OSError:
             pass
-    return JSONResponse({"text": text})
+    return JSONResponse({"text": text, "busy": True} if text is None else {"text": text})
 
 
 # ── Image generation (ComfyUI / SDXL) ─────────────────────────────────────────
@@ -689,7 +732,38 @@ def _sdxl_workflow(prompt: str, negative: str, w: int, h: int,
 
 @router.post("/images/generations")
 async def images_generations(request: Request):
-    """Generate an image with ComfyUI/SDXL (OpenAI /v1/images/generations shape)."""
+    """Generate an image with ComfyUI/SDXL (OpenAI /v1/images/generations shape),
+    holding the GPU alone (4.12): chats wait for it, and it waits for them; it
+    gives way to other programs holding much of the GPU's memory unless
+    {"force": true}."""
+    try:
+        payload = await request.json()
+    except ValueError:
+        return _err(400, "the body isn't JSON")
+    if not isinstance(payload, dict):
+        return _err(400, "a JSON object, please")
+    force = payload.get("force") is True
+
+    async def _yield() -> JSONResponse | None:
+        if force:
+            return None
+        busy = await asyncio.to_thread(gpu.busy_others)
+        if gpu.heavy(busy):
+            return _err(503, f"the GPU is in use by {gpu.describe(busy)}; try again when it's done, "
+                             "or send \"force\": true", "gpu_busy")
+        return None
+    if (no := await _yield()) is not None:
+        return no
+    try:
+        async with request.app.state.gpu.own("image generation"):
+            if (no := await _yield()) is not None:  # (again: it may have waited a while)
+                return no
+            return await _images_generations(request)
+    except gpu.Busy as e:
+        return _err(503, f"{e}: chats were running; try again in a moment", "gpu_busy")
+
+
+async def _images_generations(request: Request):
     payload = await request.json()
     prompt = (payload.get("prompt") or "").strip()
     if not prompt:

@@ -639,7 +639,11 @@ class _Host:
     def has_tools(self): return True
     def openai_tools(self, without=frozenset()): return [{"type": "function", "function": {"name": "s__find"}}]
     def read_only(self, name): return self.ro
-    async def call(self, name, args):
+    def policy(self, name): return "allow"
+    def tool(self, name):
+        from types import SimpleNamespace
+        return SimpleNamespace(server="s", name=name.split("__")[-1], description="", read_only=self.read_only(name))
+    async def call(self, name, args, user_approved=False):
         import asyncio
         await asyncio.sleep(self.wait)
         self.got.append(args)
@@ -683,17 +687,18 @@ class _TwoTools(_Host):
 
 
 def test_after_a_read_an_action_is_held_until_the_user_allows_it(monkeypatch):
+    import json
+    from hearth_client import app as appmod
+    monkeypatch.setattr(appmod, "APPROVAL_WAIT", 0.05)  # (nobody answers the card here: a no)
     done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
     host = _TwoTools(wait=0.0)
     sent, body = _loop(monkeypatch, [[_calls(("s__send", '{"q":"first"}'))], [_calls(("s__find", '{"q":"x"}'))],
                                      [_calls(("s__send", '{"q":"leak"}'))], [done]], host)
     assert [a["q"] for a in host.got] == ["first", "x"]  # the send after the read: held
-    assert '"held": true' in body.replace('"held":true', '"held": true')
+    assert '"hearth_approval"' in body and '"always": false' in body.replace('"always":false', '"always": false')
     held = [m for m in sent[3]["messages"] if m["role"] == "tool"][-1]["content"]
-    assert held.startswith("HELD:")
+    assert held.startswith("The user did not allow s__send (no answer in time)")
 
-    import json
-    from hearth_client import app as appmod
     rounds = [[_calls(("s__send", '{"q":"ok now"}'))], [done]]
     calls = []
 
@@ -713,16 +718,18 @@ def test_after_a_read_an_action_is_held_until_the_user_allows_it(monkeypatch):
     assert host2.got == []  # tainted by the earlier steps
     calls.clear()
     c.post("/api/chat", json={"model": "m", "messages": hist, "approve_tools": ["s__send"]})
-    assert [a["q"] for a in host2.got] == ["ok now"]  # allowed by name, this turn
+    assert host2.got == []  # (a pre-4.9 page's "allowed by name" is not a yes: only a card's answer is)
     assert "approve_tools" not in calls[0]
 
 
 def test_a_url_tool_after_a_read_goes_only_where_a_result_pointed_and_allow_is_once(monkeypatch):
+    from hearth_client import app as appmod
+    monkeypatch.setattr(appmod, "APPROVAL_WAIT", 0.05)
     done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
 
     class Web(_Host):
         def read_only(self, name): return name in ("s__find", "web__fetch")
-        async def call(self, name, args):
+        async def call(self, name, args, user_approved=False):
             self.got.append((name, args))
             return {"ok": True, "content": "page: see https://good.org/next"}
     host = Web(wait=0.0)
@@ -735,6 +742,7 @@ def test_a_url_tool_after_a_read_goes_only_where_a_result_pointed_and_allow_is_o
 def test_the_users_own_index_does_not_taint_and_an_approval_is_used_once(monkeypatch):
     import json
     from hearth_client import app as appmod
+    monkeypatch.setattr(appmod, "APPROVAL_WAIT", 0.05)
     rounds = [[_calls(("s__send", '{"q":"1"}'), ("s__send", '{"q":"2"}'))], [{"choices": [{"delta": {
         "content": "ok"}, "finish_reason": "stop"}]}]]
     n = []
@@ -756,8 +764,8 @@ def test_the_users_own_index_does_not_taint_and_an_approval_is_used_once(monkeyp
     n.clear()
     web = [{**m, "steps": [{"name": "web_fetch", "args": {}, "result": "page"}]} if m["role"] == "assistant" else m
            for m in rag_only]
-    c.post("/api/chat", json={"model": "m", "messages": web, "approve_tools": ["s__send"]})
-    assert [a["q"] for a in app.state.host.got] == ["1"]  # allowed once: the second is held
+    c.post("/api/chat", json={"model": "m", "messages": web})
+    assert app.state.host.got == []  # both asked about; nobody answered
     assert n[0].get("hearth_tainted") is True
 
 
@@ -866,3 +874,131 @@ def test_an_upgrade_is_snapshotted_first(tmp_path, monkeypatch):
     assert (d / "chats.db.before-schema3").exists()
     assert con.execute("SELECT search FROM messages").fetchone()[0] == "strasse and pasta"
     con.close()
+
+
+def test_a_tool_that_asks_waits_for_the_card_and_always_is_remembered(tmp_path, monkeypatch):
+    """4.9: an "ask" tool shows an approval card; the turn waits for the answer."""
+    import json
+    from hearth_client import app as appmod
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+    rounds = [[_calls(("s__send", '{"q":"1"}'))], [_calls(("s__send", '{"q":"2"}'))], [done]]
+    n = []
+
+    async def fake_stream(prov, req, client=None):
+        n.append(req)
+        for frame in rounds[min(len(n) - 1, 2)]:
+            yield json.dumps(frame)
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    from hearth_client.mcp_host import ServerConfig
+    cfg = cfgmod.Config(auto_retrieve=False)
+    cfg.mcp_servers = {"s": ServerConfig(command="x", auto_approve=[])}
+
+    class Ask(_TwoTools):
+        def policy(self, name):
+            return "allow" if name.split("__")[-1] in cfg.mcp_servers["s"].auto_approve else "ask"
+    app = create_app(cfg)
+    app.state.host = Ask(wait=0.0)
+    c = TestClient(app, base_url="http://localhost")
+    cards = []
+    with c.stream("POST", "/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "go"}]}) as r:
+        for line in r.iter_lines():
+            if '"hearth_approval"' in line:
+                a = json.loads(line[6:])["hearth_approval"]
+                cards.append(a)
+                assert a["always"] and a["args"] == {"q": "1"}
+                fut = app.state.approvals[a["id"]]  # (as POST /api/approvals/{id} does, on the server's loop)
+                fut.get_loop().call_soon_threadsafe(fut.set_result, "always")
+    assert len(cards) == 1 and [x["q"] for x in app.state.host.got] == ["1", "2"]  # (the second: allowed now)
+    assert cfg.mcp_servers["s"].auto_approve == ["send"]
+    assert c.post("/api/approvals/nope", json={"decision": "once"}).status_code == 404
+
+
+def test_custom_instructions_reach_every_chat_and_chats_list_by_project(tmp_path, monkeypatch):
+    """4.10: the user's instructions, after the system prompt and before a project's."""
+    import json
+    from hearth_client import app as appmod
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    sent = []
+
+    async def fake_stream(prov, req, client=None):
+        sent.append(req)
+        yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    c = TestClient(create_app(cfgmod.Config(auto_retrieve=False)), base_url="http://localhost")
+    assert c.put("/api/instructions", json={"instructions": "Use metric."}).json()["instructions"] == "Use metric."
+    assert c.put("/api/instructions", json={"instructions": "x" * 8001}).status_code == 400
+    p = c.post("/api/projects", json={"name": "Trip", "instructions": "Plan by train."}).json()
+    c.post("/api/chat", json={"model": "m", "project": p["id"], "messages": [{"role": "user", "content": "hi"}]})
+    sys_ = [m["content"] for m in sent[0]["messages"] if m["role"] == "system"]
+    at = [i for i, t in enumerate(sys_) if "Use metric." in t or "Plan by train." in t]
+    assert len(at) == 2 and "Use metric." in sys_[at[0]] and "Plan by train." in sys_[at[1]]
+    c.put("/api/chats/a", json={"title": "in", "project": p["id"], "messages": [{"role": "user", "content": "x"}]})
+    c.put("/api/chats/b", json={"title": "out", "messages": [{"role": "user", "content": "y"}]})
+    assert [x["id"] for x in c.get("/api/chats", params={"project": p["id"]}).json()["chats"]] == ["a"]
+    assert [x["id"] for x in c.get("/api/chats", params={"project": p["id"], "q": "x"}).json()["chats"]] == ["a"]
+    assert c.get("/api/chats", params={"project": p["id"], "q": "y"}).json()["chats"] == []
+    assert cfgmod.load().instructions == "Use metric."
+
+
+def test_tool_policies_by_exact_name_beat_wider_patterns_and_a_string_is_one_pattern(tmp_path, monkeypatch):
+    from hearth_client import mcp_host
+    from hearth_client.mcp_host import MCPHost, ServerConfig, _Tool, set_policy
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "hearth-client").mkdir()
+    (tmp_path / "hearth-client" / "config.yaml").write_text(
+        "mcp_servers:\n  s:\n    command: x\n    auto_approve: '*'\n    deny: write_*\n")
+    sc = cfgmod.load().mcp_servers["s"]
+    assert sc.auto_approve == ["*"] and sc.deny == ["write_*"]
+    h = MCPHost.__new__(MCPHost)
+    h._tools = {f"s__{n}": _Tool(server="s", name=n, description="", schema={}, qualified=f"s__{n}",
+                                  auto_approve=sc.auto_approve, deny=sc.deny, ask=sc.ask)
+                for n in ("read", "write_file", "get[raw]")}
+    assert [h.policy(f"s__{n}") for n in ("read", "write_file", "get[raw]")] == ["allow", "deny", "allow"]
+    set_policy(sc, "read", "ask")
+    set_policy(sc, "write_file", "allow")
+    assert h.policy("s__read") == "ask" and h.policy("s__write_file") == "allow"
+    sc.auto_approve.remove("*")
+    set_policy(sc, "get[raw]", "allow")
+    assert h.policy("s__get[raw]") == "allow" and mcp_host.exact("get[raw]") in sc.auto_approve
+
+
+def test_the_hotkey_is_shown_and_installed_only_when_asked(capsys):
+    import argparse
+    import subprocess
+    from hearth_client import cli
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv[1:])
+        out = "@as []" if argv[1:3] == ["get", cli._GNOME_KEYS] else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out)
+    ns = argparse.Namespace(install=False, remove=False, key="<Super><Alt>h")
+    assert cli.cmd_hotkey(ns, run=run) == 0 and calls == []
+    ns.install = True
+    assert cli.cmd_hotkey(ns, run=run) == 0
+    assert calls[-1] == ["set", cli._GNOME_KEYS, "custom-keybindings", str([cli._HOTKEY_PATH])]
+    assert ["binding", "<Super><Alt>h"] == calls[-2][-2:]
+
+
+def test_pages_get_the_models_pushed(monkeypatch):
+    import json
+    from hearth_client import app as appmod
+    monkeypatch.setattr(appmod, "WATCH_SECONDS", 0.05)
+    app = create_app(cfgmod.Config())
+
+    class R:
+        status_code = 200
+        def json(self): return {"data": [{"id": "primary_chat", "owned_by": "hearth-role"}]}
+
+    class H:
+        async def get(self, *a, **k): return R()
+    app.state.http = H()  # (the pooled client the routes use)
+    c = TestClient(app, base_url="http://localhost")
+    with c.stream("GET", "/api/events") as r:
+        for line in r.iter_lines():
+            if line.startswith("data: "):
+                got = json.loads(line[6:])["models"]
+                break
+    assert got["up"] and got["data"][0]["id"] == "primary_chat"

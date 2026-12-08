@@ -1361,7 +1361,7 @@ def cmd_model_rollback(args: argparse.Namespace) -> int:
     return 0
 
 
-def _placement_warnings(cfg, probe=None) -> list[str]:
+def _placement_warnings(cfg, probe=None, gpu_mode=None) -> list[str]:
     """Models Ollama has loaded that are not (wholly) in GPU memory. Ollama falls
     back to the CPU without saying so — when the GPU is off or its driver gone —
     and a reply then takes minutes. Only what is loaded can be told about."""
@@ -1384,6 +1384,9 @@ def _placement_warnings(cfg, probe=None) -> list[str]:
             where = ("on the CPU only" if vram <= 0
                      else f"partly on the CPU ({vram * 100 // size}% in GPU memory)")
             warnings.append(f"⚠ {m.get('name') or m.get('model')} is running {where} — replies will be slow")
+    from . import gpu  # (4.12: a laptop's discrete GPU switched off says why, before anything is slow)
+    if (m := (gpu_mode or gpu.mode)()).get("note"):
+        warnings.append("⚠ " + m["note"])
     if warnings and (probe or hardware.probe)().best_gpu() is None:
         warnings.append("  no GPU a model can use was found: its driver is not answering, "
                         "or the GPU is switched off (check `nvidia-smi`, or the laptop's GPU mode); "
