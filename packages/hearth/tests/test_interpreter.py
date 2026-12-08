@@ -83,3 +83,23 @@ def test_what_a_run_cannot_do_to_the_disk_or_the_server(tmp_path, monkeypatch):
     # hearth's own folders are hidden, wherever they are
     r = interp.run_code(f"import os; print(os.listdir({str(tmp_path / 'data')!r}))", None)
     assert r["exit"] != 0 or "interpreter" not in r["stdout"]
+
+
+def test_a_python_reached_through_links_in_hidden_folders_runs(tmp_path, monkeypatch):
+    # uv's venvs: python -> python3.12 -> ~/.local/share/uv/python/cpython-3.12-…/bin/python3.12,
+    # that folder a link to cpython-3.12.N-…: each link must be there inside, or nothing starts
+    import os
+    import subprocess
+    import sys
+    monkeypatch.setattr(interp.paths, "data_dir", lambda: tmp_path / "data")
+    real = os.path.realpath(sys.executable)
+    alias = tmp_path / "cpython-alias"
+    alias.symlink_to(os.path.dirname(os.path.dirname(real)))
+    subprocess.run([str(alias / "bin" / os.path.basename(real)), "-m", "venv", "--without-pip", str(tmp_path / "venv")],
+                   check=True)
+    monkeypatch.setenv("HEARTH_INTERPRETER_PYTHON", str(tmp_path / "venv" / "bin" / "python"))
+    r = interp.run_code("import sys; print(sys.prefix)", None)
+    assert r["exit"] == 0, r["stderr"]
+    assert r["stdout"].strip() == str(tmp_path / "venv")
+    assert "--ro-bind" not in [a for a, b in zip(interp._argv(tmp_path, interp.python()),
+                                                 interp._argv(tmp_path, interp.python())[1:]) if b == "/tmp"]

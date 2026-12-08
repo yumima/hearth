@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`0ef4ca4`](https://github.com/yumima/hearth/commit/0ef4ca4) Windows and Python 3.11 again
 - [`d37d959`](https://github.com/yumima/hearth/commit/d37d959) uv.lock: the window needs pygments too (4.2)
 - [`b324408`](https://github.com/yumima/hearth/commit/b324408) uv.lock: hearth needs pygments (4.18)
 - [`d3fcbdd`](https://github.com/yumima/hearth/commit/d3fcbdd) hearth 0.4.0

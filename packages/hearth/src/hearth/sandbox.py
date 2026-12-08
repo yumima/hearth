@@ -8,8 +8,11 @@ Inside the project, the files that make things run later by themselves (git's
 hooks and config, direnv, editor and CI settings) stay read-only, so a command
 can't leave something behind that runs outside the sandbox.
 
-Linux: bubblewrap. macOS: Seatbelt (sandbox-exec) with the same policy, untested
-here. Windows: none; approvals are the only guard. A command that needs more
+Linux: bubblewrap. macOS: Seatbelt (sandbox-exec), tested only in CI, with these
+differences: the temp folders (/tmp, /var/folders) are writable and shared, not
+private; a background process can outlive its command (no process namespace);
+git hooks, editor and CI settings can't be made at all, where Linux moves them
+out afterwards. Windows: none; approvals are the only guard. A command that needs more
 runs outside only when the user says so, each time; never retried unconfined
 silently. The sandbox is one layer among several, not a guarantee.
 """

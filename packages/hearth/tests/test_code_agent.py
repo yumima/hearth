@@ -906,11 +906,17 @@ def _call(name, **args):
     return {"id": f"c-{name}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
-def test_test_commands_are_found_from_the_project(tmp_path):
+def test_test_commands_are_found_from_the_project(tmp_path, monkeypatch):
+    import shutil
     from hearth.code_agent import detect_tests
     assert detect_tests(tmp_path) == ""
     (tmp_path / "test_x.py").write_text("")
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda n, *a, **k: None if n == "pytest" else which(n, *a, **k))
     assert detect_tests(tmp_path).endswith("-m pytest -q -x")
+    monkeypatch.setattr(shutil, "which", lambda n, *a, **k: "/bin/pytest" if n == "pytest" else which(n, *a, **k))
+    assert detect_tests(tmp_path) == "pytest -q -x"  # (pytest on the PATH: that one)
+    monkeypatch.setattr(shutil, "which", which)
     (tmp_path / "test_x.py").unlink()
     (tmp_path / "package.json").write_text('{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
     assert detect_tests(tmp_path) == ""
@@ -1205,9 +1211,12 @@ def test_a_change_of_verifier_is_told_to_the_model(tmp_path, monkeypatch):
 # ── the sandbox (2.11) ───────────────────────────────────────────────────────
 
 sandboxed = pytest.mark.skipif(not __import__("hearth.sandbox", fromlist=["x"]).active(), reason="no sandbox here")
+# Seatbelt (macOS): no process namespace; the temp folders shared; what runs later refused outright, not moved out
+MAC = sys.platform == "darwin"
 
 
 @sandboxed
+@pytest.mark.skipif(MAC, reason="Seatbelt has no process namespace to end it with")
 def test_in_the_sandbox_a_background_job_ends_with_its_command(tmp_path):
     a = _agent(str(tmp_path))
     out = a._exec_tool("run_shell", {"command": "sleep 7778 & echo hi", "timeout": 30})
@@ -1233,7 +1242,7 @@ def test_the_sandbox_keeps_what_it_should(tmp_path, monkeypatch):
     assert "PRIVATE" not in run("cat ~/.ssh/id_ed25519")                       # secrets hidden
     assert "[exit 0]" in run("echo ok > made.txt") and (proj / "made.txt").exists()  # the project is writable
     run(f"echo x > {tmp_path}/outside.txt")                                       # elsewhere: a private /tmp,
-    assert not (tmp_path / "outside.txt").exists()                               # gone with the command
+    assert MAC or not (tmp_path / "outside.txt").exists()                        # gone with the command
     assert "[exit 0]" not in run("touch ~/.bashrc-from-sandbox")                  # home is read-only
     assert "[exit 0]" not in run("echo 'rm -rf ~' > .git/hooks/pre-commit")       # nor what runs later by itself
     assert "sk-secret" not in run("env")                                         # nor secrets in the environment
@@ -1277,8 +1286,11 @@ def test_git_and_what_runs_later_cannot_be_planted(tmp_path, monkeypatch):
     run("mv .git .g")
     assert (proj / ".git").is_dir() and not (proj / ".g").exists()
     out = run("mkdir .claude && echo '{}' > .claude/settings.json && echo made")
-    assert "made" in out and not (proj / ".claude").exists() and "moved out" in out
-    assert list((tmp_path / "hh" / "agent" / "blocked").glob("*/.claude/settings.json"))
+    if MAC:
+        assert "Operation not permitted" in out and not (proj / ".claude").exists()
+    else:
+        assert "made" in out and not (proj / ".claude").exists() and "moved out" in out
+        assert list((tmp_path / "hh" / "agent" / "blocked").glob("*/.claude/settings.json"))
 
 
 @sandboxed
@@ -1379,7 +1391,7 @@ def test_a_stopped_job_does_not_leave_a_hook_but_an_approved_file_stays(tmp_path
         time.sleep(0.05)
     a._exec_tool("write_file", {"path": ".envrc", "content": "export A=1\n"})
     out = a._exec_tool("job", {"action": "stop", "id": "j1"})
-    assert "moved out" in out and not (proj / ".husky").exists()
+    assert ("Operation not permitted" in out if MAC else "moved out" in out) and not (proj / ".husky").exists()
     assert (proj / ".envrc").exists()
 
 

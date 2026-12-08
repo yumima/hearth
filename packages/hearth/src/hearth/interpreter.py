@@ -96,27 +96,59 @@ def _argv(work: Path, py: str) -> list[str]:
     hidden = _hidden()
     for h in hidden:
         a += ["--size", str(TMP_BYTES), "--tmpfs", h]
-    for p in _prefixes(py):  # (the interpreter, its standard library and packages, read-only, if hidden above)
-        if any(p == h or p.startswith(h + "/") for h in hidden):
-            a += ["--ro-bind", p, p]
+    under = lambda p, dirs: any(p == d or p.startswith(d + "/") for d in dirs)  # noqa: E731
+    screened = hidden + ["/tmp"]
+    # (the interpreter, its standard library and packages, read-only, if hidden above; never a whole hidden folder)
+    bound = [p for p in _prefixes(py) if under(p, screened) and p not in screened]
+    for p in bound:
+        a += ["--ro-bind", p, p]
+    for target, link in _links(py):  # (and the links on the way there: a venv's python, uv's version folders)
+        if under(link, screened) and not under(link, bound):
+            a += ["--symlink", target, link]
     a += ["--bind", str(work), "/tmp/work", "--chdir", "/tmp/work"]
     return a
 
 
 _prefix_cache: dict[str, list[str]] = {}
+_link_cache: dict[str, list[tuple[str, str]]] = {}
+
+
+def _walk(p: str, out: list, depth: int = 0) -> None:
+    """The symbolic links met on the way to p, each as (what it says, where it is)."""
+    cur = "/"
+    for part in os.path.abspath(p).strip("/").split("/"):
+        nxt = os.path.join(cur, part)
+        if depth < 40 and os.path.islink(nxt):
+            target = os.readlink(nxt)
+            if (target, nxt) not in out:
+                out.append((target, nxt))
+            _walk(os.path.normpath(os.path.join(cur, target)), out, depth + 1)
+            nxt = os.path.realpath(nxt)
+        cur = nxt
+
+
+def _links(py: str) -> list[tuple[str, str]]:
+    if py not in _link_cache:
+        _prefixes(py)
+    return _link_cache.get(py, [])
 
 
 def _prefixes(py: str) -> list[str]:
     """Where that Python lives: its executable's folder, sys.prefix and sys.base_prefix."""
     if py not in _prefix_cache:
         got = {str(Path(py).resolve().parent)}
+        links: list[tuple[str, str]] = []
+        _walk(py, links)
         try:
             out = subprocess.run([py, "-I", "-c", "import sys; print(sys.prefix); print(sys.base_prefix)"],
                                  capture_output=True, text=True, timeout=10).stdout.split()
             got |= {str(Path(x).resolve()) for x in out}
+            for x in out:
+                _walk(x, links)
         except (OSError, subprocess.SubprocessError):
             pass
         _prefix_cache[py] = sorted(got)
+        _link_cache[py] = links
     return _prefix_cache[py]
 
 
