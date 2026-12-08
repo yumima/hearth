@@ -28,6 +28,7 @@ from starlette.background import BackgroundTask
 from .. import gpu
 from .. import (catalog, citecheck, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, rerank, speech_text, toolloop, tts,
                webtools)
+from .. import interpreter
 from .. import research as researcher
 from .. import taint as taintmod
 from ..config import ROLE_NAMES, Config
@@ -163,6 +164,9 @@ async def chat_completions(request: Request):
     # `web_search` is likewise a hearth extension: only a request that says
     # True gets the engine's web tools (see SearchConfig).
     want_search = payload.pop("web_search", None) is True
+    want_code = payload.pop("code_interpreter", None) is True  # (5.4) run_python, confined
+    code_session = payload.pop("interpreter_session", None)
+    code_session = code_session if isinstance(code_session, str) and interpreter._SESSION.match(code_session) else None
     research = payload.pop("research", None)  # 3.10: True, or "heavy"
     was_tainted = payload.pop("hearth_tainted", False) is True  # 3.12: the window knows of reads its trimmed history lost
     research = ("heavy" if research == "heavy" else "normal") if research else None
@@ -196,7 +200,7 @@ async def chat_completions(request: Request):
         # A presence penalty (Qwen's no-thinking 1.5) keeps prose from repeating
         # itself, and works against copying text exactly: what a tool call does
         # (the coding agent's edit_file old_string, a path, a figure).
-        if (payload.get("tools") or want_search or research) and "presence_penalty" in base:
+        if (payload.get("tools") or want_search or want_code or research) and "presence_penalty" in base:
             base["presence_penalty"] = 0.0
         if base:
             payload["_options"] = base
@@ -208,6 +212,12 @@ async def chat_completions(request: Request):
         and backend.capabilities.tools
         and payload.get("tool_choice") != "none"
     )
+    code_on = bool(want_code and backend.capabilities.tools and payload.get("tool_choice") != "none"
+                   and await asyncio.to_thread(interpreter.works))
+    if code_on:
+        payload["tools"] = list(payload.get("tools") or []) + [await asyncio.to_thread(interpreter.tool_spec)]
+    # (ours to run: the web's only when this request has the web; a model that calls them anyway is handed back)
+    our_names = (webtools.TOOL_NAMES if search_on else ()) + ((interpreter.TOOL_NAME,) if code_on else ())
     if search_on:
         payload["tools"] = list(payload.get("tools") or []) + webtools.tool_specs(scfg)
         payload["messages"] = _with_preamble(payload.get("messages") or [],
@@ -235,11 +245,20 @@ async def chat_completions(request: Request):
         return {"hearth_citations": got} if got else None
 
     fetched: dict = {}  # pages a round fetched side by side, waiting to be formatted (3.8)
+    written: dict = {}  # files this turn's code runs wrote (4.17)
+
+    def _closing() -> dict | None:
+        return {"hearth_files": {"session": code_session, "files": list(written.values())}} if written and code_session else None
 
     taint = taintmod.Taint.from_messages(payload.get("messages") or [])  # what it has read (3.12)
     if was_tainted:
         taint.flag("earlier in this chat")
     async def _run(name: str, args: dict) -> str:
+        if name == interpreter.TOOL_NAME:  # (5.4) no network in it, nothing of the person's: no taint either way
+            r = await asyncio.to_thread(interpreter.run_code, str(args.get("code") or ""), code_session)
+            for f in r["files"]:  # (4.17: the turn's files, told to the client at the end)
+                written[f["name"]] = {"name": f["name"], "size": f["size"]}
+            return interpreter.as_result(r)
         if name == "web_fetch" and not taint.fetch_allowed(str(args.get("url", ""))):  # (3.12)
             return taint.refusal(str(args.get("url", "")))
         out = await webtools.dispatch(name, args, scfg, sources, fetched)
@@ -294,9 +313,9 @@ async def chat_completions(request: Request):
                 else:
                     source = (
                         toolloop.stream_with_tools(
-                            stream_fn, payload, webtools.TOOL_NAMES, _dispatch,
-                            scfg.max_tool_rounds, scfg.progress, after=_checked)
-                        if search_on else stream_fn(payload))
+                            stream_fn, payload, our_names, _dispatch,
+                            scfg.max_tool_rounds, scfg.progress, after=_checked, closing=_closing)
+                        if search_on or code_on else stream_fn(payload))
                 async for chunk in source:
                     yield chunk
             except Exception as e:  # surface as a final SSE error frame
@@ -313,8 +332,8 @@ async def chat_completions(request: Request):
 
     try:
         work = (toolloop.chat_with_tools(
-                    chat_fn, payload, webtools.TOOL_NAMES, _dispatch, scfg.max_tool_rounds)
-                if search_on else chat_fn(payload))
+                    chat_fn, payload, our_names, _dispatch, scfg.max_tool_rounds)
+                if search_on or code_on else chat_fn(payload))
         # A non-streaming request is silent until it finishes. Without this, one
         # whose client hung up keeps the model busy and everyone else queues.
         return await _unless_disconnected(request, work)
@@ -322,6 +341,45 @@ async def chat_completions(request: Request):
         return Response(status_code=499)
     except Exception as e:
         return _err(502, f"backend error: {e}", "backend_error")
+
+
+@router.get("/files/{session}")
+async def files_list(session: str):
+    """The files a chat's code runs wrote (5.4, 4.17), newest first."""
+    try:
+        d = interpreter.session_dir(session)
+    except ValueError:
+        return _err(400, "not a session", "invalid_request_error")
+    return {"files": await asyncio.to_thread(interpreter.listing, session)}
+
+
+@router.delete("/files/{session}")
+async def files_delete(session: str):
+    """A chat deleted: what its code runs wrote goes too."""
+    try:
+        d = interpreter.session_dir(session)
+    except ValueError:
+        return _err(400, "not a session", "invalid_request_error")
+    shutil.rmtree(d, ignore_errors=True)
+    return {"ok": True}
+
+
+@router.get("/files/{session}/{name}")
+async def files_get(session: str, name: str):
+    from urllib.parse import quote
+    got = interpreter.open_file(session, name)
+    if got is None:
+        return _err(404, "no such file", "not_found")
+    fd, size = got
+
+    def chunks():
+        with os.fdopen(fd, "rb") as f:
+            while b := f.read(1 << 16):
+                yield b
+    # (a download, not a page: what a run wrote isn't run in anyone's browser)
+    return StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+        "Content-Length": str(size), "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @router.post("/rerank")

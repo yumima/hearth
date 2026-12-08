@@ -48,7 +48,7 @@ import httpx
 
 from . import config as cfgmod
 from . import paths
-from . import checkpoints, hooks, permissions, procs, sandbox, taint, toolloop, webtools
+from . import checkpoints, hooks, permissions, procs, sandbox, taint, tokens, toolloop, webtools
 from .term import ask
 
 _BOLD, _DIM, _YEL, _CYAN, _RST = "\033[1m", "\033[2m", "\033[33m", "\033[36m", "\033[0m"
@@ -1601,7 +1601,7 @@ class CodeAgent:
                 "messages": [self.messages[0]] + copy + [{"role": "user", "content": ask}]}
         text, finish = "", ""
         try:  # streamed: a stop asked for (Ctrl-C, the core's interrupt) ends it between chunks
-            with httpx.stream("POST", f"{self.base}/v1/chat/completions", json=body, headers=self.headers,
+            with httpx.stream("POST", f"{self.base}/v1/chat/completions", json=body, headers={**tokens.own_header(), **self.headers},
                               timeout=httpx.Timeout(30.0, read=600.0)) as r:
                 r.raise_for_status()
                 for line in r.iter_lines():
@@ -1999,7 +1999,7 @@ class CodeAgent:
         printed = began = False
         try:
             with httpx.stream("POST", f"{self.base}/v1/chat/completions",
-                              json=body, headers=self.headers, timeout=900.0) as r:
+                              json=body, headers={**tokens.own_header(), **self.headers}, timeout=900.0) as r:
                 code = getattr(r, "status_code", 200)
                 if code in _RETRY_STATUS:
                     return "", [], True, f"{code} from the engine"

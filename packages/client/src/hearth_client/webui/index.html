@@ -512,6 +512,15 @@
   .recent.pinned .rp { color: var(--accent); }
   @media (hover: none) { .recent .rp { opacity: 1; } }
   .plusMenu textarea { margin: 4px 6px 6px; width: calc(100% - 12px); }
+  .files { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+  .filecard { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; max-width: 100%; background: var(--bg-elev); }
+  .filecard .fname { display: inline-flex; gap: 6px; align-items: center; color: var(--text); text-decoration: none; font-weight: 500; }
+  .filecard .fname:hover span { text-decoration: underline; }
+  .filecard .fsize { color: var(--text-dim); font-size: 12px; margin-left: 8px; }
+  .filecard img { display: block; max-width: min(480px, 100%); max-height: 360px; margin-top: 8px; border-radius: 6px; }
+  .filecard .fpreview { margin-top: 6px; max-height: 260px; overflow: auto; font-size: 12.5px; }
+  .filecard .fpreview table { border-collapse: collapse; } .filecard .fpreview td, .filecard .fpreview th { border: 1px solid var(--border); padding: 2px 6px; text-align: left; }
+  .filecard .fpreview pre { margin: 0; white-space: pre-wrap; }
   /* 4.7: accessibility */
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .skip { position: absolute; left: 8px; top: -40px; z-index: 100; background: var(--bg-elev); color: var(--text); padding: 6px 10px; border-radius: 8px; }
@@ -705,18 +714,18 @@ let currentConvId = null;
 let currentProject = null;  // 4.10: {id, name} — the project the sidebar shows, and new chats go in
 let chatProject = null;     // the open chat's project id
 // 4.15: this chat's own options (web search, tool servers off), kept per chat
-let chatOpts = { web: true, off: [], style: "", styleText: "" };
+let chatOpts = { web: true, code: true, off: [], style: "", styleText: "" };
 function _optsMap(){ try { return JSON.parse(localStorage.getItem("hearth.chatopts") || "{}"); } catch { return {}; } }
 function loadChatOpts(id){
   const o = id ? _optsMap()[id] : null;
-  chatOpts = { web: o?.web !== false, off: Array.isArray(o?.off) ? o.off : [],
+  chatOpts = { web: o?.web !== false, code: o?.code !== false, off: Array.isArray(o?.off) ? o.off : [],
                style: typeof o?.style === "string" ? o.style : "", styleText: typeof o?.styleText === "string" ? o.styleText : "" };
 }
-function _optsOn(){ return !chatOpts.web || chatOpts.off.length > 0 || (chatOpts.style === "custom" ? !!chatOpts.styleText.trim() : !!chatOpts.style); }
+function _optsOn(){ return !chatOpts.web || !chatOpts.code || chatOpts.off.length > 0 || (chatOpts.style === "custom" ? !!chatOpts.styleText.trim() : !!chatOpts.style); }
 function saveChatOpts(){
   if (!currentConvId) return;
   const m = _optsMap();
-  if (chatOpts.web && !chatOpts.off.length && !chatOpts.style) delete m[currentConvId]; else m[currentConvId] = chatOpts;
+  if (chatOpts.web && chatOpts.code && !chatOpts.off.length && !chatOpts.style) delete m[currentConvId]; else m[currentConvId] = chatOpts;
   try { localStorage.setItem("hearth.chatopts", JSON.stringify(m)); } catch {}
 }
 let trimNoteShown = false;
@@ -1369,6 +1378,30 @@ function scrollDown(force){ const m = $("scroller"); if (force || nearBottom(m))
 function plainText(md){ return md.replace(/\{\{([^{}]+)\}\}/g, "$1").replace(/^\s*✏\uFE0F?\s*/gm, ""); }
 // Numbered citations (3.2): [n] in an answer becomes a link to its source, and the
 // sources it cites are listed under it.
+function _size(n){ return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`; }
+function showFiles(wrap, files, conv){  // (4.17) what the answer's code wrote: downloads, and a look at pictures and tables
+  if (!files || !files.length || !conv) return;
+  const box = document.createElement("div"); box.className = "files"; box.setAttribute("aria-label", "Files from this answer");
+  for (const f of files) {
+    const url = `/api/files/${encodeURIComponent(conv)}/${encodeURIComponent(f.name)}`, ext = (f.name.split(".").pop() || "").toLowerCase();
+    const card = document.createElement("div"); card.className = "filecard";
+    card.innerHTML = `<a class="fname" href="${url}" download="${escapeHtml(f.name)}">${icon("doc")}<span>${escapeHtml(f.name)}</span></a><span class="fsize">${_size(f.size || 0)}</span>`;
+    if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) {
+      const img = document.createElement("img"); img.loading = "lazy"; img.alt = f.name; img.src = url + "?inline=1"; card.appendChild(img);
+    } else if (["csv", "tsv", "txt", "md", "json"].includes(ext) && f.size < 200000) {
+      const pre = document.createElement("div"); pre.className = "fpreview"; card.appendChild(pre);
+      fetch(url + "?inline=1").then(r => r.ok ? r.text() : "").then(t => {
+        if (!t) return;
+        if (ext === "csv" || ext === "tsv") {
+          const sep = ext === "csv" ? "," : "\t", rows = t.split(/\r?\n/).filter(Boolean).slice(0, 12).map(r => r.split(sep).slice(0, 8));
+          pre.innerHTML = `<table>${rows.map((r, i) => `<tr>${r.map(c => i ? `<td>${escapeHtml(c)}</td>` : `<th>${escapeHtml(c)}</th>`).join("")}</tr>`).join("")}</table>`;
+        } else pre.innerHTML = `<pre>${escapeHtml(t.split("\n").slice(0, 16).join("\n"))}</pre>`;
+      }).catch(() => {});
+    }
+    box.appendChild(card);
+  }
+  (wrap.querySelector(".content") || wrap).after(box);
+}
 function showSources(wrap, sources){
   if (!Array.isArray(sources) || !sources.length || wrap.querySelector("details.sources")) return;
   const ok = sources.filter(s => s && Number.isInteger(s.n) && /^https?:\/\//i.test(s.url || ""));
@@ -1786,7 +1819,7 @@ function renderHistory(){
         const el = document.createElement("img"); el.className = "genimg"; el.src = src; el.alt = "generated image"; tools.appendChild(el);
       }
       setContent(w, txt, false);
-      if (txt) { showSources(w, m.sources); showCheck(w, m.citecheck); addActions(w, txt, i); }
+      if (txt) { showSources(w, m.sources); showCheck(w, m.citecheck); showFiles(w, m.files, currentConvId); addActions(w, txt, i); }
       if (!agent) _versionNav(w, i);
     }
   });
@@ -2008,7 +2041,8 @@ async function renderPlusMenu(){
   const focused = a ? (a.dataset.act || (a.dataset.style != null ? "sty:" + a.dataset.style : a.dataset.srv != null ? "srv:" + a.dataset.srv : null)) : null;
   try { servers = ((await (await fetch("/api/servers")).json()).servers || []).filter(s => s.enabled && !s.web); } catch {}
   m.innerHTML = `<button role="menuitem" data-act="attach">${icon("clip")} Add files or photos</button>
-    <button role="menuitemcheckbox" aria-checked="${chatOpts.web}" data-act="web">${icon("globe")} Web search <span class="chk">${chatOpts.web ? "✓" : ""}</span></button>` +
+    <button role="menuitemcheckbox" aria-checked="${chatOpts.web}" data-act="web">${icon("globe")} Web search <span class="chk">${chatOpts.web ? "✓" : ""}</span></button>
+    <button role="menuitemcheckbox" aria-checked="${chatOpts.code}" data-act="code">${icon("keyboard")} Code interpreter <span class="chk">${chatOpts.code ? "✓" : ""}</span></button>` +
     (servers.length ? `<div class="pmhead" role="presentation">Tools in this chat</div>` + servers.map(s => {
       const on = !chatOpts.off.includes(s.name);
       return `<button role="menuitemcheckbox" aria-checked="${on}" data-srv="${escapeHtml(s.name)}">${escapeHtml(s.name)} <span class="chk">${on ? "✓" : ""}</span></button>`;
@@ -2024,6 +2058,7 @@ async function renderPlusMenu(){
   m.querySelector("#styleText")?.addEventListener("keydown", (e) => { if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation(); });
   m.querySelector('[data-act="attach"]').addEventListener("click", () => { closePlus(); $("file").click(); });
   m.querySelector('[data-act="web"]').addEventListener("click", () => { chatOpts.web = !chatOpts.web; saveChatOpts(); renderPlusMenu(); });
+  m.querySelector('[data-act="code"]').addEventListener("click", () => { chatOpts.code = !chatOpts.code; saveChatOpts(); renderPlusMenu(); });
   m.querySelectorAll("[data-srv]").forEach(b => b.addEventListener("click", () => {
     const n = b.dataset.srv;
     chatOpts.off = chatOpts.off.includes(n) ? chatOpts.off.filter(x => x !== n) : [...chatOpts.off, n];
@@ -2429,6 +2464,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
   let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const images = []; let answeredBy = "";
+  let madeFiles = null;  // (4.17: the files this turn's code runs wrote, as the engine says at the end)
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
   if (chatProject && !lesson) req.project = chatProject;  // (its instructions and files: 3.7)
@@ -2436,6 +2472,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
   if (!chatOpts.web && !researchMode) req.web_search = false;
   if (chatOpts.off.length) req.tools_off = chatOpts.off;
   if (currentConvId) req.chat_id = currentConvId;  // (5.2: its own past isn't "an earlier chat")
+  if (chatOpts.code && !lesson && currentConvId) { req.code_interpreter = true; req.interpreter_session = currentConvId; }  // (5.4)
   if (chatOpts.style && !lesson) { req.style = chatOpts.style; if (chatOpts.style === "custom") req.style_text = chatOpts.styleText; }
   if (researchMode) { req.research = researchMode === "heavy" ? "heavy" : true; req.web_search = true; }
   setSending(true); controller = new AbortController();
@@ -2465,6 +2502,14 @@ async function _streamTurn(userContent, displayText, atts, opts){
             if (im && images.length < 20) images.push(im[0]);
           }
           renderTool(wrap, ct); scrollDown(); return false;
+        }
+        if (obj.hearth_files) {  // (one per engine request: a turn with the window's own tools between has several)
+          if (obj.hearth_files.session === convId0 && Array.isArray(obj.hearth_files.files)) {
+            const byName = new Map((madeFiles || []).map(f => [f.name, f]));
+            for (const f of obj.hearth_files.files) if (f && typeof f.name === "string") byName.set(f.name, f);
+            madeFiles = [...byName.values()];
+          }
+          return false;
         }
         if (obj.hearth_context) { showContext(obj.hearth_context); if (obj.hearth_context.model) answeredBy = obj.hearth_context.model; return false; }
         if (obj.hearth_approval) { toolApprovalCard(wrap, obj.hearth_approval); scrollDown(true); return false; }
@@ -2526,13 +2571,14 @@ async function _streamTurn(userContent, displayText, atts, opts){
     if (reasoning.trim()) { entry.reasoning = reasoning; entry.thinkSecs = thinkSecs; }  // (4.5)
     if (images.length) entry.images = images;
     if (answeredBy) entry.model = answeredBy;  // (4.15: which model answered)
+    if (madeFiles && madeFiles.length) entry.files = madeFiles.slice(0, 20).map(f => ({ name: String(f.name), size: Number(f.size) || 0 }));  // (4.17)
     if (researchInfo) {
       const ri = researchInfo, n = document.createElement("div"); n.className = "citecheck";
       n.textContent = `Research: ${ri.looked_into} of ${ri.sub_questions} angles looked into, ${Math.round(ri.seconds / 60)} min` +
         (ri.dropped_findings ? `; ${ri.dropped_findings} finding(s) dropped (quotation not in its page)` : "");
       (wrap.querySelector(".content") || wrap).after(n);
     }
-    history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); addActions(wrap, answer, history.length - 1);
+    history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); showFiles(wrap, entry.files, convId0); addActions(wrap, answer, history.length - 1);
     announce("Answer ready. " + plainText(answer).replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 300));
     if (lesson && !opts.regen) captureCorrections(answer);  // (a regenerated reply's were filed the first time)
   } else wrap.remove();              // interrupted before any words — keep the user's turn, drop the empty reply

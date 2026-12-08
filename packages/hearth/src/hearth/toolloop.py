@@ -264,6 +264,8 @@ def _label(name: str, args: dict) -> str:
         return f'Searching the web for "{args.get("query", "")}"'
     if name == "web_fetch":
         return f'Reading {args.get("url", "")}'
+    if name == "run_python":
+        return "Running Python"
     return f"Running {name}"
 
 
@@ -420,6 +422,7 @@ async def stream_with_tools(
     max_rounds: int,
     progress: str = "reasoning",
     after: Callable[[str], dict | None] | None = None,
+    closing: Callable[[], dict | None] | None = None,
 ) -> AsyncIterator[bytes]:
     # after(answer): a frame about the finished answer, if any (3.9: its quotes checked)
     messages = list(payload.get("messages") or [])
@@ -517,6 +520,8 @@ async def stream_with_tools(
                     extra = None
                 if extra:
                     yield ("data: " + json.dumps(extra, separators=_SEP) + "\n\n").encode()
+            if closing and (last := closing()):  # (whatever the progress setting: the turn's files, 4.17)
+                yield ("data: " + json.dumps(last, separators=_SEP) + "\n\n").encode()
             yield from_usage(_frame(cid, created, model, {}, finish or "stop", usage))
             yield _DONE
             return
@@ -526,6 +531,8 @@ async def stream_with_tools(
             # batch over unexecuted and let the client drive the next turn.
             yield _frame(cid, created, model,
                          {"tool_calls": [{"index": i, **c} for i, c in enumerate(calls)]})
+            if closing and (last := closing()):  # (files a run of ours wrote before the hand-over: 4.17)
+                yield ("data: " + json.dumps(last, separators=_SEP) + "\n\n").encode()
             yield from_usage(_frame(cid, created, model, {}, "tool_calls", usage))
             yield _DONE
             return

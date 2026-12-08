@@ -440,7 +440,7 @@ def test_the_window_sends_a_system_prompt_and_a_fitted_history(monkeypatch):
             return {"roles": {"m": {"model": "x", "context": 2000}}}
 
     class Http:
-        async def get(self, url, timeout=None):
+        async def get(self, url, timeout=None, headers=None):
             assert url.endswith("/admin/roles")
             return Roles()
 
@@ -464,7 +464,7 @@ def test_an_engine_that_does_not_answer_is_asked_again(monkeypatch):
     calls = []
 
     class Http:
-        async def get(self, url, timeout=None):
+        async def get(self, url, timeout=None, headers=None):
             calls.append(url)
             raise appmod.httpx.ConnectError("starting")
 
@@ -873,7 +873,7 @@ def test_an_upgrade_is_snapshotted_first(tmp_path, monkeypatch):
     old.close()
     from hearth_client import app as appmod
     con = appmod._open_chats_db()
-    assert (d / "chats.db.before-schema4").exists()
+    assert (d / "chats.db.before-schema5").exists()
     assert con.execute("SELECT search FROM messages").fetchone()[0] == "strasse and pasta"
     con.close()
 
@@ -1210,3 +1210,31 @@ def test_a_model_that_takes_no_tools_is_asked_again_without(tmp_path, monkeypatc
     r = TestClient(app, base_url="http://localhost").post("/api/chat", json={
         "model": "m", "messages": [{"role": "user", "content": "what is this"}]})
     assert seen == [True, False] and b"a cat" in r.content and b"does not support" not in r.content
+
+
+def test_files_from_code_runs_come_through_the_window(tmp_path, monkeypatch):
+    """4.17: listed and fetched from the engine; a picture may show inline, nothing renders as a page."""
+    import httpx
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    asked = []
+
+    def handler(req):
+        asked.append((req.method, req.url.path))
+        if req.url.path.endswith("/files/c1"):
+            return httpx.Response(200, json={"files": [{"name": "a.csv", "size": 4, "modified": 1}]})
+        if req.url.path.endswith("/files/c1/a.csv"):
+            return httpx.Response(200, content=b"x,y\n")
+        if req.url.path.endswith("/files/c1/p.html"):
+            return httpx.Response(200, content=b"<script>alert(1)</script>")
+        return httpx.Response(404)
+    app = create_app(cfgmod.Config(auto_retrieve=False))
+    app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    c = TestClient(app, base_url="http://localhost")
+    assert c.get("/api/files/c1").json()["files"][0]["name"] == "a.csv"
+    r = c.get("/api/files/c1/a.csv?inline=1")
+    assert r.text == "x,y\n" and r.headers["content-type"].startswith("text/plain")
+    r = c.get("/api/files/c1/p.html?inline=1")
+    assert r.headers["content-type"] == "application/octet-stream" and "sandbox" in r.headers["content-security-policy"]
+    assert c.get("/api/files/c1/..").status_code == 404 and c.get("/api/files/a.b").status_code == 400
+    c.delete("/api/chats/c1")
+    assert ("DELETE", "/v1/files/c1") in asked
