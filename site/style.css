@@ -2,16 +2,15 @@
 @media (prefers-color-scheme:dark){:root{--bg:#171513;--ink:#ece7e1;--dim:#a49b92;--line:#38332e;--accent:#e08b4f;--code:#221f1b;--frame:#766d64}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
-nav{display:flex;flex-wrap:wrap;gap:4px 22px;padding:14px 16px;border-bottom:1px solid var(--line);font-size:15px}
-nav a{color:var(--dim);text-decoration:none;padding:4px 0}
-nav a:first-child{font-weight:600;color:var(--ink)}
-nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
+.projects{display:flex;flex-wrap:wrap;gap:6px 16px;padding:6px 16px;border-bottom:1px solid var(--line);font-size:15px}
+.projects a,.projects span{color:var(--ink);text-decoration:none}
+.projects a:hover{text-decoration:underline}
+.projects [aria-current]{color:var(--accent);font-weight:600}
 /* each project in its own page's accent, light and dark */
-nav a[href="/finterm/"]{color:#c47a00}nav a[href="/hearth/"]{color:#b4541a}nav a[href="/velorbit/"]{color:#0a7fd0}
-@media (prefers-color-scheme:dark){nav a[href="/finterm/"]{color:#f0a020}nav a[href="/hearth/"]{color:#e08b4f}nav a[href="/velorbit/"]{color:#2eb0ff}}
-nav a:hover{text-decoration:underline}
-main{max-width:720px;margin:0 auto;padding:48px 16px 96px}
-h1{font-size:clamp(28px,6vw,40px);line-height:1.15;letter-spacing:-.02em;margin:0 0 16px;text-wrap:balance}
+.projects a[href="/finterm/"]{color:#c47a00}.projects a[href="/hearth/"]{color:#b4541a}.projects a[href="/velorbit/"]{color:#0a7fd0}
+@media (prefers-color-scheme:dark){.projects a[href="/finterm/"]{color:#f0a020}.projects a[href="/hearth/"]{color:#e08b4f}.projects a[href="/velorbit/"]{color:#2eb0ff}}
+main{max-width:720px;margin:0 auto;padding:0 16px 96px}
+h1{font-size:clamp(28px,6vw,40px);line-height:1.15;letter-spacing:-.02em;margin:32px 0 16px;text-wrap:balance}
 h2{font-size:21px;margin:44px 0 8px}
 .lead{font-size:19px;color:var(--dim)}.dim{color:var(--dim);font-size:15px}
 a{color:var(--accent)}
