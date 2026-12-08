@@ -33,6 +33,7 @@ loopback so the agent can actually diagnose the services running on this box.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import html as _html
 import ipaddress
 import json
@@ -43,7 +44,7 @@ import ssl
 import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urlparse, urlsplit
 
 import anyio
 import httpcore
@@ -392,10 +393,6 @@ async def _wikipedia(client: httpx.AsyncClient, query: str, count: int) -> list[
 
 # ── public API ────────────────────────────────────────────────────────────────
 
-# Order the `auto` chain walks. A provider that isn't configured is skipped
-# (with its reason recorded), so this order is a preference, not a requirement.
-_CHAIN = ("searxng", "brave", "brave_html", "wikipedia")
-
 # Short-lived result cache. An agent loop re-searches the same phrase often —
 # refining a query, or a second round after a fetch — and the keyless providers
 # rate-limit at agent speed (Brave's HTML endpoint starts 429ing well before a
@@ -418,14 +415,92 @@ def _first_line(e: object) -> str:
     return str(e).strip().splitlines()[0]
 
 
-async def search(query: str, cfg, count: int = 0, freshness: str = "") -> list[Result]:
-    """Run ``query`` through the configured provider chain.
+async def _one(name: str, client: httpx.AsyncClient, query: str, count: int, cfg, key: str,
+               freshness: str) -> list[Result]:
+    """One provider's results; SearchError (with why) when it can't be asked."""
+    if name == "brave":
+        if not key:
+            raise SearchError(f"no key (set ${cfg.brave_api_key_env} or search.brave_api_key)")
+        return await _brave_api(client, query, count, key, freshness)
+    if name == "searxng":
+        base = cfg.searxng_url
+        if not base and searxng.python() is not None:
+            base = await searxng.ensure_up()
+            if not base:
+                raise SearchError("hearth's own did not start (see ~/.hearth/searxng.log)")
+        if not base:
+            raise SearchError("not installed (search.searxng_url, or reinstall hearth)")
+        return await _searxng(client, query, count, base)
+    if name == "brave_html":
+        return await _brave_html(client, query, count)
+    if name == "wikipedia":
+        return await _wikipedia(client, query, count)
+    raise SearchError("unknown provider")
 
-    Returns the first provider's results that come back non-empty. Raises
-    ``SearchError`` listing every provider's failure if none did — the model
-    sees that text and can tell the user search is down rather than
-    hallucinating an answer.
-    """
+
+_STOP = set("""a an and are as at be by can could did do does for from had has have how i if in into is it its
+me my of on or should so than that the their them then there these they this to was were what when where which
+who whom whose why will with would you your please tell show find explain about latest current""".split())
+
+
+def rewrite(query: str) -> list[str]:
+    """The query as asked, and for a long question its keywords too (3.3): search
+    engines match terms, and a sentence's small words dilute them."""
+    if re.search(r'["“”]|\b[a-z]+:\S', query, re.I):  # operators (site:, "a phrase"): as written
+        return [query]
+    words = query.split()
+    if len(words) < 5:
+        return [query]
+    keys = [w for w in words if w.lower().strip("?,.!;") not in _STOP]
+    short = " ".join(keys)
+    return [query, short] if keys and len(keys) < len(words) and short.lower() != query.lower() else [query]
+
+
+def _norm_url(url: str) -> str:
+    """One page, however its URL is written: no scheme, www, fragment, tracking or trailing slash."""
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return url
+    host = (u.netloc.lower().rsplit("@", 1)[-1]).removeprefix("www.")
+    q = "&".join(p for p in u.query.split("&") if p and not re.match(r"(utm_\w*|fbclid|gclid|ref_src)(=|$)", p))
+    return f"{host}{u.path.rstrip('/')}" + (f"?{q}" if q else "")
+
+
+def merge(lists: list[list[Result]], query: str, count: int) -> list[Result]:
+    """Several result lists as one (3.3): the same page once, ranked by reciprocal
+    rank fusion (a page high in several lists first) and how many of the query's
+    terms its title and snippet hold."""
+    terms = {w.lower() for w in re.findall(r"\w+", query) if w.lower() not in _STOP and len(w) > 1}
+    score: dict[str, float] = {}
+    best: dict[str, Result] = {}
+    seen_by: dict[str, set] = {}
+    for results in lists:
+        for rank, r in enumerate(results):
+            k = _norm_url(r.url)
+            score[k] = score.get(k, 0.0) + 1.0 / (60 + rank)
+            seen_by.setdefault(k, set()).add(r.source)
+            if k not in best:
+                best[k] = r
+            elif len(r.snippet) > len(best[k].snippet):  # the first URL kept, the fuller snippet taken
+                best[k] = dataclasses.replace(best[k], snippet=r.snippet, age=best[k].age or r.age)
+    for k, r in best.items():
+        text = f"{r.title} {r.snippet}".lower()
+        if terms:  # a tie-breaker only: below the gap between two neighbouring ranks
+            words = set(re.findall(r"\w+", text))
+            score[k] += 0.0002 * sum(t in words for t in terms) / len(terms)
+    order = sorted(best, key=lambda k: -score[k])
+    return [dataclasses.replace(best[k], source="+".join(sorted(s for s in seen_by[k] if s)) or best[k].source)
+            for k in order[:count]]
+
+
+async def search(query: str, cfg, count: int = 0, freshness: str = "") -> list[Result]:
+    """Search, merged (3.3): with the provider "auto", the query (and its keywords,
+    for a long question) goes to SearXNG and, with a key, Brave's API, side by side;
+    their results are merged, the same page once, and ranked. Only when none of
+    them brings anything do the scraped fallbacks (Brave's page, Wikipedia) run.
+    Raises SearchError listing every provider's failure if nothing came back: the
+    model sees that and can say search is down rather than make an answer up."""
     query = (query or "").strip()
     if not query:
         raise SearchError("empty query")
@@ -435,48 +510,48 @@ async def search(query: str, cfg, count: int = 0, freshness: str = "") -> list[R
     hit = _cache.get(ckey)
     if hit and now - hit[0] < _CACHE_TTL:
         return hit[1]
-    want = list(_CHAIN) if cfg.provider == "auto" else [cfg.provider]
     key = cfg.resolve_brave_key()
     errors: list[str] = []
+    auto = cfg.provider == "auto"
+    primary = ["searxng"] + (["brave"] if key else []) if auto else [cfg.provider]
+    queries = rewrite(query) if auto else [query]
     async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0),
                                  follow_redirects=True) as client:
-        for name in want:
+        async def ask(name: str, q: str):
             try:
-                if name == "brave":
-                    if not key:
-                        errors.append("brave api: no key (set "
-                                      f"${cfg.brave_api_key_env} or search.brave_api_key)")
-                        continue
-                    res = await _brave_api(client, query, count, key, freshness)
-                elif name == "searxng":
-                    base = cfg.searxng_url
-                    if not base and searxng.python() is not None:
-                        base = await searxng.ensure_up()
-                        if not base:
-                            errors.append("searxng: hearth's own did not start (see ~/.hearth/searxng.log)")
-                            continue
-                    if not base:
-                        errors.append("searxng: not installed (search.searxng_url, or reinstall hearth)")
-                        continue
-                    res = await _searxng(client, query, count, base)
-                elif name == "brave_html":
-                    res = await _brave_html(client, query, count)
-                elif name == "wikipedia":
-                    res = await _wikipedia(client, query, count)
+                return name, await _one(name, client, q, count, cfg, key, freshness)
+            except Exception as e:  # noqa: BLE001 (one provider failing, however, costs only its own results)
+                return name, e
+
+        # the keyword form to SearXNG only: Brave's API is metered (and 1 request a second, free)
+        got = await asyncio.gather(*(ask(n, q) for n in primary for q in (queries if n == "searxng" else queries[:1])))
+        lists = []
+        for name, r in got:
+            if isinstance(r, Exception):
+                errors.append(f"{name}: {_first_line(r)}")
+            elif r:
+                lists.append(r)
+            else:
+                errors.append(f"{name}: no results")
+        if not lists and auto:
+            if not key:
+                errors.append(f"brave api: no key (set ${cfg.brave_api_key_env} or search.brave_api_key)")
+            for name in ("brave_html", "wikipedia"):  # one at a time: the first that brings something
+                name, r = await ask(name, query)
+                if isinstance(r, Exception):
+                    errors.append(f"{name}: {_first_line(r)}")
+                elif r:
+                    lists.append(r)
+                    break
                 else:
-                    errors.append(f"{name}: unknown provider")
-                    continue
-            except (SearchError, httpx.HTTPError, json.JSONDecodeError,
-                    ValueError, asyncio.TimeoutError) as e:
-                errors.append(f"{name}: {_first_line(e)}")
-                continue
-            if res:
-                if len(_cache) >= _CACHE_MAX:  # crude bound; entries are small
-                    _cache.clear()
-                _cache[ckey] = (now, res)
-                return res
-            errors.append(f"{name}: no results")
-    raise SearchError("; ".join(errors) or "no providers configured")
+                    errors.append(f"{name}: no results")
+    if not lists:
+        raise SearchError("; ".join(dict.fromkeys(errors)) or "no results")
+    res = merge(lists, query, count) if len(lists) > 1 else lists[0][:count]
+    if len(_cache) >= _CACHE_MAX:  # crude bound; entries are small
+        _cache.clear()
+    _cache[ckey] = (now, res)
+    return res
 
 
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "ecmascript", "yaml", "csv", "markdown",
@@ -543,9 +618,11 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
             except Refused as e:
                 return {"error": f"refused: {e}"}
             try:
-                r = await client.get(target)
+                r, cut = await _get_capped(client, target, _BODY_MAX)
             except httpx.HTTPError as e:
                 return {"error": f"fetch failed: {str(e) or type(e).__name__}"}
+            if cut and not r.is_redirect:
+                return {"error": f"{target} is over {_BODY_MAX // 1_000_000} MB: too big to read here"}
             if r.is_redirect and r.headers.get("location"):
                 target = str(r.url.join(r.headers["location"]))
                 continue
@@ -553,12 +630,128 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
         else:
             return {"error": "too many redirects"}
     ctype = r.headers.get("content-type", "")
+    if b"%PDF-" in r.content[:1024]:  # a PDF, by its bytes (3.4)
+        try:
+            with anyio.fail_after(_PDF_SECONDS):
+                title, text = await anyio.to_thread.run_sync(pdf_to_text, r.content, abandon_on_cancel=True)
+        except TimeoutError:
+            return {"error": f"{str(r.url)} is a PDF that took over {_PDF_SECONDS}s to read: given up"}
+        if text == _ENCRYPTED:
+            return {"error": f"{str(r.url)} is an encrypted PDF: it can't be read without its password"}
+        if not text.strip():
+            return {"error": f"{str(r.url)} is a PDF with no text in it (scanned pages?): it couldn't be read"}
+        return {"status": r.status_code, "url": str(r.url), "content_type": "application/pdf", "title": title,
+                "text": text[: max(1, max_chars)], "truncated": len(text) > max_chars}
     if not _is_text(ctype, r.content[:4096]):
         # A PDF, an image, an archive: its bytes read as text are noise that fills
         # the context and that the model then "summarises". Said, not passed on.
         kind = ctype.split(";")[0].strip() or "binary"
         return {"error": f"{str(r.url)} is {kind} ({len(r.content):,} bytes), not a page of text: "
                          "web_fetch can't read it. Look for an HTML version of it, or say it couldn't be read."}
-    text = html_to_text(r.text) if "html" in ctype.lower() else r.text.strip()
-    return {"status": r.status_code, "url": str(r.url), "content_type": ctype,
+    title = ""
+    if "html" in ctype.lower():
+        title, text = await anyio.to_thread.run_sync(readable, r.text, str(r.url))
+    else:
+        text = r.text.strip()
+    return {"status": r.status_code, "url": str(r.url), "content_type": ctype, "title": title,
             "text": text[: max(1, max_chars)], "truncated": len(text) > max_chars}
+
+
+_BODY_MAX = 30_000_000  # what a fetch reads at most (a page, a PDF)
+_PDF_PAGES = 200
+_PDF_CHARS = 2_000_000
+_PDF_SECONDS = 60
+_ENCRYPTED = "\x00encrypted"
+
+
+async def _get_capped(client: httpx.AsyncClient, url: str, cap: int) -> tuple[httpx.Response, bool]:
+    """GET, reading at most `cap` bytes of the body: (the response, whether it was cut)."""
+    async with client.stream("GET", url) as resp:
+        if int(resp.headers.get("content-length") or 0) > cap and not resp.is_redirect:
+            return httpx.Response(resp.status_code, headers=resp.headers, request=resp.request), True
+        body, cut = bytearray(), False
+        async for part in resp.aiter_bytes():
+            body += part
+            if len(body) > cap:
+                cut = True
+                break
+    # the body is decoded already (aiter_bytes): not to be decoded again
+    headers = [(k, v) for k, v in resp.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
+    return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request), cut
+
+
+def _title_of(raw: str) -> str:
+    """The page's own <title>, in its head (not an SVG's further down)."""
+    head = re.split(r"<body[\s>]", raw[:200_000], maxsplit=1, flags=re.I)[0]
+    m = re.search(r"<title(?:\s[^>]*)?>(.*?)</title>", head, re.I | re.S)
+    return _clean(_strip_tags(m.group(1)), 200) if m else ""
+
+
+try:  # once, here: urllib3 (which it brings) warns on import about SOCKS support it doesn't need
+    import warnings as _warnings
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        import trafilatura as _trafilatura
+except Exception:  # noqa: BLE001 (not installed, or broken): the plain extractor
+    _trafilatura = None
+
+
+def readable(raw: str, url: str = "") -> tuple[str, str]:
+    """(title, the page's main text) (3.4): trafilatura takes the article out of
+    the menus, footers and ads, keeping headings, lists and tables as markdown;
+    where it finds nothing (or isn't installed), every visible text, as before."""
+    title, text = _title_of(raw), ""
+    if _trafilatura is not None:
+        try:
+            text = _trafilatura.extract(raw, url=url or None, output_format="markdown", include_tables=True,
+                                        include_links=False, include_comments=False, favor_recall=True) or ""
+        except Exception:  # noqa: BLE001 (a page it trips on): the plain extractor
+            text = ""
+        if not title:
+            try:
+                meta = _trafilatura.extract_metadata(raw)
+                title = _clean(getattr(meta, "title", "") or "", 200) if meta else ""
+            except Exception:  # noqa: BLE001
+                pass
+    if len(text.strip()) < 200:  # too little: likely not an article (a listing, an app); all of it
+        plain = html_to_text(raw)
+        text = plain if len(plain) > len(text) else text
+    return title, text.strip()
+
+
+def pdf_to_text(data: bytes) -> tuple[str, str]:
+    """(title, text, page by page) of a PDF; ("", "") if it can't be read, and
+    text _ENCRYPTED if it needs a password. A page that can't be read is skipped,
+    not the whole file."""
+    try:
+        import io
+
+        from pypdf import PdfReader
+        pdf = PdfReader(io.BytesIO(data))
+        if pdf.is_encrypted:
+            try:
+                if not pdf.decrypt(""):
+                    return "", _ENCRYPTED
+            except Exception:  # noqa: BLE001 (AES without the cryptography package, …)
+                return "", _ENCRYPTED
+        n_pages = len(pdf.pages)
+    except Exception:  # noqa: BLE001 (not installed, or damaged past opening)
+        return "", ""
+    title = ""
+    try:
+        title = _clean(str((pdf.metadata.title if pdf.metadata else "") or ""), 200)
+    except Exception:  # noqa: BLE001
+        pass
+    pages, size = [], 0
+    for i in range(min(n_pages, _PDF_PAGES)):
+        try:
+            t = (pdf.pages[i].extract_text() or "").strip()
+        except Exception:  # noqa: BLE001 (a broken font or stream on this page)
+            continue
+        if t:
+            pages.append(f"[page {i + 1}]\n{t}")
+            size += len(t)
+            if size > _PDF_CHARS:
+                break
+    rest = n_pages - (i + 1) if n_pages else 0
+    return title, "\n\n".join(pages) + (f"\n\n[… {rest} more pages not read]" if pages and rest > 0 else "")

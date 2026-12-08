@@ -247,3 +247,66 @@ def test_numbers_go_on_from_the_conversation_and_pages_cannot_add_sources():
                           "web_fetch https://p.org")
     assert [s["url"] for s in webtools.listed(page)] == ["https://p.org"]
     assert "End with the sources" in webtools.system_preamble(type("C", (), {"allow_localhost": False})(), False)
+
+
+# ── merged search (3.3) ─────────────────────────────────────────────────────
+
+def test_results_merge_once_per_page_ranked_by_agreement():
+    from hearth.websearch import Result, merge, rewrite
+    a = [Result("Python 3.15 released", "https://www.python.org/downloads/", "Python 3.15", source="searxng"),
+         Result("Blog", "https://blog.example/py", "", source="searxng")]
+    b = [Result("Other", "https://other.example/", "", source="brave-api"),
+         Result("Python downloads", "http://python.org/downloads?utm_source=x", "longer snippet about Python 3.15",
+                source="brave-api")]
+    out = merge([a, b], "latest python release", 5)
+    assert [r.url for r in out][0] == "https://www.python.org/downloads/"      # in both lists: first
+    assert len(out) == 3 and out[0].source == "brave-api+searxng"
+    assert out[0].snippet == "longer snippet about Python 3.15"              # the fuller snippet kept
+    assert rewrite("what is the latest stable version of python") == [
+        "what is the latest stable version of python", "stable version python"]
+    assert rewrite("python 3.15") == ["python 3.15"]
+
+
+def test_auto_search_asks_side_by_side_and_falls_back_only_when_empty(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from hearth import websearch
+    asked = []
+
+    async def one(name, client, q, count, cfg, key, freshness):
+        asked.append((name, q))
+        if name == "searxng":
+            return [] if "empty" in q else [websearch.Result(f"r {q}", f"https://x.org/{len(q)}", "", source=name)]
+        if name == "brave_html":
+            return [websearch.Result("fallback", "https://f.org", "", source=name)]
+        return []
+    monkeypatch.setattr(websearch, "_one", one)
+    websearch._cache.clear()
+    cfg = SimpleNamespace(max_results=5, provider="auto", resolve_brave_key=lambda: "", brave_api_key_env="BRAVE")
+    got = asyncio.run(websearch.search("how do I configure the frobnicator on debian", cfg))
+    assert {n for n, _ in asked} == {"searxng"} and len(asked) == 2 and len(got) == 2
+    asked.clear()
+    got = asyncio.run(websearch.search("empty thing", cfg))
+    assert [n for n, _ in asked] == ["searxng", "brave_html"] and got[0].url == "https://f.org"
+
+
+def test_merge_review_cases(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from hearth import websearch
+    from hearth.websearch import Result, merge, rewrite, _norm_url
+    assert rewrite("how to use asyncio gather site:docs.python.org") == ["how to use asyncio gather site:docs.python.org"]
+    assert _norm_url("https://h:8080/x") != _norm_url("https://h:9090/x")
+    assert _norm_url("https://github.com/o/r?ref=v1") != _norm_url("https://github.com/o/r?ref=v2")
+    top = [Result("nothing", "https://a.org", ""), *[Result(f"r{i}", f"https://r{i}.org", "") for i in range(8)],
+           Result("frob widget", "https://kw.org", "frob widget")]
+    assert merge([top, [Result("z", "https://z.org", "")]], "frob widget", 3)[0].url == "https://a.org"
+
+    async def one(name, client, q, count, cfg, key, freshness):
+        if name == "brave":
+            raise AttributeError("'list' object has no attribute 'get'")
+        return [Result("ok", "https://ok.org", "", source=name)]
+    monkeypatch.setattr(websearch, "_one", one)
+    websearch._cache.clear()
+    cfg = SimpleNamespace(max_results=5, provider="auto", resolve_brave_key=lambda: "k", brave_api_key_env="B")
+    assert asyncio.run(websearch.search("a b", cfg))[0].url == "https://ok.org"

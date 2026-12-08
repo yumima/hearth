@@ -10,45 +10,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-07)
+## Today's commits (2026-12-08)
 
 Latest first.
 
-- [`dc095c6`](https://github.com/yumima/hearth/commit/dc095c6) agent: effort levels and best of N by the tests; retries and hints (2.14, 2.15)
-- [`c68c8b7`](https://github.com/yumima/hearth/commit/c68c8b7) agent: summaries, test runs, helpers, sandbox, background jobs, hooks (2.2-2.13)
-- [`ebe1655`](https://github.com/yumima/hearth/commit/ebe1655) site: one header row: the projects, hearth's name, its links
-- [`074dfd7`](https://github.com/yumima/hearth/commit/074dfd7) site: the stylesheet's hash in its link, put in at the build
-- [`7b97e3e`](https://github.com/yumima/hearth/commit/7b97e3e) site: finterm's title row, heading and width
-- [`686aa78`](https://github.com/yumima/hearth/commit/686aa78) site: the projects bar as on finterm's and velorbit's pages
-- [`540e26a`](https://github.com/yumima/hearth/commit/540e26a) site: each project in the bar in its own page's colour
-- [`ddfabf3`](https://github.com/yumima/hearth/commit/ddfabf3) site: velorbit in the projects bar, as on the other pages
-- [`ee3b7e9`](https://github.com/yumima/hearth/commit/ee3b7e9) site: Code mode in the window, the agent's 0.3.0 features, disk as measured
-- [`318b177`](https://github.com/yumima/hearth/commit/318b177) window: Code mode, on the agent core; Think levels
-- [`862cf6b`](https://github.com/yumima/hearth/commit/862cf6b) **ci:** the repository's own git config, paths as the model writes them, Windows
-- [`30bd489`](https://github.com/yumima/hearth/commit/30bd489) release prep: the window says local, evals tidy up after themselves, R.1 suites
-- [`c104e46`](https://github.com/yumima/hearth/commit/c104e46) agent: permission rules, modes and plan mode (2.8, 2.10); harness parity measured (M0.8)
-- [`e97106d`](https://github.com/yumima/hearth/commit/e97106d) agent: checkpoints and /undo, --resume, JSON output, pictures (2.6, 2.16)
-- [`8c19604`](https://github.com/yumima/hearth/commit/8c19604) agent: tasks, multi_edit with read-before-edit, ripgrep search (2.3, 2.4, 2.7)
-- [`e9f0770`](https://github.com/yumima/hearth/commit/e9f0770) agent core: coding sessions in the engine, /agent/v1, hearth code its first client (2.1)
-- [`d11b672`](https://github.com/yumima/hearth/commit/d11b672) evals: M0, the suites and the gate; MTP off (1.17)
-- [`79415e6`](https://github.com/yumima/hearth/commit/79415e6) **ci:** on demand, not on every push
-- [`56e4010`](https://github.com/yumima/hearth/commit/56e4010) status and rollback: what changed, and the way back
-- [`f04b5ee`](https://github.com/yumima/hearth/commit/f04b5ee) agent: project instructions, git state, repaired arguments, whole lines
-- [`7283d49`](https://github.com/yumima/hearth/commit/7283d49) chat: thinking that thinks, a system prompt, and history sized in tokens
-- [`e5f8374`](https://github.com/yumima/hearth/commit/e5f8374) rag: the embedding model gets the task prefixes it was trained with
-- [`6761342`](https://github.com/yumima/hearth/commit/6761342) engine: an answer's tool results share one budget, and the last round answers
-- [`60386c0`](https://github.com/yumima/hearth/commit/60386c0) window: one set of web tools, not two
-- [`5bb2665`](https://github.com/yumima/hearth/commit/5bb2665) engine: structured output, stop and tool_choice on every request
-- [`cd0de35`](https://github.com/yumima/hearth/commit/cd0de35) tools: what comes from outside reaches the model marked as data
-- [`7f6f79b`](https://github.com/yumima/hearth/commit/7f6f79b) engine: its files are its owner's; the API key stays out of ps
-- [`f4abc88`](https://github.com/yumima/hearth/commit/f4abc88) window: the model's file tools see a folder, not the whole home
-- [`2cca424`](https://github.com/yumima/hearth/commit/2cca424) cli: the help test knows a command can have a hyphen
-- [`75800dd`](https://github.com/yumima/hearth/commit/75800dd) comfyui: refuse a request for a name that isn't this machine's
-- [`4fd4cad`](https://github.com/yumima/hearth/commit/4fd4cad) web fetch: connect to the address that was checked
-- [`40ed4a8`](https://github.com/yumima/hearth/commit/40ed4a8) code: one task without asking does only what needs no asking
-- [`f55d0f8`](https://github.com/yumima/hearth/commit/f55d0f8) window: a reply can't put markup in the page
-- [`bda7a71`](https://github.com/yumima/hearth/commit/bda7a71) **docs:** the design for parity with Claude and Gemini, and the plan to get there
-- [`8cc92a4`](https://github.com/yumima/hearth/commit/8cc92a4) chat: no presence penalty on a request with tools
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
