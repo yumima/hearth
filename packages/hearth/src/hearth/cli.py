@@ -888,6 +888,10 @@ _CODE_HELP = """\
   /clear          forget the conversation (keep the project context)
   /image <file>   show a picture with your next request
   /undo           put the files and the conversation back as they were before the last request
+  /compact [reset] [focus]  summarise the conversation to make room (reset: the summary alone)
+  /verify [cmd|off|auto]    the tests run after the agent's changes (found from the project's files)
+  /sandbox [on|off]         where the agent's commands run: confined (no network, writes in the project)
+  /hooks                    the hooks set (~/.hearth/agent/hooks.json; a project's, once approved)
   /help  /exit    (Ctrl-C ends the task, not the session)
 just type a request — the agent greps, reads, edits, runs shell and searches
 the web to do it. non-interactive:  hearth -p "fix the failing test"
@@ -1113,6 +1117,57 @@ def _code_mode(args: argparse.Namespace) -> int:
             continue
         if user == "/undo":
             print(f"{dim}({agent.undo()}){reset}")
+            continue
+        if user == "/hooks":
+            from . import hooks
+            f = hooks.project_file(Path(root))
+            h = hooks.Hooks(Path(root), f[0] if f and f[1] else None)
+            for event, groups in h.table.items():
+                for matcher, cmds in groups:
+                    for c in cmds:
+                        print(f"{dim}  {event}{f' [{matcher}]' if matcher else ''}: {c['command']}{reset}")
+            if not h.table:
+                print(f"{dim}(no hooks: see ~/.hearth/agent/hooks.json){reset}")
+            if f and not f[1]:
+                print(f"{dim}(this project's .hearth/hooks.json isn't approved yet: asked at the next request){reset}")
+            for p in h.problems:
+                print(f"{dim}({p}){reset}")
+            continue
+        if user == "/sandbox" or user.startswith("/sandbox "):
+            from . import sandbox
+            arg = user[len("/sandbox"):].strip()
+            if arg in ("on", "off"):
+                try:
+                    sandbox.set_wanted(arg == "on")
+                except OSError as e:
+                    print(f"{dim}(not kept: {e}){reset}")
+            print(f"{dim}(sandbox: {sandbox.describe()}){reset}")
+            continue
+        if user == "/verify" or user.startswith("/verify "):
+            arg = user[len("/verify"):].strip()
+            if arg:
+                try:
+                    agent.set_verify("" if arg == "off" else None if arg == "auto" else arg)
+                except OSError as e:
+                    print(f"{dim}(not kept: {e}){reset}")
+                    continue
+            cmd = agent.verify_command()
+            print(f"{dim}(after changes, the agent runs: {cmd}){reset}" if cmd else
+                  f"{dim}(no tests run after changes{' — none found; /verify <command> sets one' if arg != 'off' else ''}){reset}")
+            continue
+        if user == "/compact" or user.startswith("/compact "):
+            words = user[len("/compact"):].strip()
+            how = "reset" if words.split()[:1] == ["reset"] else "summary"
+            focus = words[len("reset"):].strip() if how == "reset" else words
+            try:
+                said = agent.compact("manual", how, focus)
+            except KeyboardInterrupt:  # Ctrl-C ends the summary, not the session
+                print(f"{dim}(not summarised){reset}")
+                continue
+            if said and not hasattr(agent, "messages"):  # (in-process, the agent said it already)
+                print(f"{dim}({said}){reset}")
+            elif not said and hasattr(agent, "messages") and len(agent.messages) < 3:
+                print(f"{dim}(nothing to summarise yet){reset}")
             continue
         if user == "/clear":
             agent.clear()

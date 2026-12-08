@@ -251,3 +251,37 @@ def test_the_client_reports_engine_errors(env, monkeypatch, capsys):
     assert a.model == "coding" and a.auto is False and "down" in capsys.readouterr().err
     with pytest.raises(ValueError):
         a.add_context("x")
+
+
+def test_a_compaction_is_kept_in_the_transcript_and_resumed(env, monkeypatch):
+    client, root, script, h = env
+    monkeypatch.setattr(agent_core.Session, "_summarise", lambda self, msgs, limit, focus: "the summary of q1")
+    sid = client.post("/agent/v1/sessions", headers=h, json={"root": str(root)}).json()["id"]
+    script += [("first answer", [])]
+    client.post(f"/agent/v1/sessions/{sid}/messages", headers=h, json={"text": "q1"})
+    r = client.post(f"/agent/v1/sessions/{sid}/compact", headers=h, json={"how": "summary"})
+    assert r.status_code == 200 and r.json()["said"].startswith("summarised")
+    script += [("second answer", [])]
+    client.post(f"/agent/v1/sessions/{sid}/messages", headers=h, json={"text": "q2"})
+    _, msgs = agent_core.read(sid)
+    assert "the summary of q1" in msgs[0]["content"] and [m["content"] for m in msgs[-2:]] == ["q2", "second answer"]
+    assert all(m.get("content") != "q1" for m in msgs)
+    agent_routes._sessions = agent_core.Sessions()  # a restart: the session goes on from the summary
+    got = client.get(f"/agent/v1/sessions/{sid}", headers=h).json()
+    assert "the summary of q1" in got["transcript"][0]["content"]
+    assert client.post(f"/agent/v1/sessions/{sid}/compact", headers=h, json={"how": "sideways"}).status_code == 400
+
+
+def test_an_undo_from_before_a_summary_stays_undone_after_a_restart(env, monkeypatch):
+    client, root, script, h = env
+    monkeypatch.setattr(agent_core.Session, "_summarise", lambda self, msgs, limit, focus: "S")
+    sid = client.post("/agent/v1/sessions", headers=h, json={"root": str(root)}).json()["id"]
+    s = agent_routes._sessions._live[sid]
+    script += [("a1", [])]
+    client.post(f"/agent/v1/sessions/{sid}/messages", headers=h, json={"text": "q1"})
+    s.checkpoints = [("c1", 1), ("c2", 1)]
+    agent_core.save(s)
+    client.post(f"/agent/v1/sessions/{sid}/compact", headers=h, json={})
+    monkeypatch.setattr("hearth.code_agent.checkpoints.restore", lambda root, c: (None, []))
+    s.undo()
+    assert agent_core.read(sid)[0]["checkpoints"] == [("c1", -2)]  # c2 is gone from the transcript too

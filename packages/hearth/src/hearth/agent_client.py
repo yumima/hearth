@@ -49,7 +49,8 @@ class RemoteAgent:
 
     # ── the session on the engine ────────────────────────────────────────────
     def _call(self, method: str, path: str, **kw) -> dict:
-        r = httpx.request(method, f"{self.base}/agent/v1{path}", headers=self.headers, timeout=30.0, **kw)
+        kw.setdefault("timeout", 30.0)
+        r = httpx.request(method, f"{self.base}/agent/v1{path}", headers=self.headers, **kw)
         r.raise_for_status()
         return r.json()
 
@@ -107,6 +108,26 @@ class RemoteAgent:
         out: list[str] = []
         self._try("undo", lambda: out.append(self._call("POST", f"/sessions/{self.id}/undo")["said"]))
         return out[0] if out else "undo failed"
+
+    def compact(self, trigger: str = "manual", how: str = "summary", focus: str = "") -> str:
+        out: list[str] = []
+        self._show("note", "(summarising the conversation… Ctrl-C stops it)")
+        try:
+            self._try("summarising", lambda: out.append(self._call(
+                "POST", f"/sessions/{self.id}/compact", json={"how": how, "focus": focus}, timeout=900.0)["said"]))
+        except KeyboardInterrupt:
+            self._try("stopping it", lambda: self._call("POST", f"/sessions/{self.id}/interrupt"))
+            raise
+        return out[0] if out else ""
+
+    def verify_command(self) -> str:
+        out: list[str] = []
+        self._try("the test command", lambda: out.append(
+            self._call("POST", f"/sessions/{self.id}/settings", json={}).get("verify") or ""))
+        return out[0] if out else ""
+
+    def set_verify(self, cmd: str | None) -> None:
+        self._try("the test command", lambda: self._call("POST", f"/sessions/{self.id}/settings", json={"verify": cmd}))
 
     def add_context(self, text: str) -> None:
         if not self._try("adding it", lambda: self._call("POST", f"/sessions/{self.id}/context", json={"text": text})):

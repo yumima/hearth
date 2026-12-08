@@ -86,6 +86,7 @@ class Session(CodeAgent):
         self.deleted = False
         self._cut: int | None = None       # messages kept by an undo not yet in the transcript
         self._saved_checkpoints = 0
+        self._compacted = False            # the conversation was summarised: the transcript starts again
 
     # ── where CodeAgent prints and asks ──────────────────────────────────────
     def _out(self, kind: str, text: str = "", **data) -> None:
@@ -164,9 +165,28 @@ class Session(CodeAgent):
         return {"model": self.model, "auto": self.auto, "mode": self.mode, "unattended": self.unattended,
                 "max_rounds": self.max_rounds}
 
+    def compact(self, trigger: str = "manual", how: str = "summary", focus: str = "") -> str:
+        if trigger != "manual":
+            said = super().compact(trigger, how, focus)  # in a turn: a stop ends the turn
+        else:
+            try:
+                said = super().compact(trigger, how, focus)
+            except Interrupted:
+                return "stopped: not summarised"
+        if said.startswith("summarised"):
+            self._compacted = True
+            if trigger == "manual" and not self.deleted:  # (a compaction in a turn is saved at its end)
+                save(self)
+        return said
+
     def undo(self) -> str:
         n = len(self.checkpoints)
+        before_summary = bool(self.checkpoints) and self.checkpoints[-1][1] < 0
         said = super().undo()
+        if len(self.checkpoints) < n and before_summary:  # its mark can't be cut out by length: written anew
+            self._compacted = True
+            save(self)
+            return said
         if len(self.checkpoints) < n:  # it took effect: the transcript follows
             self._cut = len(self.messages)
             self._saved = min(self._saved, len(self.messages))
@@ -199,6 +219,9 @@ def save(s: Session) -> None:
                                 "created": s.created}) + "\n")
             s._saved = max(s._saved, 1)  # the system prompt is made again on resume, not kept
         f.write(json.dumps({"settings": s.settings()}) + "\n")
+        if s._compacted:  # summarised: what follows replaces the whole conversation
+            f.write(json.dumps({"compacted": s.compactions}) + "\n")
+            s._compacted, s._cut, s._saved, s._saved_checkpoints = False, None, 1, 0
         if s._cut is not None:  # an undo took messages back: the transcript is cut there first
             f.write(json.dumps({"truncate": s._cut - 1}) + "\n")
             s._cut = None
@@ -229,6 +252,8 @@ def read(sid: str) -> tuple[dict, list[dict]]:
             head["title"] = d["title"]
         elif "settings" in d:  # the latest wins
             head.update(d["settings"])
+        elif "compacted" in d:
+            msgs, marks = [], []
         elif "truncate" in d:
             msgs = msgs[:d["truncate"]]
             marks = [(c, at) for c, at in marks if at < d["truncate"]]
@@ -305,6 +330,7 @@ class Sessions:
         if s is not None:
             s.deleted = True  # a turn still running doesn't write it back
             s.interrupt()
+            s.end_jobs(closing=True)
         try:
             _path(sid).unlink()
             return True

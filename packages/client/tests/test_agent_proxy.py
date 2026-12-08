@@ -70,11 +70,12 @@ def test_only_the_pages_paths(monkeypatch, tmp_path, path):
 def test_approvals_mode_and_undo_go_through(monkeypatch, tmp_path):
     c, seen = _client(monkeypatch, tmp_path)
     for path in ("approvals/0123456789ab", "sessions/0123456789abcdef/settings", "sessions/0123456789abcdef/undo",
-                 "sessions/0123456789abcdef/interrupt"):
+                 "sessions/0123456789abcdef/interrupt", "sessions/0123456789abcdef/compact"):
         assert c.post(f"/api/agent/{path}", json={"answer": "y"}).status_code == 200
     assert [r.url.path for r in seen] == ["/agent/v1/approvals/0123456789ab", "/agent/v1/sessions/0123456789abcdef/settings",
                                           "/agent/v1/sessions/0123456789abcdef/undo",
-                                          "/agent/v1/sessions/0123456789abcdef/interrupt"]
+                                          "/agent/v1/sessions/0123456789abcdef/interrupt",
+                                          "/agent/v1/sessions/0123456789abcdef/compact"]
 
 
 def test_not_for_a_backend_other_than_the_local_engine(monkeypatch, tmp_path):

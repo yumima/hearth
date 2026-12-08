@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`ebe1655`](https://github.com/yumima/hearth/commit/ebe1655) site: one header row: the projects, hearth's name, its links
 - [`074dfd7`](https://github.com/yumima/hearth/commit/074dfd7) site: the stylesheet's hash in its link, put in at the build
 - [`7b97e3e`](https://github.com/yumima/hearth/commit/7b97e3e) site: finterm's title row, heading and width
 - [`686aa78`](https://github.com/yumima/hearth/commit/686aa78) site: the projects bar as on finterm's and velorbit's pages
@@ -92,7 +93,7 @@ it. What was in use stays in use if that fails.
 
 | Command | What it does |
 |---|---|
-| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another |
+| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another. A long session is summarised before it outgrows the model's window (kept in `~/.hearth/agent/progress`); `/compact` does it by hand. Its commands run in a sandbox (no network, writes only in the project; `/sandbox`), long ones in the background; hooks (`~/.hearth/agent/hooks.json`, Claude Code's format) can check its steps. After its changes it runs the project's tests (`/verify` sets the command), and hands broad questions to a read-only helper (`explore`; more in `.hearth/agents/*.md`). `/help` lists the rest |
 | `hearth -p "…"` | one task and its answer, for scripts: in a folder you trust, it edits without asking — not files that run things by themselves (git config and hooks, `.envrc`, editor, CI and test settings) — and runs no commands and uses no web. `--yolo` does all of it unasked |
 | `hearth chat` | chat in the terminal, without files (`/chat` and `/code` go from one to the other) |
 | `hearth client` | the chat window, with the engine started. `client install` builds it and adds **Hearth** to the app menu, `client uninstall` takes it out; `client --help` has its own commands |
