@@ -25,8 +25,10 @@ import time
 from array import array
 from pathlib import Path
 
+import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 # ── config (env-overridable; loopback defaults match hearth) ──────────────────
 EMBED_URL = os.environ.get("HEARTH_CLIENT_EMBED_URL", "http://127.0.0.1:11435/v1/embeddings")
@@ -517,13 +519,14 @@ def _do_forget(source: str, store: str | None = None) -> dict:
 mcp = FastMCP("rag")
 
 
-@mcp.tool()
-def search(query: str, k: int = 5) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def search(query: str, k: int = 5) -> str:
     """Search the user's indexed documents/notes for passages relevant to QUERY.
     Returns the top-k matching chunks with their source file and a relevance score.
     Use this to ground answers in the user's own files before answering."""
+    # (async, its work in a thread: several searches in a round run side by side, 3.8)
     try:
-        hits = _do_search(query, k)
+        hits = await anyio.to_thread.run_sync(_do_search, query, k)
     except Exception as e:
         return f"search failed: {e}"
     if not hits:
@@ -548,10 +551,10 @@ def index(path: str) -> str:
             f"skipped {r['skipped']} of {r['candidates']} candidates (unchanged/empty/too-large).")
 
 
-@mcp.tool()
-def stats() -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def stats() -> str:
     """Report how many sources and chunks are currently in the RAG store."""
-    r = _do_stats()
+    r = await anyio.to_thread.run_sync(_do_stats)
     return f"{r['sources']} source(s), {r['chunks']} chunk(s) indexed."
 
 

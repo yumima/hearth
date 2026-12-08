@@ -210,8 +210,15 @@ async def chat_completions(request: Request):
     # numbered across the conversation: what earlier turns and rounds found keeps its number (3.2)
     sources = webtools.Sources.from_messages(payload.get("messages") or [], known)
 
+    fetched: dict = {}  # pages a round fetched side by side, waiting to be formatted (3.8)
+
     async def _run(name: str, args: dict) -> str:
-        return await webtools.dispatch(name, args, scfg, sources)
+        return await webtools.dispatch(name, args, scfg, sources, fetched)
+
+    async def _prefetch(name: str, args: dict) -> None:
+        await webtools.prefetch(name, args, scfg, fetched)
+    _run.prefetch = _prefetch
+    _run.settle = fetched.clear
 
     _dispatch = toolloop.budgeted(_run, int((ctx or ollama_supervisor.effective_default_context())
                                             * _CHARS_PER_TOKEN * _TOOL_TOTAL_SHARE))

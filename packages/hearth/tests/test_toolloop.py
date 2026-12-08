@@ -407,3 +407,34 @@ def test_a_last_round_with_no_choices_is_passed_on():
 
     out = asyncio.run(toolloop.chat_with_tools(chat_fn, {"model": "m", "messages": []}, ("web_search",), dispatch, 1))
     assert out == {"error": {"message": "boom"}}
+
+
+def test_a_round_s_calls_are_fetched_side_by_side_and_answered_in_order():
+    """3.8: three searches in one round take about as long as one; their results
+    still go back in the order the model asked for them."""
+    import time
+    calls = [{"index": i, "id": f"c{i}", "function": {"name": "web_search", "arguments": json.dumps({"query": q})}}
+             for i, q in enumerate(["a", "b", "c"])]
+    rounds = [[_sse({"choices": [{"delta": {"tool_calls": calls}}]}), b"data: [DONE]\n\n"],
+              [_sse({"choices": [{"delta": {"content": "done"}}]}), b"data: [DONE]\n\n"]]
+    sent = []
+
+    def stream_fn(body):
+        sent.append([m for m in body["messages"] if m.get("role") == "tool"])
+        return _agen(rounds[min(len(sent) - 1, 1)])
+
+    async def dispatch(name, args):
+        return f"result {args['query']}"
+
+    async def prefetch(name, args):
+        await asyncio.sleep(0.3 if args["query"] == "a" else 0.1)  # the first is slowest
+    dispatch.prefetch = prefetch
+
+    async def run():
+        return [c async for c in toolloop.stream_with_tools(
+            stream_fn, {"model": "m", "messages": [{"role": "user", "content": "q"}]},
+            ("web_search",), dispatch, 4, progress="off")]
+    t = time.monotonic()
+    asyncio.run(run())
+    assert time.monotonic() - t < 0.45
+    assert [m["content"] for m in sent[-1]] == ["result a", "result b", "result c"]

@@ -415,13 +415,24 @@ def _first_line(e: object) -> str:
     return str(e).strip().splitlines()[0]
 
 
+_brave_gate = asyncio.Lock()
+_brave_last = [0.0]
+
+
 async def _one(name: str, client: httpx.AsyncClient, query: str, count: int, cfg, key: str,
                freshness: str) -> list[Result]:
     """One provider's results; SearchError (with why) when it can't be asked."""
     if name == "brave":
         if not key:
             raise SearchError(f"no key (set ${cfg.brave_api_key_env} or search.brave_api_key)")
-        return await _brave_api(client, query, count, key, freshness)
+        async with _brave_gate:  # its API allows a request a second (side-by-side rounds, 3.8)
+            wait = _brave_last[0] + 1.05 - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            try:
+                return await _brave_api(client, query, count, key, freshness)
+            finally:
+                _brave_last[0] = time.monotonic()
     if name == "searxng":
         base = cfg.searxng_url
         if not base and searxng.python() is not None:

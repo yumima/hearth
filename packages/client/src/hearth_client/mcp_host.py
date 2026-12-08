@@ -46,6 +46,7 @@ class _Tool:
     schema: dict
     qualified: str          # OpenAI tool name exposed to the model: <server>__<tool>
     auto_approve: list[str]
+    read_only: bool = False  # the server says it changes nothing (MCP's readOnlyHint): may run beside others
 
 
 def _sanitize(s: str) -> str:
@@ -85,7 +86,8 @@ class MCPHost:
                     self._tools[q] = _Tool(
                         server=name, name=t.name, description=t.description or "",
                         schema=t.inputSchema or {"type": "object"},
-                        qualified=q, auto_approve=list(sc.auto_approve))
+                        qualified=q, auto_approve=list(sc.auto_approve),
+                        read_only=bool(getattr(getattr(t, "annotations", None), "readOnlyHint", False)))
             except Exception as e:  # a bad server must not sink the rest
                 self.errors[name] = str(e)
 
@@ -96,6 +98,10 @@ class MCPHost:
             pass
         self._sessions.clear()
         self._tools.clear()
+
+    def read_only(self, qualified: str) -> bool:
+        t = self._tools.get(qualified)
+        return bool(t and t.read_only)
 
     def has_tools(self) -> bool:
         return bool(self._tools)

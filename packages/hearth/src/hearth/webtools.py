@@ -213,7 +213,26 @@ def _format_results(results: list[websearch.Result], query: str, sources: Source
     return "\n".join(lines)
 
 
-async def dispatch(name: str, args: dict, cfg, sources: Sources | None = None) -> str:
+async def prefetch(name: str, args: dict, cfg, memo: dict) -> None:
+    """The network half of a call, run beside the others of its round (3.8):
+    a search lands in websearch's cache, a page in `memo`; dispatch then
+    formats and numbers them in the order they were called."""
+    try:
+        if name == "web_search":
+            count = min(10, max(1, int(args.get("count") or cfg.max_results)))
+            key = ("search", str(args.get("query") or ""), count, str(args.get("freshness") or ""))
+            try:
+                memo[key] = await websearch.search(key[1], cfg, count, key[3])
+            except websearch.SearchError as e:  # remembered: not asked again at once
+                memo[key] = e
+        elif name == "web_fetch":
+            key = (str(args.get("url") or ""), int(args.get("max_chars") or 0))
+            memo[key] = await websearch.fetch(key[0], cfg, key[1])
+    except Exception as e:  # noqa: BLE001 (dispatch runs it again, and says what went wrong)
+        _log.warning("prefetch of %s failed: %s: %s", name, type(e).__name__, e)
+
+
+async def dispatch(name: str, args: dict, cfg, sources: Sources | None = None, memo: dict | None = None) -> str:
     """Execute one engine tool and return the text the model will read.
 
     Errors come back as text rather than exceptions: a model that is told
@@ -223,14 +242,16 @@ async def dispatch(name: str, args: dict, cfg, sources: Sources | None = None) -
     try:
         if name == "web_search":
             count = min(10, max(1, int(args.get("count") or cfg.max_results)))
-            results = await websearch.search(
-                str(args.get("query") or ""), cfg, count,
-                str(args.get("freshness") or ""))
+            key = ("search", str(args.get("query") or ""), count, str(args.get("freshness") or ""))
+            got = (memo or {}).pop(key, None)
+            if isinstance(got, websearch.SearchError):
+                raise got
+            results = got if got is not None else await websearch.search(key[1], cfg, count, key[3])
             return (fence(_format_results(results, str(args.get("query") or ""), sources), "web_search")
                     + "\nCall web_fetch on a URL above to read the full page.")
         if name == "web_fetch":
-            r = await websearch.fetch(str(args.get("url") or ""), cfg,
-                                      int(args.get("max_chars") or 0))
+            key = (str(args.get("url") or ""), int(args.get("max_chars") or 0))
+            r = (memo or {}).pop(key, None) or await websearch.fetch(key[0], cfg, key[1])
             if "error" in r:
                 return f"web_fetch error: {r['error']}"
             sources = sources or Sources()

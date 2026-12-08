@@ -1099,12 +1099,20 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                 else:
                     messages[-1] = {**last, "content": str(last.get("content") or "") + note}
             try:
-                for _round in range(MAX_TOOL_ROUNDS):
+                for _round in range(MAX_TOOL_ROUNDS + 1):
+                    final = _round == MAX_TOOL_ROUNDS  # (3.8) the rounds are spent: one more, without tools
                     req = {**base, "messages": messages, "stream": True}
                     if numbered and base.get("web_search"):
                         req["hearth_sources"] = numbered
                     if tools:
                         req["tools"] = tools
+                    if final:  # tools still declared (the history has calls), none to be called
+                        yield _tool_frame("note", "", "", {"content": f"{MAX_TOOL_ROUNDS} tool rounds: answering now"})
+                        req["messages"] = [*messages, {"role": "user", "content":
+                                           "(hearth: no more tools this turn. Answer now from what you have, "
+                                           "and say what is still missing.)"}]
+                        req["tool_choice"] = "none"
+                        req.pop("web_search", None)
                     content = ""
                     tcs: dict[int, dict] = {}
                     # Pass the pooled client to the real streamer; a monkeypatched
@@ -1164,20 +1172,32 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                         return
 
                     calls = _finalize_tool_calls(tcs)
-                    if not calls:
+                    if final and calls and not content.strip():  # called anyway, said nothing
+                        yield _content_frame("I ran out of tool rounds before I could finish; ask me to go on.")
+                    if not calls or final:
                         break  # the final answer was streamed above
 
                     messages.append({"role": "assistant", "content": content or None, "tool_calls": calls})
+                    h = app.state.host  # read fresh — a concurrent reload may have swapped it
+                    todo = []
                     for call in calls:
                         name = (call.get("function") or {}).get("name", "")
-                        try:
-                            args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                        except ValueError:
-                            args = {}
+                        args, bad = _call_args((call.get("function") or {}).get("arguments"))
                         cid = call.get("id", "")
+                        todo.append((cid, name, args, bad))
                         yield _tool_frame("call", cid, name, {"arguments": args})
-                        h = app.state.host  # read fresh — a concurrent reload may have swapped it
-                        res = await h.call(name, args) if h else {"ok": False, "content": "MCP host unavailable"}
+                    # several calls that change nothing (searches, reads): side by side (3.8)
+                    together = (h is not None and len(todo) > 1
+                                and all(not bad and h.read_only(name) for _, name, _, bad in todo))
+                    ran = (await asyncio.gather(*(h.call(name, args) for _, name, args, _ in todo))
+                           if together else None)
+                    for i, (cid, name, args, bad) in enumerate(todo):
+                        if ran is not None:
+                            res = ran[i]
+                        elif bad:
+                            res = {"ok": False, "content": bad}
+                        else:
+                            res = await h.call(name, args) if h else {"ok": False, "content": "MCP host unavailable"}
                         yield _tool_frame("result", cid, name, res)  # full result (inline images) → UI
                         tool_content = res.get("content", "")
                         # A generated image returns as a ~2 MB data: URL — render it for the
@@ -1192,8 +1212,6 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                         elif res.get("ok"):  # files, pages, notes: written by others, marked as data
                             tool_content = _fence(str(tool_content), name)  # (hearth's own refusals aren't)
                         messages.append({"role": "tool", "tool_call_id": cid, "content": tool_content})
-                else:
-                    yield _tool_frame("note", "", "", {"content": f"stopped after {MAX_TOOL_ROUNDS} tool rounds"})
                 if trail:
                     yield f"data: {json.dumps({'hearth_history': {'steps': trail}})}\n\n".encode()
                 yield b"data: [DONE]\n\n"
@@ -1267,6 +1285,32 @@ def _content_frame(text: str) -> bytes:
 
 def _reasoning_frame(text: str) -> bytes:
     return f"data: {json.dumps({'choices': [{'delta': {'reasoning': text}}]})}\n\n".encode("utf-8")
+
+
+def _call_args(raw) -> tuple[dict, str | None]:
+    """A call's arguments, as the engine's loop reads them (3.8): a dict, or
+    JSON for one, repaired where a small model commonly slips (a code fence
+    around it, a trailing comma, text before or after); else the reason it
+    can't be run, which goes back to the model so it can call again."""
+    if isinstance(raw, dict):
+        return raw, None
+    text = str(raw or "").strip() or "{}"
+    tries = [text, re.sub(r"^```(?:json)?\s*|\s*```$", "", text)]
+    if "{" in text and "}" in text:
+        tries.append(text[text.index("{"): text.rindex("}") + 1])
+    for t in list(tries):
+        tries.append(re.sub(r",\s*([}\]])", r"\1", t))
+    for t in tries:
+        try:
+            got = json.loads(t)
+        except ValueError:
+            continue
+        if got is None or got == []:  # "null": no arguments
+            return {}, None
+        if isinstance(got, dict):
+            return got, None
+    return {}, (f"not run: the arguments are not a JSON object ({text[:200]!r}). "
+                "Call it again with valid JSON arguments.")
 
 
 AUTO_SECONDS = 8.0
