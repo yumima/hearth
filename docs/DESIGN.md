@@ -360,7 +360,7 @@ Two tuning results are already measured.
 
 **num_batch 2048 triples prompt reading**, from 328 to 1,066 tok/s, and directly cuts the cost of every cache miss. A 60K re-prefill drops from about 3 minutes to under 1. It needs a VRAM check with the vision buffer.
 
-**MTP depth must be one fixed value**, because a change reloads the model. Depth 1 is best for code (49.4 tok/s) but slows prose (43.6). Depth 0 favours prose (48.6). Ollama's default depth of 4 is about a third slower. Since the coding agent dominates long sessions, depth 1 is the provisional pick. It contradicts the matrix's advice that MTP gives little benefit when experts spill to CPU, so it must be confirmed on the laptop.
+**MTP depth must be one fixed value**, because a change reloads the model. M0.11 measured it on this laptop (1.17): depth 0 gave 43-46 tok/s against 37-43 at depth 1 over three trials each, so MTP is off. Experts spilling to CPU make checking the draft tokens cost more than they save, as the matrix predicted. Ollama's default depth of 4 is about a third slower still. Revisit only with new draft weights or a different split; see 1.17.
 
 ### One-GPU scheduling and the RAM budget
 
