@@ -205,7 +205,7 @@ def test_the_web_is_asked_about(tmp_path, monkeypatch):
     """An address is a way out for what was read."""
     went = []
 
-    async def dispatch(name, args, cfg):
+    async def dispatch(name, args, cfg, sources=None):
         went.append((name, args.get("url")))
         return "page"
 
@@ -306,7 +306,7 @@ def test_a_request_that_failed_is_not_asked_twice(tmp_path, monkeypatch):
 def test_always_for_one_address_is_not_for_one_without_a_scheme(tmp_path, monkeypatch):
     went = []
 
-    async def dispatch(name, args, cfg):
+    async def dispatch(name, args, cfg, sources=None):
         went.append(args["url"])
         return "page"
 

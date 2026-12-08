@@ -147,6 +147,8 @@ async def chat_completions(request: Request):
     # `web_search` is likewise a hearth extension: only a request that says
     # True gets the engine's web tools (see SearchConfig).
     want_search = payload.pop("web_search", None) is True
+    known = payload.pop("hearth_sources", None)  # a client's numbers so far (its own tool rounds between ours)
+    known = known if isinstance(known, list) else None
 
     # A configured per-role context window also needs the native path — see
     # OllamaBackend._to_native. Both extensions land on the same route.
@@ -188,7 +190,8 @@ async def chat_completions(request: Request):
     if search_on:
         payload["tools"] = list(payload.get("tools") or []) + webtools.tool_specs(scfg)
         payload["messages"] = _with_preamble(payload.get("messages") or [],
-                                             webtools.system_preamble(scfg))
+                                             webtools.system_preamble(
+                                                 scfg, bool(payload.get("stream")) and scfg.progress != "off"))
         # Size a fetched page against the context that actually exists. Ollama
         # answers an over-long request by silently discarding the oldest
         # messages — the system prompt and the user's question — so a 20k-char
@@ -203,8 +206,11 @@ async def chat_completions(request: Request):
     # All the tool results of one answer together get a share of the window too
     # (each page alone is held to fetch_max_chars above): six pages of 20k
     # characters would otherwise push the question out of an 32k-token window.
+    # numbered across the conversation: what earlier turns and rounds found keeps its number (3.2)
+    sources = webtools.Sources.from_messages(payload.get("messages") or [], known)
+
     async def _run(name: str, args: dict) -> str:
-        return await webtools.dispatch(name, args, scfg)
+        return await webtools.dispatch(name, args, scfg, sources)
 
     _dispatch = toolloop.budgeted(_run, int((ctx or ollama_supervisor.effective_default_context())
                                             * _CHARS_PER_TOKEN * _TOOL_TOTAL_SHARE))

@@ -14,6 +14,7 @@ import atexit
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import socket
@@ -28,7 +29,7 @@ import httpx
 from . import __version__
 
 from . import config as cfgmod
-from . import catalog, hardware, ollama_supervisor, paths, procs
+from . import catalog, hardware, ollama_supervisor, paths, procs, toolloop
 from .background import gateway_identity as _gateway_identity
 from .term import ask
 from .code_agent import MODES
@@ -1629,9 +1630,10 @@ def _chat_mode(args: argparse.Namespace) -> int:
         if user == "/save" or user.startswith("/save "):
             path = user[len("/save"):].strip() or "hearth-chat.md"
             try:
-                body = "\n".join(f"### {h['role']}\n\n{h['content']}\n" for h in history)
+                kept = [h for h in history if h["role"] in ("system", "user", "assistant") and h.get("content")]
+                body = "\n".join(f"### {h['role']}\n\n{h['content']}\n" for h in kept)
                 Path(path).write_text(body, encoding="utf-8")
-                print(f"{dim}(saved {len(history)} messages → {path}){reset}")
+                print(f"{dim}(saved {len(kept)} messages → {path}){reset}")
             except OSError as e:
                 print(f"{dim}(save failed: {e}){reset}")
             continue
@@ -1656,6 +1658,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
 
         history.append({"role": "user", "content": user})
         reply = ""
+        steps: list[dict] = []  # the engine's searches and fetches this turn, condensed (3.1)
+        found: dict[int, dict] = {}  # its numbered sources (3.2)
+        asked: dict[str, dict] = {}
         err = None
         answered = False        # have we printed any answer content yet?
         think_start = None      # monotonic clock when the first reasoning token arrived
@@ -1712,6 +1717,18 @@ def _chat_mode(args: argparse.Namespace) -> int:
                     if not choices:
                         continue
                     delta = choices[0].get("delta", {})
+                    ht = delta.get("hearth_tool")
+                    if isinstance(ht, dict) and ht.get("name"):
+                        if ht.get("phase") == "call":
+                            asked[str(ht.get("id"))] = ht.get("arguments") or {}
+                        if ht.get("phase") == "result":
+                            for src in ht.get("sources") or []:
+                                if isinstance(src, dict) and isinstance(src.get("n"), int):
+                                    found.setdefault(src["n"], src)
+                        if ht.get("phase") == "result" and len(steps) < toolloop.STEPS_MAX:
+                            got = ht.get("condensed") or ht.get("content") or ""
+                            steps.append({"name": ht["name"], "args": asked.get(str(ht.get("id")), {}),
+                                          "result": got if ht.get("ok", True) else f"(failed) {got}"})
                     content = delta.get("content") or ""
                     # Reasoning models (Qwen3, …) stream their chain of thought
                     # in a separate `reasoning` field with empty `content` — if
@@ -1762,6 +1779,10 @@ def _chat_mode(args: argparse.Namespace) -> int:
         # nor bleeds colour into the next prompt.
         if answered:
             print()
+            cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", reply)} & set(found))
+            for n in cited:  # what the answer cites, where it can be read (from the web: no control characters)
+                title, url = (re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(found[n].get(k) or "")) for k in ("title", "url"))
+                print(f"{dim}  [{n}] {title} — {url}{reset}")
         elif think_start is not None:
             sys.stdout.write(f"{reset}\n" if show_think else "\r\033[K")
             sys.stdout.flush()
@@ -1769,6 +1790,16 @@ def _chat_mode(args: argparse.Namespace) -> int:
             print(f"{dim}[engine error: {err}]{reset}", file=sys.stderr)
             history.pop()  # drop the user turn that failed
         elif reply:
+            from .webtools import fence
+            n = len(history)
+            if steps:  # what it found stays, so a later question can use the same sources (3.1)
+                calls = [{"id": f"h{n}-{i}", "type": "function",
+                          "function": {"name": s["name"], "arguments": json.dumps(s["args"])}}
+                         for i, s in enumerate(steps)]
+                history.append({"role": "assistant", "content": None, "tool_calls": calls})
+                history += [{"role": "tool", "tool_call_id": c["id"], "name": s["name"],
+                             "content": fence(s["result"], f"{s['name']} {s['args'].get('url') or s['args'].get('query') or ''}".strip())}
+                            for c, s in zip(calls, steps)]
             history.append({"role": "assistant", "content": reply})
         else:
             history.pop()  # no content — don't pollute history with an empty turn

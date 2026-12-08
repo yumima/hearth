@@ -333,8 +333,27 @@ def _summarize(name: str, result: str) -> str:
     return f"{len(result)} chars"
 
 
+CONDENSED_CHARS = 1500  # what a tool's result keeps in a chat's history (3.1)
+STEPS_MAX = 8  # and how many of a turn's steps
+
+
+def failed(result: str) -> bool:
+    """A tool result that is a refusal or a failure, not something found."""
+    return result.startswith(("web_search failed", "web_fetch error", "unknown tool", "invalid arguments",
+                              "ERROR")) or ": not run. " in result[:80]
+
+
+def condense(result: str, limit: int = CONDENSED_CHARS) -> str:
+    """A tool's result as a chat keeps it for later turns: without the data marks
+    (they are put back when it is sent again), the start of it, and its length."""
+    base = result.split("\nCall web_fetch on a URL above")[0]
+    inside = webtools.unfence(base)
+    text = (inside[2] if inside else base).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + f"\n[… {len(text)} chars in all]"
+
+
 def _progress(cid: str, created: int, model: str, mode: str, phase: str,
-              call_id: str, name: str, args: dict, summary: str = "") -> bytes | None:
+              call_id: str, name: str, args: dict, summary: str = "", full: str = "") -> bytes | None:
     """A frame announcing an engine tool call starting or finishing.
 
     The structured ``hearth_tool`` object is what a UI renders as a tool card
@@ -347,7 +366,8 @@ def _progress(cid: str, created: int, model: str, mode: str, phase: str,
         return None
     delta: dict = {"hearth_tool": {"phase": phase, "id": call_id, "name": name,
                                    **({"arguments": args} if phase == "call"
-                                      else {"ok": True, "content": summary})}}
+                                      else {"ok": not failed(full), "content": summary, "condensed": condense(full),
+                                            "sources": webtools.listed(full)})}}
     if phase == "call":
         delta["content" if mode == "content" else "reasoning"] = f"🔎 {_label(name, args)}…\n"
     return _frame(cid, created, model, delta)
@@ -471,7 +491,7 @@ async def stream_with_tools(
                 yield frame
             result = bad or await dispatch(name, args)
             frame = _progress(cid, created, model, progress, "result", c["id"], name, args,
-                              _summarize(name, result))
+                              _summarize(name, result), result)
             if frame:
                 yield frame
             messages.append({"role": "tool", "tool_call_id": c["id"],

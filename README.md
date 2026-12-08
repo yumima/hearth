@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`dc095c6`](https://github.com/yumima/hearth/commit/dc095c6) agent: effort levels and best of N by the tests; retries and hints (2.14, 2.15)
 - [`c68c8b7`](https://github.com/yumima/hearth/commit/c68c8b7) agent: summaries, test runs, helpers, sandbox, background jobs, hooks (2.2-2.13)
 - [`ebe1655`](https://github.com/yumima/hearth/commit/ebe1655) site: one header row: the projects, hearth's name, its links
 - [`074dfd7`](https://github.com/yumima/hearth/commit/074dfd7) site: the stylesheet's hash in its link, put in at the build

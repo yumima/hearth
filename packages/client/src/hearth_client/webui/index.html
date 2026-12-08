@@ -160,6 +160,14 @@
   .corr .ico { color: var(--ok); margin-top: 3px; width: 16px; height: 16px; }
   /* thinking + tool activity */
   .think { margin: 0 0 12px; }
+  a.cite { display: inline-block; min-width: 1.3em; padding: 0 .3em; margin: 0 1px; border-radius: 6px; font-size: .72em;
+    line-height: 1.5; vertical-align: super; text-align: center; text-decoration: none; background: var(--chip, rgba(127,127,127,.18)); color: inherit; }
+  a.cite:hover { background: var(--accent, #c96); color: #fff; }
+  details.sources { margin: 8px 0 4px; font-size: .9em; }
+  details.sources summary { cursor: pointer; opacity: .75; }
+  details.sources ol { margin: 6px 0 0; padding-left: 1.6em; }
+  details.sources li { margin: 2px 0; overflow-wrap: anywhere; }
+  details.sources .host { opacity: .6; }
   .think summary { cursor: pointer; list-style: none; font-size: 13.5px; color: var(--text-dim); display: inline-flex;
     align-items: center; gap: 6px; user-select: none; }
   .think summary::-webkit-details-marker { display: none; }
@@ -900,6 +908,42 @@ function renderTool(wrap, ev){
 function nearBottom(m){ return m.scrollHeight - m.scrollTop - m.clientHeight < 120; }
 function scrollDown(force){ const m = $("scroller"); if (force || nearBottom(m)) m.scrollTop = m.scrollHeight; }
 function plainText(md){ return md.replace(/\{\{([^{}]+)\}\}/g, "$1").replace(/^\s*✏\uFE0F?\s*/gm, ""); }
+// Numbered citations (3.2): [n] in an answer becomes a link to its source, and the
+// sources it cites are listed under it.
+function showSources(wrap, sources){
+  if (!Array.isArray(sources) || !sources.length || wrap.querySelector("details.sources")) return;
+  const ok = sources.filter(s => s && Number.isInteger(s.n) && /^https?:\/\//i.test(s.url || ""));
+  const byN = new Map(ok.map(s => [s.n, s]));
+  const content = wrap.querySelector(".content"); if (!content) return;
+  const cited = new Set(), nodes = [];
+  const walk = document.createTreeWalker(content, NodeFilter.SHOW_TEXT,
+    { acceptNode: n => n.parentElement && n.parentElement.closest("code,pre,a") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const t of nodes) {
+    const text = t.nodeValue; if (!/\[\d+\]/.test(text)) continue;
+    const frag = document.createDocumentFragment(); let last = 0;
+    text.replace(/\[(\d+)\]/g, (m, d, off) => {
+      const s = byN.get(+d); if (!s || (off > 0 && /\w/.test(text[off - 1]))) return m;  // not arr[2]
+      frag.append(text.slice(last, off));
+      const a = document.createElement("a"); a.className = "cite"; a.href = s.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.textContent = d; a.title = s.title || s.url; frag.append(a); last = off + m.length; cited.add(+d); return m;
+    });
+    if (last) { frag.append(text.slice(last)); t.replaceWith(frag); }
+  }
+  const list = ok.filter(s => !cited.size || cited.has(s.n)).sort((a, b) => a.n - b.n);
+  if (!list.length) return;
+  const det = document.createElement("details"); det.className = "sources";
+  const sum = document.createElement("summary"); sum.textContent = `Sources · ${list.length}`;
+  const ol = document.createElement("ol"); det.append(sum, ol);
+  for (const s of list) {
+    const li = document.createElement("li"); li.value = s.n;
+    const a = document.createElement("a"); a.href = s.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = s.title || s.url;
+    const host = document.createElement("span"); host.className = "host";
+    try { host.textContent = " — " + new URL(s.url).hostname; } catch {}
+    li.append(a, host); ol.append(li);
+  }
+  content.after(det);
+}
 function addActions(wrap, text){
   if (wrap.querySelector(".actions")) return;
   const bar = document.createElement("div"); bar.className = "actions";
@@ -1229,7 +1273,7 @@ function renderHistory(){
       const w = addBubble("assistant");
       const txt = typeof m.content === "string" ? m.content : "";
       setContent(w, txt, false);
-      if (txt) addActions(w, txt);
+      if (txt) { showSources(w, m.sources); addActions(w, txt); }
     }
   }
   setFresh(history.length === 0);
@@ -1513,7 +1557,8 @@ async function _streamTurn(userContent, displayText, atts, opts){
   setContent(wrap, "", true); setThinking(wrap, "", deepThink); scrollDown(true);
   // The window's server holds the history to the model's context (in tokens)
   // and says when it left earlier messages out (hearth_note below).
-  const msgs = history.map(m => ({ role: m.role, content: m.content }));
+  const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
+  let steps = null; const sources = []; const seenN = new Set();
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
   setSending(true); controller = new AbortController();
@@ -1535,7 +1580,12 @@ async function _streamTurn(userContent, displayText, atts, opts){
         if (payload === "[DONE]") return true;
         let obj; try { obj = JSON.parse(payload); } catch { return false; }
         if (obj.error) { err = (obj.error && obj.error.message) || String(obj.error); return true; }
-        if (obj.client_tool) { renderTool(wrap, obj.client_tool); scrollDown(); return false; }
+        if (obj.client_tool) {
+          const ct = obj.client_tool;
+          if (ct.phase === "result" && Array.isArray(ct.sources)) for (const s of ct.sources) if (s && !seenN.has(s.n)) { seenN.add(s.n); sources.push(s); }
+          renderTool(wrap, ct); scrollDown(); return false;
+        }
+        if (obj.hearth_history) { if (Array.isArray(obj.hearth_history.steps)) steps = obj.hearth_history.steps; return false; }
         if (obj.hearth_note) {
           if (obj.hearth_note.trimmed && !trimNoteShown) { trimNoteShown = true; sysMsg("Earlier messages are left out to fit the model's context — the full chat is still saved."); }
           return false;
@@ -1579,7 +1629,10 @@ async function _streamTurn(userContent, displayText, atts, opts){
   setContent(wrap, answer, false);
   opts.onDelta && !aborted && opts.onDelta(answer, true);
   if (answer) {
-    history.push({ role: "assistant", content: answer }); addActions(wrap, answer);
+    const entry = { role: "assistant", content: answer };
+    if (steps) entry.steps = steps;
+    if (sources.length) entry.sources = sources;
+    history.push(entry); showSources(wrap, sources); addActions(wrap, answer);
     if (lesson) captureCorrections(answer);
   } else wrap.remove();              // interrupted before any words — keep the user's turn, drop the empty reply
   saveChat();

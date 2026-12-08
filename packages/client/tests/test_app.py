@@ -470,3 +470,85 @@ def test_an_engine_that_does_not_answer_is_asked_again(monkeypatch):
     for _ in range(2):
         TestClient(app, base_url="http://localhost").post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
     assert len(calls) == 2  # a failure isn't kept
+
+
+# ── what a turn did, kept in its history (3.1) ───────────────────────────────
+
+def test_a_turn_s_steps_come_back_and_go_back_to_the_model_as_they_were(monkeypatch):
+    import json
+
+    from hearth_client import app as appmod
+
+    frames = [
+        {"choices": [{"delta": {"hearth_tool": {"phase": "call", "id": "c1", "name": "web_search",
+                                                "arguments": {"query": "debian release"}}}}]},
+        {"choices": [{"delta": {"hearth_tool": {"phase": "result", "id": "c1", "name": "web_search", "ok": True,
+                                                "content": "5 results",
+                                                "condensed": "1. Debian 13 released — https://debian.org/news"}}}]},
+        {"choices": [{"delta": {"content": "Debian 13 [1]."}}]},
+    ]
+    sent = []
+
+    async def fake_stream(prov, req, client=None):
+        sent.append(req)
+        for f in frames:
+            yield json.dumps(f)
+
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    c = _client()
+    with c.stream("POST", "/api/chat", json={"model": "primary_chat",
+                                             "messages": [{"role": "user", "content": "debian?"}]}) as r:
+        body = b"".join(r.iter_bytes()).decode()
+    steps = next(json.loads(ln[5:])["hearth_history"]["steps"] for ln in body.splitlines()
+                 if "hearth_history" in ln)
+    assert steps == [{"name": "web_search", "args": {"query": "debian release"},
+                      "result": "1. Debian 13 released — https://debian.org/news"}]
+
+    history = [{"role": "user", "content": "debian?"}, {"role": "assistant", "content": "Debian 13 [1].", "steps": steps},
+               {"role": "user", "content": "and its link?"}]
+    with c.stream("POST", "/api/chat", json={"model": "primary_chat", "messages": history}) as r:
+        b"".join(r.iter_bytes())
+    msgs = sent[-1]["messages"]
+    roles = [m["role"] for m in msgs if m["role"] != "system"]
+    assert roles == ["user", "assistant", "tool", "assistant", "user"]
+    call = next(m for m in msgs if m.get("tool_calls"))["tool_calls"][0]
+    tool = next(m for m in msgs if m["role"] == "tool")
+    assert call["function"]["name"] == "web_search" and tool["tool_call_id"] == call["id"]
+    assert "https://debian.org/news" in tool["content"] and tool["content"].startswith("<untrusted")
+    assert not any("steps" in m for m in msgs)
+
+    c.put("/api/chats/k1", json={"title": "t", "messages": history})  # kept with the chat
+    got = c.get("/api/chats/k1").json()["messages"]
+    assert got[1]["steps"] == steps and "steps" not in got[0]
+
+
+def test_steps_are_condensed_and_capped():
+    from hearth_client import prompts
+    long = prompts.condense("x" * 5000)
+    assert len(long) < 1600 and "5000 chars in all" in long
+    many = [{"role": "assistant", "content": "a", "steps": [{"name": f"t{i}", "result": "r"} for i in range(20)]}]
+    out = prompts.expand_steps(many, lambda t, s, tag=None: t)
+    assert len(out[0]["tool_calls"]) == prompts.STEPS_MAX
+
+
+def test_steps_sent_again_are_the_same_text_each_time_and_kept_clean():
+    from hearth_client import app as appmod, prompts
+    hist = [{"role": "assistant", "content": "a",
+             "steps": [{"name": "web_fetch", "args": {"url": "https://x.org"}, "result": "page"}]}]
+    one = prompts.expand_steps(hist, appmod._fence)
+    two = prompts.expand_steps(hist, appmod._fence)
+    assert one == two and 'from="web_fetch https://x.org"' in one[1]["content"]
+    note = "x" * 1500 + "\n[… 40000 chars in all]"
+    assert prompts.condense(note) == note                      # condensed already: its real size kept
+    assert appmod._as_text([{"type": "text", "text": "hi"}, {"type": "image", "data": "iVBOR"}]) == "hi\n[an image]"
+    assert prompts.clean_steps([{"name": "t", "result": "r" * 9000}, "junk", {"name": 5}])[0]["result"].endswith("9000 chars in all]")
+
+
+def test_an_answer_s_sources_are_kept_clean():
+    c = _client()
+    msgs = [{"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a [1]", "sources": [
+                {"n": 1, "title": "A", "url": "https://a.org"}, {"n": 2, "title": "bad", "url": "javascript:alert(1)"},
+                {"n": True, "url": "https://b.org"}]}]
+    c.put("/api/chats/s1", json={"title": "t", "messages": msgs})
+    assert c.get("/api/chats/s1").json()["messages"][1]["sources"] == [{"n": 1, "title": "A", "url": "https://a.org"}]

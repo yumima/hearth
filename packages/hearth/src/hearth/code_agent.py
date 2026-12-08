@@ -345,6 +345,7 @@ class CodeAgent:
         self.base = base.rstrip("/")
         self.model = model
         self._mode_note = ""
+        self._sources = webtools.Sources()
         self._hooks: hooks.Hooks | None = None
         self.jobs: dict[str, dict] = {}
         self._jobs_lock, self._closed = threading.Lock(), False
@@ -1183,7 +1184,7 @@ class CodeAgent:
         else:
             ok = self._approve(f"search the web: {args.get('query', '')}", always="search", always_is="search",
                                action="search", target=str(args.get("query", "")))
-        return asyncio.run(webtools.dispatch(name, args, self.search_cfg)) if ok else self._denied()
+        return asyncio.run(webtools.dispatch(name, args, self.search_cfg, self._sources)) if ok else self._denied()
 
     def _exec_tool(self, name: str, args: dict) -> str:
         handlers = {
@@ -1746,6 +1747,7 @@ class CodeAgent:
         self.messages.append({"role": "user", "content": content})
         req, pending = self.messages[-1], []
         self._request = req
+        self._sources = webtools.Sources.from_messages(self.messages)  # numbered on from earlier ones (3.2)
         self._edited = False  # (a change from an interrupted request was the user's to judge)
         final, verified, think, stops = "", 0, self.think, 0
         if self.mode == "plan":
