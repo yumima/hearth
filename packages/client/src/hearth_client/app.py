@@ -20,6 +20,7 @@ import hashlib
 import inspect
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -37,7 +38,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import __version__, prompts
 from . import config as cfgmod
-from . import tutor
+from . import projects, tutor
 
 MAX_TOOL_ROUNDS = 8
 _STOP = object()  # sentinel: tell the host runner to stop
@@ -249,6 +250,7 @@ def _open_chats_db() -> sqlite3.Connection:
     for col in ("steps", "sources"):  # 3.1, 3.2: schema 2
         if col not in have:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
+    projects.ensure_schema(con)  # 3.7: projects, conversations.project_id
     # Language tutor: student profile, spaced-repetition items, lesson history.
     tutor.ensure_schema(con)
     con.execute(f"PRAGMA user_version={_CHATS_SCHEMA_VERSION}")  # for future migrations
@@ -535,20 +537,20 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         def _read():
             return con.execute(
                 "SELECT c.id, c.title, c.updated, "
-                "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id) "
+                "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id "
                 "FROM conversations c ORDER BY c.updated DESC").fetchall()
 
         async with app.state.db_lock:
             rows = await asyncio.to_thread(_read)
         return JSONResponse({"chats": [
-            {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3]} for r in rows]})
+            {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3], "project": r[4]} for r in rows]})
 
     @app.get("/api/chats/{cid}")
     async def get_chat(cid: str) -> JSONResponse:
         con = _db()
 
         def _read():
-            c = con.execute("SELECT id, title FROM conversations WHERE id=?", (cid,)).fetchone()
+            c = con.execute("SELECT id, title, project_id FROM conversations WHERE id=?", (cid,)).fetchone()
             if not c:
                 return None, []
             msgs = con.execute(
@@ -573,7 +575,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                 except ValueError:
                     pass
             out.append(m)
-        return JSONResponse({"id": c[0], "title": c[1], "messages": out})
+        return JSONResponse({"id": c[0], "title": c[1], "project": c[2], "messages": out})
 
     @app.put("/api/chats/{cid}")
     async def put_chat(cid: str, request: Request) -> JSONResponse:
@@ -584,14 +586,21 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             messages = []
         now = time.time()
         con = _db()
+        pid = body.get("project") if isinstance(body.get("project"), str) else None
+        if pid is not None:
+            async with app.state.db_lock:
+                if not await asyncio.to_thread(projects.get, con, pid):
+                    return JSONResponse({"error": f"no project {pid}"}, status_code=404)
 
         def _write():
+            project = pid
             exists = con.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone()
             if exists:
-                con.execute("UPDATE conversations SET title=?, updated=? WHERE id=?", (title, now, cid))
+                con.execute("UPDATE conversations SET title=?, updated=?" + (", project_id=?" if "project" in body else "")
+                            + " WHERE id=?", (title, now, *((project,) if "project" in body else ()), cid))
             else:
-                con.execute("INSERT INTO conversations(id,title,created,updated) VALUES(?,?,?,?)",
-                            (cid, title, now, now))
+                con.execute("INSERT INTO conversations(id,title,created,updated,project_id) VALUES(?,?,?,?,?)",
+                            (cid, title, now, now, project))
             con.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             con.executemany(
                 "INSERT INTO messages(conv_id,seq,role,content,steps,sources) VALUES(?,?,?,?,?,?)",
@@ -617,6 +626,120 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         async with app.state.db_lock:
             await asyncio.to_thread(_write)
         return JSONResponse({"ok": True})
+
+    # ── projects (3.7) ────────────────────────────────────────────────────────
+    async def _pdb(fn, *args):
+        con = _db()
+        async with app.state.db_lock:
+            return await asyncio.to_thread(fn, con, *args)
+
+    project_locks: dict[str, asyncio.Lock] = {}
+
+    def _plock(pid: str) -> asyncio.Lock:
+        """One at a time in a project: uploads, re-indexing and deleting it."""
+        return project_locks.setdefault(pid, asyncio.Lock())
+
+    def _store_path(pid: str):
+        from .mcp_servers import rag
+        return rag._db_path(pid)
+
+    @app.get("/api/projects")
+    async def list_projects() -> JSONResponse:
+        return JSONResponse({"projects": await _pdb(projects.listing)})
+
+    @app.post("/api/projects")
+    async def create_project(request: Request) -> JSONResponse:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object, please"}, status_code=400)
+        folders, refused = projects.clean_folders(body.get("folders"))
+        p = await _pdb(projects.create, str(body.get("name") or ""), str(body.get("instructions") or ""), folders)
+        return JSONResponse({**p, "refused": refused})
+
+    @app.get("/api/projects/{pid}")
+    async def get_project(pid: str) -> JSONResponse:
+        p = await _pdb(projects.get, pid)
+        if not p:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        from .mcp_servers import rag
+        stats = await asyncio.to_thread(rag._do_stats, pid)
+        return JSONResponse({**p, "files": projects.files(pid), "index": stats})
+
+    @app.put("/api/projects/{pid}")
+    async def put_project(pid: str, request: Request) -> JSONResponse:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object, please"}, status_code=400)
+        folders, refused = projects.clean_folders(body["folders"]) if "folders" in body else (None, [])
+        p = await _pdb(projects.update, pid, body.get("name"), body.get("instructions"), folders)
+        if not p:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return JSONResponse({**p, "refused": refused})
+
+    @app.delete("/api/projects/{pid}")
+    async def delete_project(pid: str) -> JSONResponse:
+        if not projects.valid_id(pid):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        async with _plock(pid):
+            ok = await _pdb(projects.delete, pid, _store_path(pid))
+        project_locks.pop(pid, None)
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+    @app.post("/api/projects/{pid}/files")
+    async def add_project_file(pid: str, file: UploadFile = File(...)) -> JSONResponse:
+        p = await _pdb(projects.get, pid)
+        if not p:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        name = projects.safe_name(file.filename or "")
+        if not name:
+            return JSONResponse({"error": "that file name can't be kept"}, status_code=400)
+        data = await file.read(projects.MAX_FILE_BYTES + 1)
+        if len(data) > projects.MAX_FILE_BYTES:
+            return JSONResponse({"error": f"over {projects.MAX_FILE_BYTES // 1048576} MB"}, status_code=413)
+        from .mcp_servers import rag
+        async with _plock(pid):
+            p = await _pdb(projects.get, pid)  # (still there: it may have been deleted meanwhile)
+            if not p:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            d = projects.files_dir(pid)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / name).write_bytes(data)
+            try:
+                got = await asyncio.to_thread(rag._do_index, str(d / name), pid, projects.roots(p))
+            except Exception as e:  # noqa: BLE001 (no engine to embed with): kept, indexed later
+                got = {"error": f"kept, not indexed yet: {type(e).__name__}: {e}"}
+        return JSONResponse({"name": name, "bytes": len(data), "index": got})
+
+    @app.delete("/api/projects/{pid}/files/{name}")
+    async def remove_project_file(pid: str, name: str) -> JSONResponse:
+        p = await _pdb(projects.get, pid)
+        safe = projects.safe_name(name)
+        if not p or not safe or not (projects.files_dir(pid) / safe).is_file():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        f = projects.files_dir(pid) / safe
+        from .mcp_servers import rag
+        async with _plock(pid):
+            await asyncio.to_thread(rag._do_forget, str(f), pid)
+            f.unlink(missing_ok=True)
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/projects/{pid}/index")
+    async def index_project(pid: str) -> JSONResponse:
+        """Index the project's files and folders again (what changed only)."""
+        p = await _pdb(projects.get, pid)
+        if not p:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        from .mcp_servers import rag
+        out = {}
+        async with _plock(pid):
+            if not await _pdb(projects.get, pid):
+                return JSONResponse({"error": "not found"}, status_code=404)
+            for root in projects.roots(p):
+                try:
+                    out[str(root)] = await asyncio.to_thread(rag._do_index, str(root), pid, projects.roots(p))
+                except Exception as e:  # noqa: BLE001
+                    out[str(root)] = {"error": f"{type(e).__name__}: {e}"}
+        return JSONResponse({"indexed": out})
 
     # ── Language tutor: student model, spaced repetition, lesson history ───────
     async def _tdb(fn, *args):
@@ -917,7 +1040,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         prov = app.state.cfg.active()
         host = app.state.host
         messages = list(body.get("messages") or [])
-        base = {k: v for k, v in body.items() if k not in ("messages", "stream")}
+        base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project")}
+        project = await _pdb(projects.get, body["project"]) if isinstance(body.get("project"), str) else None
         # An image anywhere in the conversation forces a vision-capable model — a
         # text-only chat model can't read image_url parts. Route to the configured
         # vision model (hearth's `vision` role by default). Only for LOCAL providers
@@ -948,6 +1072,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         else:
             messages = [{k: v for k, v in m.items() if k != "steps"} for m in messages]
         messages = prompts.with_system(messages, app.state.cfg.system_prompt)
+        messages = projects.with_instructions(messages, project)  # (3.7)
         ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
         budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
         messages, dropped = prompts.fit(messages, budget)
@@ -959,6 +1084,20 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         async def gen():
             if dropped:
                 yield f"data: {json.dumps({'hearth_note': {'trimmed': dropped}})}\n\n".encode()
+            # (3.6; a project's own store: 3.7) never for a provider elsewhere: the files stay here
+            found = (await _auto_retrieve(app.state.cfg, messages, project)
+                     if prov.may_be_hearth() and not prov.api_key else None)
+            if found:
+                text, args = found
+                yield _tool_frame("call", "auto-rag", "rag__search", {"arguments": args})
+                yield _tool_frame("result", "auto-rag", "rag__search", {"ok": True, "content": text})
+                trail.append({"name": "rag__search", "args": args, "result": prompts.condense(text)})
+                last = messages[-1]
+                note = "\n\n" + _fence(text, "your files (looked up for this question)")
+                if isinstance(last.get("content"), list):
+                    messages[-1] = {**last, "content": [*last["content"], {"type": "text", "text": note}]}
+                else:
+                    messages[-1] = {**last, "content": str(last.get("content") or "") + note}
             try:
                 for _round in range(MAX_TOOL_ROUNDS):
                     req = {**base, "messages": messages, "stream": True}
@@ -1128,6 +1267,55 @@ def _content_frame(text: str) -> bytes:
 
 def _reasoning_frame(text: str) -> bytes:
     return f"data: {json.dumps({'choices': [{'delta': {'reasoning': text}}]})}\n\n".encode("utf-8")
+
+
+AUTO_SECONDS = 8.0
+_auto_running: set = set()  # the stores a look is running in
+
+
+def _auto_done(job, store) -> None:
+    _auto_running.discard(store)
+    if not job.cancelled():
+        job.exception()  # (seen: not logged as never retrieved)
+log = logging.getLogger("hearth_client")
+
+
+async def _auto_retrieve(cfg, messages: list[dict], project: dict | None = None) -> tuple[str, dict] | None:
+    """The passages of the user's indexed files that clearly bear on the
+    question (3.6), as the rag server's search would show them, and its
+    arguments; None for most questions, and whenever it can't be done quickly.
+    In a project, always, and in the project's own files (3.7)."""
+    rag_cfg = (cfg.mcp_servers or {}).get("rag")
+    store = project["id"] if project else None
+    if not messages or messages[-1].get("role") != "user" or store in _auto_running:
+        return None  # (one look at a time in each store: a slow one isn't joined by more)
+    if project is None and (not cfg.auto_retrieve or rag_cfg is None):
+        return None
+    env = getattr(rag_cfg, "env", None) or {}
+    if project is None and any(k.startswith("HEARTH_CLIENT_EMBED") or k == "HEARTH_CLIENT_RERANK_URL" for k in env):
+        return None  # the rag server embeds another way than this process would: its own search only
+    # (a project's index is made here, the way this process embeds: always looked in)
+    c = messages[-1].get("content")
+    q = c if isinstance(c, str) else " ".join(p.get("text", "") for p in c or [] if isinstance(p, dict)
+                                               and p.get("type") == "text")
+    q = q.strip()[:2000]
+    if not q:
+        return None
+    try:
+        from .mcp_servers import rag
+        roots = projects.roots(project) if project is not None else env.get("HEARTH_RAG_ROOTS")
+        _auto_running.add(store)
+        job = asyncio.ensure_future(asyncio.to_thread(rag.auto, q, roots, store))
+        job.add_done_callback(lambda j: _auto_done(j, store))
+        hits = await asyncio.wait_for(asyncio.shield(job), AUTO_SECONDS)
+    except Exception as e:  # noqa: BLE001 (no index, no engine, too slow): the chat goes on without
+        log.info("auto-retrieval skipped: %s: %s", type(e).__name__, e)
+        return None
+    if not hits:
+        return None
+    # [F1]…: the user's files, apart from the web's numbered sources ([1]…)
+    text = "\n\n".join(f"[F{i + 1}] {h['source']} (chunk {h['chunk']})\n{h['text']}" for i, h in enumerate(hits))
+    return text, {"query": q[:300], "k": len(hits)}
 
 
 def _tool_frame(phase: str, cid: str, name: str, payload: dict) -> bytes:

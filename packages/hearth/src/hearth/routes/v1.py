@@ -24,7 +24,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from .. import catalog, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, speech_text, toolloop, tts, webtools
+from .. import (catalog, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, rerank, speech_text, toolloop, tts,
+               webtools)
 from ..config import ROLE_NAMES, Config
 from ..provision import WHISPER_SIZE, whisper_model, whisper_present
 
@@ -252,6 +253,41 @@ async def chat_completions(request: Request):
         return Response(status_code=499)
     except Exception as e:
         return _err(502, f"backend error: {e}", "backend_error")
+
+
+@router.post("/rerank")
+async def rerank_route(request: Request):
+    """How well each document answers the query (3.5), on the CPU: {query,
+    documents, top_n?} -> {results: [{index, relevance_score}]}, best first (the
+    shape Cohere's and Jina's rerank APIs use). 503 when no reranker is installed."""
+    try:
+        payload = await request.json()
+    except ValueError:
+        return _err(400, "body is not JSON")
+    if not isinstance(payload, dict):
+        return _err(400, "body must be a JSON object")
+    query, docs = payload.get("query"), payload.get("documents")
+    if not isinstance(query, str) or not isinstance(docs, list):
+        return _err(400, "query (a string) and documents (a list) are required")
+    texts = [d if isinstance(d, str) else str((d or {}).get("text") or "") if isinstance(d, dict) else "" for d in docs]
+    if len(texts) > 200:
+        return _err(400, "at most 200 documents")
+    if not rerank.installed():
+        return _err(503, f"no reranker installed (the `rerank` extra, and model.onnx and tokenizer.json "
+                         f"in {rerank.model_dir()})", "unavailable")
+    if not texts:
+        return JSONResponse({"model": "reranker", "results": []})
+    try:
+        scores = await asyncio.to_thread(rerank.get().score, query, texts)
+    except Exception as e:  # noqa: BLE001 (a model that won't load or run): said, not a 500
+        logging.getLogger("hearth.rerank").warning("rerank failed: %s: %s", type(e).__name__, e)
+        return _err(503, f"reranker failed: {type(e).__name__}: {e}", "unavailable")
+    order = sorted(range(len(scores)), key=lambda i: -scores[i])
+    top = payload.get("top_n")
+    if isinstance(top, int) and not isinstance(top, bool) and top > 0:
+        order = order[:top]
+    return JSONResponse({"model": "reranker",
+                         "results": [{"index": i, "relevance_score": round(scores[i], 6)} for i in order]})
 
 
 @router.post("/embeddings")

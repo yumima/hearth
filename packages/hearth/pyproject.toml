@@ -34,6 +34,13 @@ tts = [
     # and fetches the model files.
     "kokoro-onnx>=0.4,<0.5",
 ]
+rerank = [
+    # 3.5: a cross-encoder on the CPU for /v1/rerank (its model is put in
+    # <data>/models/reranker/ separately).
+    "onnxruntime>=1.18",   # MIT
+    "tokenizers>=0.19",    # Apache-2.0
+    "numpy>=1.26",         # BSD-3-Clause
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
