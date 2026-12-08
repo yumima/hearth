@@ -515,3 +515,41 @@ def test_a_request_needing_what_the_runtime_lacks_is_refused_and_slots_kept_only
     client, backend = _client(FakeBackend(caps=Capabilities(chat=True, tools=True, slots=2)))
     client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": msgs, "slot": 1})
     assert backend.last_payload.get("slot") == 1
+
+
+def test_stt_is_greedy_and_a_partial_is_skipped_while_busy(monkeypatch):
+    from hearth.routes import v1
+    seen = []
+
+    class _Seg:
+        text = " hello there"
+
+    class _Model:
+        def transcribe(self, path, **kw):
+            seen.append(kw)
+            return iter([_Seg()]), None
+
+    monkeypatch.setattr(v1, "_get_whisper", lambda size: _Model())
+    monkeypatch.delenv("HEARTH_WHISPER_BEAM", raising=False)
+    client, _ = _client()
+    files = {"file": ("a.wav", b"RIFF0000WAVE", "audio/wav")}
+    r = client.post("/v1/audio/transcriptions", files=files, data={"model": "base"})
+    assert r.json() == {"text": "hello there"} and seen[-1]["beam_size"] == 1 and seen[-1]["vad_filter"]
+    r = client.post("/v1/audio/transcriptions", files=files, data={"model": "base", "partial": "1"})
+    assert r.json() == {"text": "hello there"} and seen[-1]["beam_size"] == 1
+    monkeypatch.setenv("HEARTH_WHISPER_BEAM", "greedy")  # (not a number: the default, not a crash)
+    assert v1._whisper_beam() == 1
+    monkeypatch.setenv("HEARTH_WHISPER_BEAM", "5")
+    assert v1._whisper_beam() == 5
+    v1._finals_waiting[0] += 1
+    try:
+        r = client.post("/v1/audio/transcriptions", files=files, data={"model": "base", "partial": "1"})
+        assert r.json() == {"text": None, "busy": True}  # (a final waits: partials give way)
+    finally:
+        v1._finals_waiting[0] -= 1
+    assert v1._whisper_busy.acquire(blocking=False)
+    try:
+        r = client.post("/v1/audio/transcriptions", files=files, data={"model": "base", "partial": "1"})
+        assert r.json() == {"text": None, "busy": True}
+    finally:
+        v1._whisper_busy.release()

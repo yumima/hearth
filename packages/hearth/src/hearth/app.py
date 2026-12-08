@@ -17,6 +17,8 @@ from . import config as cfgmod
 from . import tts
 from . import kokoro_tts
 from . import searxng
+from . import gpu
+from .gpu import GpuLeaseMiddleware
 from .middleware import SecurityMiddleware
 from .provision import Provisioner
 from .routes import admin, agent, v1, webui
@@ -70,8 +72,10 @@ def create_app(
     app.state.cfg = cfg
     app.state.backends = registry
     app.state.provisioner = Provisioner(cfg)
+    app.state.gpu = gpu.Scheduler()  # (4.12: who has the GPU)
     app.state.at_shutdown = []  # called as the server goes down, before anything else is closed
     app.state.shutdown = None  # `hearth serve` sets it: /admin/shutdown ends the server
+    app.add_middleware(GpuLeaseMiddleware)  # (inside the security check: 4.12)
     app.add_middleware(
         SecurityMiddleware, allow_any_host=allow_any_host, api_key=api_key
     )

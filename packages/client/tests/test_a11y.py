@@ -37,3 +37,22 @@ def test_one_live_region_dialogs_take_focus_and_every_button_has_a_name():
     unnamed = [b for b in p.out if not b["text"].strip() and not b["attrs"].get("aria-label")]
     assert not unnamed, unnamed
     assert 'class="skip" href="#input"' in body
+
+
+def test_a_turn_waits_longer_for_words_that_go_on_and_less_for_a_finished_sentence():
+    """4.11: the end of a turn judged by its words as well as silence."""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node")
+    html = PAGE.read_text(encoding="utf-8")
+    a = html.index("function turnEndMs(")
+    fn = html[a:html.index("\n}\n", a) + 3]
+    cases = ["", "I want to go to Lisbon and", "Book me a train to Lisbon.", "um", "so the thing is, the",
+             "What time is it?", "Yes.", "so I was thinking that."]
+    out = subprocess.run(["node", "-e", fn + f"console.log(JSON.stringify([...{json.dumps(cases)}.map(t => turnEndMs(1000, t)), turnEndMs(1000, 'What time is it?', false)]))"],
+                         capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [1000, 1600, 700, 1600, 1600, 700, 1000, 1600, 1000]

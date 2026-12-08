@@ -442,6 +442,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     app.state.http = None
     app.state.chats_db = None
     app.state.db_lock = asyncio.Lock()
+    app.state.closing = False  # (set as the server stops: open event streams end)
+    app.state.approvals = {}  # approval id -> the future its card's answer settles (4.9)
 
     def _http() -> httpx.AsyncClient:
         """The pooled client (lifespan), or a lazily-created one for tests that
@@ -499,10 +501,68 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if h is None:
             return {"tools": [], "errors": {}}
         return {
-            "tools": [{"name": t["function"]["name"], "description": t["function"]["description"]}
-                      for t in h.openai_tools()],
+            "tools": h.tools_info(),
             "errors": h.errors,
         }
+
+    @app.post("/api/approvals/{aid}")
+    async def api_approval(aid: str, request: Request) -> JSONResponse:
+        """An approval card's answer (4.9): once, always or deny."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        decision = str(body.get("decision") or "") if isinstance(body, dict) else ""
+        if decision not in ("once", "always", "deny"):
+            return JSONResponse({"error": "decision is once, always or deny"}, status_code=400)
+        fut = app.state.approvals.get(aid)
+        if fut is None or fut.done():
+            return JSONResponse({"error": "no such request (answered, or the turn ended)"}, status_code=404)
+        fut.set_result(decision)
+        return JSONResponse({"ok": True})
+
+    @app.put("/api/tools/policy")
+    async def api_tool_policy(request: Request) -> JSONResponse:
+        """A tool set to allow (run on its own), ask, or deny (4.9)."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        name, pol = str(body.get("tool") or ""), str(body.get("policy") or "")
+        h = app.state.host
+        t = h.tool(name) if h else None
+        if t is None or pol not in ("allow", "ask", "deny"):
+            return JSONResponse({"error": "unknown tool, or policy isn't allow, ask or deny"}, status_code=400)
+        sc = app.state.cfg.mcp_servers.get(t.server)
+        if sc is None:
+            return JSONResponse({"error": "no such server"}, status_code=404)
+        from .mcp_host import set_policy
+        set_policy(sc, t.name, pol)
+        await asyncio.to_thread(cfgmod.save, app.state.cfg)
+        now = h.policy(name)
+        return JSONResponse({"ok": True, "tool": name, "policy": now,
+                             **({"note": "a pattern in config.yaml still decides this tool"} if now != pol else {})})
+
+    @app.get("/api/instructions")
+    async def get_instructions() -> JSONResponse:
+        return JSONResponse({"instructions": app.state.cfg.instructions})
+
+    @app.put("/api/instructions")
+    async def put_instructions(request: Request) -> JSONResponse:
+        """The user's instructions for every chat (4.10)."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        text = body.get("instructions") if isinstance(body, dict) else None
+        if not isinstance(text, str):
+            return JSONResponse({"error": "instructions is text"}, status_code=400)
+        if len(text) > 8000:
+            return JSONResponse({"error": "8000 characters at most"}, status_code=400)
+        app.state.cfg.instructions = text.strip()
+        await asyncio.to_thread(cfgmod.save, app.state.cfg)
+        return JSONResponse({"ok": True, "instructions": app.state.cfg.instructions})
 
     @app.get("/api/servers")
     async def api_servers() -> dict:
@@ -563,6 +623,59 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         cfgmod.save(app.state.cfg)
         return JSONResponse({"ok": True, "voice": voice})
 
+    # 4.13: one watcher of the engine for every open page: the models and
+    # whether it answers, pushed when they change (no page polls).
+    watch = {"state": None, "subs": set(), "task": None}
+
+    async def _models_now() -> dict:
+        try:
+            prov = app.state.cfg.active()
+            r = await _http().get(f"{prov.base_url}/models", headers=prov.headers(), timeout=10.0)
+            data = r.json().get("data", []) if r.status_code == 200 else []
+            return {"up": r.status_code == 200 and bool(data), "data": data, "provider": app.state.cfg.provider}
+        except Exception:  # noqa: BLE001 (whatever it is, the pages are told it's down; the watch goes on)
+            return {"up": False, "data": [], "provider": app.state.cfg.provider}
+
+    async def _watch() -> None:
+        try:
+            while watch["subs"]:
+                now = await _models_now()
+                if now != watch["state"]:
+                    watch["state"] = now
+                    for q in list(watch["subs"]):
+                        q.put_nowait(now)
+                await asyncio.sleep(WATCH_SECONDS)
+        finally:
+            watch["task"], watch["state"] = None, None  # (a page that comes later is told fresh)
+
+    @app.get("/api/events")
+    async def api_events(request: Request) -> StreamingResponse:
+        """Server-sent events: {"models": {up, data, provider}} now and on each change."""
+
+        async def gen():
+            q: asyncio.Queue = asyncio.Queue()
+            watch["subs"].add(q)
+            try:
+                if watch["state"] is not None:
+                    q.put_nowait(watch["state"])
+                if watch["task"] is None or watch["task"].done():
+                    watch["task"] = asyncio.create_task(_watch())
+                quiet = 0.0
+                while not await request.is_disconnected() and not app.state.closing:
+                    try:
+                        got = await asyncio.wait_for(q.get(), 1.0)
+                        quiet = 0.0
+                        yield f"data: {json.dumps({'models': got})}\n\n".encode()
+                    except asyncio.TimeoutError:
+                        quiet += 1.0
+                        if quiet >= 20:
+                            quiet = 0.0
+                            yield b": still here\n\n"
+            finally:
+                watch["subs"].discard(q)
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
     @app.get("/api/models")
     async def api_models() -> JSONResponse:
         prov = app.state.cfg.active()
@@ -574,7 +687,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     # ── conversation persistence ─────────────────────────────────────────────
     @app.get("/api/chats")
-    async def list_chats(q: str = "") -> JSONResponse:
+    async def list_chats(q: str = "", project: str = "") -> JSONResponse:
         """The chats, newest first; with q, those whose title or messages hold
         it (4.4), each with a snippet around the first place it's found."""
         con = _db()
@@ -583,19 +696,20 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         like = "%" + f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
         def _read():
+            only, arg = (" AND c.project_id = ?", (project,)) if project else ("", ())
             if not q:
                 return [(*r, None) for r in con.execute(
                     "SELECT c.id, c.title, c.updated, "
                     "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id "
-                    "FROM conversations c ORDER BY c.updated DESC").fetchall()]
+                    "FROM conversations c WHERE 1" + only + " ORDER BY c.updated DESC", arg).fetchall()]
             rows = con.execute(
                 "SELECT c.id, c.title, c.updated, "
                 "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id, "
                 "(SELECT m.content FROM messages m WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\' "
                 " ORDER BY m.seq LIMIT 1) "
-                "FROM conversations c WHERE hfold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
-                "WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\') ORDER BY c.updated DESC LIMIT 200",
-                (like, like, like)).fetchall()
+                "FROM conversations c WHERE (hfold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
+                "WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\'))" + only + " ORDER BY c.updated DESC LIMIT 200",
+                (like, like, like, *arg)).fetchall()
             return [(*r[:5], _snippet(r[5], q)) for r in rows]
 
         async with app.state.db_lock:
@@ -1042,7 +1156,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                              "truncated": truncated, "text": text[:_MAX_DOC_CHARS]})
 
     @app.post("/api/transcribe")
-    async def api_transcribe(file: UploadFile = File(...), language: str = Form("")) -> JSONResponse:
+    async def api_transcribe(file: UploadFile = File(...), language: str = Form(""),
+                             partial: str = Form("")) -> JSONResponse:
         """Speech-to-text: proxy recorded audio to the backend's OpenAI-style
         /audio/transcriptions (hearth's faster-whisper route) and return the text.
         Optional `language` (e.g. 'it') sharpens accuracy for language practice."""
@@ -1054,16 +1169,21 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         form = {"model": "whisper-1"}
         if language.strip():
             form["language"] = language.strip()
+        if partial == "1":  # (4.8: the words so far, while the user still speaks)
+            form["partial"] = "1"
         try:
             r = await _http().post(f"{prov.base_url}/audio/transcriptions",
-                                    files=files, data=form, headers=prov.headers(), timeout=180.0)
+                                    files=files, data=form, headers=prov.headers(),
+                                    timeout=15.0 if partial == "1" else 180.0)
         except httpx.HTTPError as e:
             return JSONResponse({"error": f"STT backend unreachable: {e}"}, status_code=502)
         if r.status_code != 200:
             return JSONResponse({"error": r.text[:300] or "transcription failed"},
                                 status_code=r.status_code)
         try:
-            return JSONResponse({"text": (r.json() or {}).get("text", "")})
+            got = r.json()
+            got = got if isinstance(got, dict) else {"text": str(got or "")}
+            return JSONResponse({"text": got.get("text") or "", **({"busy": True} if got.get("busy") else {})})
         except ValueError:
             return JSONResponse({"text": r.text})
 
@@ -1222,7 +1342,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         prov = app.state.cfg.active()
         host = app.state.host
         messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
-        base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools")}
+        base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools",
+                                                           "user_instructions")}  # (approve_tools: pre-4.9 pages; ignored)
         # 3.12: a chat that has read untrusted content (tool output, earlier or now)
         # holds MCP actions with side effects until the user allows them by name
         def _untrusted(name: str) -> bool:  # what brings others' words in: the web, reads (not the user's own index)
@@ -1231,8 +1352,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                 h0 is not None and h0.read_only(name) and not name.startswith("rag__"))
         wtaint = taint.Taint.from_messages(messages, _untrusted)
         # allowed by the user after a hold: one call each, this turn
-        approved = [a for a in body.get("approve_tools") or [] if isinstance(a, str)][:10] \
-            if isinstance(body.get("approve_tools"), list) else []
+        wait_left = [APPROVAL_WAIT]  # (4.9: all the cards of a turn wait this long, together)
         project = await _pdb(projects.get, body["project"]) if isinstance(body.get("project"), str) else None
         # An image anywhere in the conversation forces a vision-capable model — a
         # text-only chat model can't read image_url parts. Route to the configured
@@ -1265,6 +1385,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         else:
             messages = [{k: v for k, v in m.items() if k != "steps"} for m in messages]
         messages = prompts.with_system(messages, app.state.cfg.system_prompt)
+        if body.get("user_instructions") is not False:  # (4.10; a lesson's tutor prompt goes without them)
+            messages = projects.with_user_instructions(messages, app.state.cfg.instructions)
         messages = projects.with_instructions(messages, project)  # (3.7)
         ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
         budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
@@ -1401,28 +1523,68 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                                 return "would go to a URL that no result or message wrote out"
                         return ""
 
+                    def _ask_why(h, name: str, args: dict) -> tuple[str, bool]:
+                        """Why the user is asked before this call runs (4.9), and whether
+                        "allow always" may be offered; ("", False) when it just runs (or is
+                        refused outright: policy "deny")."""
+                        if h is None or h.policy(name) == "deny":
+                            return "", False
+                        if held := _held_why(h, name, args):  # (3.12: asked every time while tainted)
+                            return f"{held}, and this chat has read untrusted content that may be steering it", False
+                        if h.policy(name) == "ask":
+                            return "isn't set to run on its own", True
+                        return "", False
+
                     # several calls that change nothing (searches, reads): side by side (3.8)
                     together = (h is not None and len(todo) > 1
-                                and all(not bad and h.read_only(name) and not _held_why(h, name, args)
-                                        for _, name, args, bad in todo))
+                                and all(not bad and h.read_only(name) and h.policy(name) == "allow"
+                                        and not _ask_why(h, name, args)[0] for _, name, args, bad in todo))
                     ran = (await asyncio.gather(*(h.call(name, args) for _, name, args, _ in todo))
                            if together else None)
                     for i, (cid, name, args, bad) in enumerate(todo):
-                        why = ""
                         if ran is not None:
                             res = ran[i]
                         elif bad:
                             res = {"ok": False, "content": bad}
-                        elif (why := _held_why(h, name, args)) and name not in approved:
-                            res = {"ok": False, "held": True, "content": (
-                                f"HELD: {name} {why}, and this chat has read untrusted content (web pages or tool "
-                                "output) that may be steering you. It runs only when the user allows it. Tell the "
-                                "user what you meant to do and why; don't try another way.")}
+                        elif h is None:
+                            res = {"ok": False, "content": "MCP host unavailable"}
+                        elif (ask := _ask_why(h, name, args))[0] and wait_left[0] <= 0:  # (the turn's waiting is used up)
+                            res = {"ok": False, "denied": True, "content": (
+                                f"{name} needs the user's OK, and this turn has waited for answers long enough. "
+                                "Say what you meant to do; the user can ask again.")}
+                        elif ask[0]:  # 4.9: the user is asked, here and now
+                            aid, fut = secrets.token_hex(8), asyncio.get_running_loop().create_future()
+                            app.state.approvals[aid] = fut
+                            t = h.tool(name)
+                            yield f"data: {json.dumps({'hearth_approval': {'id': aid, 'call_id': cid, 'name': name, 'server': t.server if t else '', 'tool': t.name if t else name, 'description': (t.description if t else '')[:600], 'args': args, 'why': ask[0], 'always': ask[1], 'read_only': bool(t and t.read_only)}})}\n\n".encode()
+                            decision = "timeout"
+                            try:
+                                while wait_left[0] > 0:
+                                    step = min(15.0, wait_left[0])
+                                    t0 = time.monotonic()
+                                    try:
+                                        decision = await asyncio.wait_for(asyncio.shield(fut), step)
+                                        break
+                                    except asyncio.TimeoutError:
+                                        yield b": waiting for the user\n\n"  # (keeps the stream open)
+                                    finally:
+                                        wait_left[0] -= time.monotonic() - t0
+                            finally:
+                                app.state.approvals.pop(aid, None)
+                            h = app.state.host  # (a reload may have come while it waited)
+                            if decision in ("once", "always") and h is not None:
+                                if decision == "always" and ask[1] and t and (sc := app.state.cfg.mcp_servers.get(t.server)):
+                                    from .mcp_host import set_policy
+                                    set_policy(sc, t.name, "allow")
+                                    await asyncio.to_thread(cfgmod.save, app.state.cfg)
+                                res = await h.call(name, args, user_approved=True)
+                            else:
+                                res = {"ok": False, "denied": True, "content": (
+                                    f"The user did not allow {name}" + (" (no answer in time)" if decision == "timeout" else "")
+                                    + ". Don't try another way to do it; say what you meant to do, if it matters.")}
                         else:
-                            res = await h.call(name, args) if h else {"ok": False, "content": "MCP host unavailable"}
+                            res = await h.call(name, args)
                         yield _tool_frame("result", cid, name, res)  # full result (inline images) → UI
-                        if why and name in approved:
-                            approved.remove(name)  # (allowed once: used)
                         if res.get("ok") and _untrusted(name):
                             wtaint.mark(f"output of {name}", _as_text(res.get("content", "")), args)
                         tool_content = res.get("content", "")
@@ -1798,6 +1960,10 @@ async def _auto_retrieve(cfg, messages: list[dict], project: dict | None = None)
     # [F1]…: the user's files, apart from the web's numbered sources ([1]…)
     text = "\n\n".join(f"[F{i + 1}] {h['source']} (chunk {h['chunk']})\n{h['text']}" for i, h in enumerate(hits))
     return text, {"query": q[:300], "k": len(hits)}
+
+
+WATCH_SECONDS = 4.0    # how often the window's server looks at the engine for its pages (4.13)
+APPROVAL_WAIT = 600.0  # seconds an approval card waits for an answer (4.9); then it's a no
 
 
 def _tool_frame(phase: str, cid: str, name: str, payload: dict) -> bytes:

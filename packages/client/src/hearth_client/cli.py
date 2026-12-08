@@ -106,8 +106,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     try:
         app = create_app(cfg)
         server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port,
-                                               log_level=getattr(args, "log_level", "info")))
-        app.state.shutdown = lambda: setattr(server, "should_exit", True)
+                                               log_level=getattr(args, "log_level", "info"),
+                                               timeout_graceful_shutdown=5))  # (an open page doesn't hold it up)
+        app.state.shutdown = lambda: (setattr(app.state, "closing", True), setattr(server, "should_exit", True))
         server.run()
     except KeyboardInterrupt:
         pass  # uvicorn has shut down in order, and raises what it caught
@@ -232,6 +233,56 @@ def cmd_logs(args: argparse.Namespace) -> int:
 def cmd_install(args: argparse.Namespace) -> int:
     from . import desktop
     return desktop.install(_launch_command())
+
+
+_GNOME_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
+_HOTKEY_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/hearth/"
+
+
+def _gsettings(*a: str, run=subprocess.run) -> str | None:
+    try:
+        r = run(["gsettings", *a], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def cmd_hotkey(args: argparse.Namespace, run=subprocess.run) -> int:
+    """A keyboard shortcut that opens (or brings up) the window (4.13). Shown by
+    default; written to GNOME's custom shortcuts only with --install."""
+    import ast
+    import shlex
+    cmd = shlex.join(_launch_command())
+    key = args.key
+    if not (args.install or args.remove):
+        print(f"To open hearth with a key, bind it to:\n  {cmd}\n"
+              f"On GNOME, `hearth client hotkey --install` adds it as {key} (Settings → Keyboard → Shortcuts);"
+              f" `--remove` takes it away.")
+        return 0
+    have = _gsettings("get", _GNOME_KEYS, "custom-keybindings", run=run)
+    if have is None:
+        print("GNOME's settings aren't reachable here (gsettings): bind the command above in your desktop's "
+              f"shortcut settings:\n  {cmd}", file=sys.stderr)
+        return 1
+    try:
+        got = ast.literal_eval(have.removeprefix("@as "))
+        if not isinstance(got, list) or not all(isinstance(p, str) for p in got):
+            raise ValueError(have)
+    except (ValueError, SyntaxError):  # (unread, nothing is written: the user's other shortcuts stay)
+        print(f"couldn't read GNOME's shortcut list ({have[:80]}); nothing changed", file=sys.stderr)
+        return 1
+    paths = [p for p in got if p != _HOTKEY_PATH]
+    schema = f"{_GNOME_KEYS}.custom-keybinding:{_HOTKEY_PATH}"
+    if args.remove:
+        ok = _gsettings("set", _GNOME_KEYS, "custom-keybindings", str(paths), run=run) is not None
+        _gsettings("reset-recursively", schema, run=run)
+        print("removed the hearth shortcut" if ok else "couldn't change GNOME's shortcuts", file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    ok = all(_gsettings("set", schema, k, v, run=run) is not None
+             for k, v in (("name", "Hearth"), ("command", cmd), ("binding", key))) \
+        and _gsettings("set", _GNOME_KEYS, "custom-keybindings", str(paths + [_HOTKEY_PATH]), run=run) is not None
+    print(f"{key} now opens hearth" if ok else "couldn't change GNOME's shortcuts", file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
@@ -545,6 +596,12 @@ def build_parser() -> argparse.ArgumentParser:
        .set_defaults(func=cmd_install)
     sub.add_parser("uninstall", help="remove the desktop app launcher") \
        .set_defaults(func=cmd_uninstall)
+    hk = sub.add_parser("hotkey", help="a keyboard shortcut that opens the window (GNOME: --install)")
+    hkx = hk.add_mutually_exclusive_group()
+    hkx.add_argument("--install", action="store_true", help="add it to GNOME's custom shortcuts")
+    hkx.add_argument("--remove", action="store_true", help="take it away")
+    hk.add_argument("--key", default="<Super><Alt>h", help="the key (GNOME's notation; default <Super><Alt>h)")
+    hk.set_defaults(func=cmd_hotkey)
     return p
 
 

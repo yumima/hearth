@@ -473,6 +473,26 @@
   .rmatch { display: block; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .rinput { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 13.5px; color: var(--text); background: var(--bg-input);
     border: 1px solid var(--accent); border-radius: 7px; padding: 5px 8px; margin: 2px 0; }
+  .vpartial { min-height: 1.4em; max-width: 520px; margin: 6px auto 0; text-align: center; color: var(--text-dim); font-size: 14px; font-style: italic; }
+  .tapproval { border: 1px solid var(--border-strong); border-radius: 12px; padding: 10px 12px; margin: 6px 0; background: var(--bg-elev); }
+  .tapproval .ah { font-weight: 600; }
+  .tapproval .aw { color: var(--text-dim); font-size: 13px; margin: 2px 0 6px; }
+  .tapproval .ad { color: var(--text-dim); font-size: 13px; white-space: pre-wrap; }
+  .tapproval .aa { background: var(--code-bg); border-radius: 8px; padding: 8px; font-size: 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
+  .tapproval .ab { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .tapproval.done .ab { color: var(--text-dim); font-size: 13px; }
+  .polsel { font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); }
+  .projHead { display: flex; align-items: center; justify-content: space-between; padding-right: 10px; }
+  .iconbtn.sm { width: 24px; height: 24px; } .iconbtn.sm .ico { width: 14px; height: 14px; }
+  .recent.proj .rt .ico { width: 14px; height: 14px; vertical-align: -2px; }
+  .plbl { display: block; margin: 10px 0; font-size: 13.5px; }
+  .pinput { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; font-size: 14px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); resize: vertical; }
+  .prow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .pnote { min-height: 1.2em; font-size: 13px; color: var(--text-dim); }
+  .pbtn.danger { color: var(--err); }
+  /* 4.13: nothing only on hover — shown where there is no hover, and to the keyboard */
+  @media (hover: none) { .actions, .recent .rx, .recent .rr, .recent .re, .codewrap .copy { opacity: 1 !important; } }
+  .msg:focus-within .actions, .recent:focus-within .rx, .recent:focus-within .rr, .recent:focus-within .re { opacity: 1; }
   /* 4.7: accessibility */
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .skip { position: absolute; left: 8px; top: -40px; z-index: 100; background: var(--bg-elev); color: var(--text); padding: 6px 10px; border-radius: 8px; }
@@ -523,7 +543,9 @@
     <button class="navbtn" id="navNew"><svg class="ico"><use href="#i-plus"/></svg>New chat</button>
     <button class="navbtn" id="navLearn"><svg class="ico"><use href="#i-learn"/></svg>Learn<span class="badge hidden" id="dueBadge"></span></button>
   </nav>
-  <div class="sideLabel">Recents</div>
+  <div class="sideLabel projHead">Projects <button class="iconbtn sm" id="projNew" data-tip="New project" aria-label="New project"><svg class="ico"><use href="#i-plus"/></svg></button></div>
+  <div id="projects"></div>
+  <div class="sideLabel" id="recentsLabel">Recents</div>
   <div class="sideSearch"><input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off"></div>
   <div id="recents"></div>
   <div class="sideFoot">
@@ -578,6 +600,7 @@
       <div id="dock" role="region" aria-label="Voice conversation">
         <canvas id="orb" width="264" height="264" tabindex="0" aria-label="Voice orb — tap to interrupt or send"></canvas>
         <div class="vstate" id="vstate">Starting…</div>
+        <div class="vpartial" id="vpartial" aria-hidden="true"></div>
         <div class="vsub" id="vsub"></div>
         <div class="vctl">
           <button class="vbtn" id="vmute" data-tip="Mute mic (M)" aria-label="Mute microphone"><svg class="ico"><use href="#i-mic"/></svg></button>
@@ -618,6 +641,13 @@
   </div>
 </div>
 
+<div class="scrim hidden" id="projScrim">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="projTitle" tabindex="-1">
+    <div class="mhead"><h2 id="projTitle">Project</h2><button class="iconbtn" id="projClose" aria-label="Close"><svg class="ico"><use href="#i-x"/></svg></button></div>
+    <div class="mbody" id="projBody"></div>
+  </div>
+</div>
+
 <div class="scrim hidden" id="drillScrim">
   <div class="modal drill" role="dialog" aria-modal="true" aria-labelledby="drillTitle" tabindex="-1">
     <div class="mhead"><h2 id="drillTitle">Review</h2><button class="iconbtn" id="drillClose" aria-label="Close"><svg class="ico"><use href="#i-x"/></svg></button></div>
@@ -650,6 +680,8 @@ let controller = null;
 let streaming = false;
 let attachments = [];       // pending: {kind:"image", url, name} | {kind:"doc", name, text, chars}
 let currentConvId = null;
+let currentProject = null;  // 4.10: {id, name} — the project the sidebar shows, and new chats go in
+let chatProject = null;     // the open chat's project id
 let trimNoteShown = false;
 
 // ── languages ────────────────────────────────────────────────────────────────
@@ -1677,9 +1709,15 @@ function chatTitle(hist){
 }
 async function saveChat(){
   if (!currentConvId || !history.length) return;
-  try { await fetch(`/api/chats/${currentConvId}`, { method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: chatTitle(history), messages: history }) }); } catch {}
+  const put = () => fetch(`/api/chats/${currentConvId}`, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: chatTitle(history), messages: history, project: chatProject }) });
+  try {
+    let r = await put();
+    if (r.status === 404 && chatProject) { chatProject = null; r = await put(); }  // (its project is gone: kept, outside it)
+    if (!r.ok) sysMsg("⚠ couldn't save this chat");
+  } catch {}
   refreshRecents();
+  if (chatProject) refreshProjects();
 }
 function renderHistory(){
   $("thread").innerHTML = "";
@@ -1828,11 +1866,12 @@ async function refreshRecents(){
   if (document.querySelector("#recents .rinput")) { recentsLater = true; return; }  // (not under a rename being typed)
   const q = ($("chatSearch")?.value || "").trim(), seq = ++recentsSeq;
   let list;
-  try { list = (await (await fetch("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : ""))).json()).chats || []; } catch { return; }
+  const qs = new URLSearchParams(); if (q) qs.set("q", q); if (currentProject) qs.set("project", currentProject.id);
+  try { list = (await (await fetch("/api/chats" + (qs.toString() ? "?" + qs : ""))).json()).chats || []; } catch { return; }
   if (seq !== recentsSeq) return;  // (a newer search has answered, or will)
   if (!q) recentsCache = list;
   const el = $("recents"); el.innerHTML = "";
-  if (!list.length) { el.innerHTML = `<div class="recentsEmpty">${q ? "No chat has that." : "Your chats will show up here."}</div>`; return; }
+  if (!list.length) { el.innerHTML = `<div class="recentsEmpty">${q ? "No chat has that." : currentProject ? "No chats in this project yet." : "Your chats will show up here."}</div>`; return; }
   for (const ch of list) {
     const row = document.createElement("div"); row.className = "recent" + (ch.id === currentConvId ? " active" : "");
     const t = escapeHtml(ch.title || "Untitled");
@@ -1873,7 +1912,7 @@ function renameChat(row, ch){  // (4.4)
 }
 async function loadChat(id){
   await leaveConversation();
-  try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; $("topTitle").textContent = j.title || ""; renderHistory(); }
+  try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; chatProject = j.project || null; $("topTitle").textContent = j.title || ""; renderHistory(); }
   catch { sysMsg("⚠ couldn't load that conversation"); }
   const a = agentsMap()[id];
   if (a) {
@@ -1897,10 +1936,94 @@ async function leaveConversation(){
   if (streaming) controller?.abort();
   if (lesson) await endLesson(false);
 }
+// ── projects (4.10): a name, instructions, folders and files; its chats ──
+let projectsCache = [];
+async function refreshProjects(){
+  try { projectsCache = (await (await fetch("/api/projects")).json()).projects || []; } catch { return; }
+  if (currentProject && !projectsCache.some(p => p.id === currentProject.id)) currentProject = null;
+  const el = $("projects"); el.innerHTML = "";
+  for (const p of projectsCache) {
+    const row = document.createElement("div"); row.className = "recent proj" + (currentProject?.id === p.id ? " active" : "");
+    row.innerHTML = `<button class="rt" aria-pressed="${currentProject?.id === p.id}"><svg class="ico"><use href="#i-learn"/></svg> ${escapeHtml(p.name)} <span class="muted">${p.chats || ""}</span></button>` +
+      `<button class="rr" aria-label="Edit project ${escapeHtml(p.name)}" data-tip="Edit"><svg class="ico"><use href="#i-gear"/></svg></button>`;
+    row.querySelector(".rt").addEventListener("click", () => setProject(currentProject?.id === p.id ? null : p));
+    row.querySelector(".rr").addEventListener("click", () => openProject(p.id));
+    el.appendChild(row);
+  }
+  $("recentsLabel").textContent = currentProject ? `Chats in ${currentProject.name}` : "Recents";
+}
+function setProject(p){
+  currentProject = p ? { id: p.id, name: p.name } : null;
+  refreshProjects(); refreshRecents();
+  if (!history.length) { chatProject = currentProject?.id || null; $("topTitle").textContent = currentProject ? `New chat in ${currentProject.name}` : ""; }
+}
+async function openProject(pid){
+  let p;
+  if (!pid) p = { name: "", instructions: "", folders: [], files: [], fresh: true };  // (made on its first Save)
+  else {
+    try { p = await (await fetch(`/api/projects/${pid}`)).json(); } catch { return; }
+    if (!p || p.error) return;
+  }
+  const el = $("projBody");
+  el.innerHTML = `<label class="plbl">Name<input id="pjName" class="pinput" maxlength="120" value="${escapeHtml(p.name || "")}"></label>
+    <label class="plbl">Instructions <span class="muted">— every chat in this project follows them</span>
+      <textarea id="pjInstr" class="pinput" rows="6" maxlength="8000">${escapeHtml(p.instructions || "")}</textarea></label>
+    <label class="plbl">Folders <span class="muted">— one per line; their files are looked in before each answer</span>
+      <textarea id="pjFolders" class="pinput" rows="3">${escapeHtml((p.folders || []).join("\n"))}</textarea></label>
+    <div class="pnote" id="pjNote" role="status"></div>
+    <div class="prow"><button class="pbtn" id="pjSave">${p.fresh ? "Create project" : "Save"}</button>${p.fresh ? "" : `<button class="pbtn" id="pjChat">New chat in it</button>`}</div>
+    ${p.fresh ? "" : `<div id="pjMore">`}
+    <h4 class="muted" style="margin:16px 0 4px">Files</h4>
+    <div id="pjFiles">${(p.files || []).map(f => `<div class="setrow"><div class="lbl"><div class="t">${escapeHtml(f.name || f)}</div></div><button class="iconbtn" data-rm="${escapeHtml(f.name || f)}" aria-label="Remove ${escapeHtml(f.name || f)}"><svg class="ico"><use href="#i-x"/></svg></button></div>`).join("") || `<div class="muted">None yet.</div>`}</div>
+    <div class="prow"><label class="pbtn" tabindex="0">Add files<input type="file" id="pjUp" multiple hidden></label><button class="pbtn" id="pjIndex">Index again</button>
+      <span class="muted">${p.index?.chunks != null ? `${p.index.chunks} passages indexed` : ""}</span></div>
+    <div class="prow" style="margin-top:18px"><button class="pbtn danger" id="pjDel">Delete project</button></div>${p.fresh ? "" : "</div>"}`;
+  if (p.fresh) { const i = el.innerHTML.indexOf('<h4 class="muted" style="margin:16px 0 4px">Files</h4>'); if (i >= 0) el.innerHTML = el.innerHTML.slice(0, i); }
+  $("projScrim").classList.remove("hidden");
+  const note = (t) => { $("pjNote").textContent = t; };
+  $("pjSave").addEventListener("click", async () => {
+    const r = await fetch(p.fresh ? "/api/projects" : `/api/projects/${pid}`, { method: p.fresh ? "POST" : "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      name: $("pjName").value.trim() || "Untitled project", instructions: $("pjInstr").value,
+      folders: $("pjFolders").value.split("\n").map(x => x.trim()).filter(Boolean) }) }).then(r => r.json()).catch(() => ({ error: "couldn't save" }));
+    if (p.fresh && r.id) { await refreshProjects(); return openProject(r.id); }
+    note(r.error ? "⚠ " + r.error : (r.refused?.length ? "Saved. Not added: " + r.refused.join("; ") : "Saved."));
+    if (currentProject?.id === pid && r.name) {
+      currentProject.name = r.name;
+      if (!history.length && chatProject === pid) $("topTitle").textContent = `New chat in ${r.name}`;
+    }
+    refreshProjects();
+  });
+  if (p.fresh) return;
+  $("pjChat").addEventListener("click", async () => { closeProject(); setProject(projectsCache.find(x => x.id === pid) || { id: pid, name: $("pjName").value }); await newChat(); });
+  $("pjUp").addEventListener("change", async (e) => {
+    for (const f of e.target.files) {
+      note(`Adding ${f.name}…`);
+      const fd = new FormData(); fd.append("file", f, f.name);
+      const r = await fetch(`/api/projects/${pid}/files`, { method: "POST", body: fd }).then(r => r.json()).catch(() => ({ error: "upload failed" }));
+      if (r.error) { note(`⚠ ${f.name}: ${r.error}`); return; }
+    }
+    openProject(pid);
+  });
+  $("pjIndex").addEventListener("click", async () => { note("Indexing…"); await fetch(`/api/projects/${pid}/index`, { method: "POST" }).catch(() => {}); openProject(pid); });
+  el.querySelectorAll("[data-rm]").forEach(b => b.addEventListener("click", async () => { await fetch(`/api/projects/${pid}/files/${encodeURIComponent(b.dataset.rm)}`, { method: "DELETE" }).catch(() => {}); openProject(pid); }));
+  $("pjDel").addEventListener("click", async (e) => {
+    const b = e.currentTarget;
+    if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Delete it, its files and index? Click again"; return; }
+    await fetch(`/api/projects/${pid}`, { method: "DELETE" }).catch(() => {});
+    if (chatProject === pid) chatProject = null;  // (the open chat stays, outside any project)
+    closeProject(); if (currentProject?.id === pid) setProject(null); else refreshProjects();
+  });
+}
+function closeProject(){ $("projScrim").classList.add("hidden"); }
+$("projClose").addEventListener("click", closeProject);
+$("projScrim").addEventListener("click", (e) => { if (e.target === $("projScrim")) closeProject(); });
+$("projNew").addEventListener("click", () => openProject(null));
+refreshProjects();
+
 async function newChat(){
   await leaveConversation();
-  history = []; currentConvId = null; trimNoteShown = false;
-  $("thread").innerHTML = ""; $("topTitle").textContent = ""; setFresh(true);
+  history = []; currentConvId = null; trimNoteShown = false; chatProject = currentProject?.id || null;
+  $("thread").innerHTML = ""; $("topTitle").textContent = currentProject ? `New chat in ${currentProject.name}` : ""; setFresh(true);
   showChat(); refreshRecents(); closeSideOnMobile(); $("input").focus();
 }
 
@@ -2103,17 +2226,35 @@ async function send(){
   await streamTurn(userContent, text, atts);
   $("input").focus();
 }
-let approveNext = [];  // tools the user allowed for the next turn, after a hold (3.12)
-function showHeld(wrap, names){
-  const n = document.createElement("div"); n.className = "citecheck";
-  n.append(`Held: ${names.join(", ")} can change things, and this chat has read web pages or tool output that may be steering it. `);
-  const b = document.createElement("button"); b.className = "pbtn"; b.textContent = "Allow once and retry";
-  b.addEventListener("click", async () => {
-    if (streaming || voice.on || agent) return;  // (no retry now: nothing is left allowed for later)
-    approveNext = names.slice(); n.remove();
-    try { await retryLast(wrap); } finally { approveNext = []; }
-  });
-  n.append(b); (wrap.querySelector(".content") || wrap).after(n);
+// 4.9: a tool that may not run on its own asks here, in the turn, and the turn
+// waits: allow once, allow always (not while the chat has read untrusted
+// content), or deny. What it would be called with is shown in full.
+function toolApprovalCard(wrap, a){
+  let tools = wrap.querySelector(".tools");
+  if (!tools) { tools = document.createElement("div"); tools.className = "tools"; wrap.insertBefore(tools, wrap.querySelector(".content")); }
+  const card = document.createElement("div"); card.className = "tapproval"; card.setAttribute("role", "group");
+  card.setAttribute("aria-label", `Allow ${a.tool || a.name}?`);
+  let args = ""; try { args = JSON.stringify(a.args || {}, null, 2); } catch {}
+  card.innerHTML = `<div class="ah">Allow <code>${escapeHtml(a.tool || a.name || "")}</code>` +
+    (a.server ? ` <span class="muted">on ${escapeHtml(a.server)}</span>` : "") + `?</div>` +
+    `<div class="aw">It ${escapeHtml(a.why || "needs your OK")}.</div>` +
+    (a.description ? `<details><summary>What it does</summary><div class="ad">${escapeHtml(a.description)}</div></details>` : "") +
+    (args && args !== "{}" ? `<pre class="aa">${escapeHtml(args.length > 4000 ? args.slice(0, 4000) + "\n…" : args)}</pre>` : "") +
+    `<div class="ab"><button class="pbtn" data-d="once">Allow once</button>` +
+    (a.always ? `<button class="pbtn" data-d="always">Always allow</button>` : "") +
+    `<button class="pbtn ghost" data-d="deny">Deny</button></div>`;
+  tools.appendChild(card);
+  const said = { once: "Allowed once", always: "Allowed from now on", deny: "Denied" };
+  card.querySelectorAll("[data-d]").forEach(b => b.addEventListener("click", async () => {
+    card.querySelectorAll("button").forEach(x => x.disabled = true);
+    let ok = false;
+    try { ok = (await fetch(`/api/approvals/${encodeURIComponent(a.id)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: b.dataset.d }) })).ok; } catch {}
+    card.querySelector(".ab").textContent = ok ? said[b.dataset.d] : "This request has ended.";
+    card.classList.add("done");
+    if (b.dataset.d === "always" && ok && !$("settingsScrim").classList.contains("hidden")) renderSettings();
+  }));
+  announce(`Hearth asks to use ${a.tool || a.name}. ${a.why || ""}`);
+  if (!voice.on) card.querySelector("[data-d=once]")?.focus({ preventScroll: true });
 }
 async function retryLast(wrap){
   if (streaming || voice.on) return;
@@ -2151,10 +2292,11 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // The window's server holds the history to the model's context (in tokens)
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
-  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const held = []; const images = [];
+  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const images = [];
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
-  if (approveNext.length) { req.approve_tools = approveNext; approveNext = []; }  // allowed once (3.12)
+  if (chatProject && !lesson) req.project = chatProject;  // (its instructions and files: 3.7)
+  if (lesson) req.user_instructions = false;
   if (researchMode) { req.research = researchMode === "heavy" ? "heavy" : true; req.web_search = true; }
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
@@ -2178,13 +2320,13 @@ async function _streamTurn(userContent, displayText, atts, opts){
         if (obj.client_tool) {
           const ct = obj.client_tool;
           if (ct.phase === "result" && Array.isArray(ct.sources)) for (const s of ct.sources) if (s && !seenN.has(s.n)) { seenN.add(s.n); sources.push(s); }
-          if (ct.phase === "result" && ct.held && ct.name && !held.includes(ct.name)) held.push(ct.name);  // 3.12
           if (ct.phase === "result") {  // a picture a tool made: kept with the answer (4.5)
             const im = String(ct.content || "").match(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/);
             if (im && images.length < 20) images.push(im[0]);
           }
           renderTool(wrap, ct); scrollDown(); return false;
         }
+        if (obj.hearth_approval) { toolApprovalCard(wrap, obj.hearth_approval); scrollDown(true); return false; }
         if (obj.hearth_citations || obj.hearth_research) {
           if (obj.hearth_citations) citecheck = obj.hearth_citations;
           if (obj.hearth_research) researchInfo = obj.hearth_research;
@@ -2249,7 +2391,6 @@ async function _streamTurn(userContent, displayText, atts, opts){
     }
     history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); addActions(wrap, answer, history.length - 1);
     announce("Answer ready. " + plainText(answer).replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 300));
-    if (held.length) showHeld(wrap, held);
     if (lesson && !opts.regen) captureCorrections(answer);  // (a regenerated reply's were filed the first time)
   } else wrap.remove();              // interrupted before any words — keep the user's turn, drop the empty reply
   if (!opts.noSave) saveChat();      // (a new version is saved by _branch, with the versions on it)
@@ -2358,7 +2499,7 @@ const vePlaying = () => VE.sources.size > 0 || VE.queue.length > 0;
 // only while holdDown is true), barge (stricter start while the assistant talks).
 function veListen(opts){
   opts = { endMs: 1000, maxMs: 30000, hold: false, barge: false, ...opts };
-  let state = "idle", hot = 0, buf = [], silence = 0, speech = 0, total = 0, done = false, fired = false;
+  let state = "idle", hot = 0, buf = [], silence = 0, speech = 0, total = 0, done = false, fired = false, paused = false;
   let startRes, res;
   // "started" means real speech, not a click or a cough: it fires after ~200ms
   // of voice — except a barge-in over playback, whose bar already demanded that.
@@ -2369,6 +2510,8 @@ function veListen(opts){
     res(keep && buf.length && speech >= 220 ? buf : null);
   };
   const begin = (now) => { state = "speech"; buf = VE.ring.slice(-Math.ceil((opts.barge ? 600 : 350) / VE.chunkMs)); speech = 0; silence = 0; if (now) fire(); };
+  h.buffer = () => (state === "speech" ? buf : []);
+  h.heard = () => speech;  // (how much speech so far: an eager transcript is good while it hasn't grown)
   h.end = () => { if (state === "speech") { speech = Math.max(speech, 220); finish(true); } else finish(false); };
   h.cancel = () => finish(false);
   const fn = (chunk, rms) => {
@@ -2388,8 +2531,12 @@ function veListen(opts){
       return;
     }
     buf.push(chunk); total += VE.chunkMs;
-    if (rms > thr * 0.7) { silence = 0; speech += VE.chunkMs; if (speech >= 200) fire(); } else silence += VE.chunkMs;
-    if (silence >= opts.endMs || total > opts.maxMs) {
+    if (rms > thr * 0.7) {
+      silence = 0; speech += VE.chunkMs; if (speech >= 200) fire();
+      if (paused) { paused = false; opts.onResume?.(); }
+    } else silence += VE.chunkMs;
+    if (opts.onPause && !paused && speech >= 220 && silence >= EAGER_MS) { paused = true; opts.onPause(buf.slice(), speech); }
+    if (silence >= (opts.endMsFn ? opts.endMsFn(buf.length * VE.chunkMs - silence) : opts.endMs) || total > opts.maxMs) {
       if (speech < 220) { state = "idle"; hot = 0; buf = []; total = 0; return; }   // a cough/click: keep listening
       finish(true);
     }
@@ -2413,15 +2560,66 @@ function veWav(chunks){
   }
   return new Blob([view], { type: "audio/wav" });
 }
-async function transcribe(blob, language){
+async function transcribe(blob, language, partial, signal){
   try {
     const fd = new FormData(); fd.append("file", blob, "speech.wav");
     if (language) fd.append("language", language);
-    const r = await fetch("/api/transcribe", { method: "POST", body: fd });
+    if (partial) fd.append("partial", "1");
+    const r = await fetch("/api/transcribe", { method: "POST", body: fd, signal });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) return { text: "", error: j.error || `HTTP ${r.status}` };
-    return { text: (j.text || "").trim() };
+    return { text: (j.text || "").trim(), busy: !!j.busy };
   } catch (e) { return { text: "", error: String(e.message || e) }; }
+}
+// 4.8: while the user speaks, what they've said so far, every PARTIAL_MS (one
+// at a time; the engine skips one it can't take at once). Shown under the orb,
+// and dropped when the utterance ends: the final transcript is the one used.
+const PARTIAL_MS = 900, PARTIAL_WINDOW_MS = 12000;
+// 4.11: when a turn ends, judged by its words as well as the silence. The latest
+// partial transcript decides: words that plainly go on ("and", "so", "the", a
+// comma, "um") give the user more time; a finished sentence, less. (Smart Turn,
+// a model trained for this, would judge from the audio: it is a download, not
+// yet made.) And once the user pauses, the final transcript starts at once
+// (EAGER_MS): kept if they don't speak again, dropped if they do.
+const EAGER_MS = 300;
+let lastPartial = "", lastPartialMs = 0;  // (the words so far, and how much of the speech they cover)
+// `whole`: the partial covers all that was said, so a finished sentence may end
+// the turn sooner; an older one may only give more time. Whisper ends a clipped
+// phrase with "." too: "…and." still goes on.
+function turnEndMs(base, text, whole = true){
+  const t = (text || "").trim().toLowerCase().replace(/["”’)]+$/, "");
+  if (!t) return base;
+  if (/(,|…|\.\.\.|\b(and|but|or|so|because|um+|uh+|er+|like|the|a|an|to|of|with|if|that|my|your|is|are|was|for|in|on|at|then|which|who))\.?\s*$/.test(t))
+    return Math.min(2600, Math.round(base * 1.6));
+  if (whole && /[.!?。！？]$/.test(t) && t.split(/\s+/).length >= 3) return Math.max(450, Math.round(base * 0.7));
+  return base;
+}
+function chunksLoud(chunks, bar){
+  for (const c of chunks) { let s = 0; for (let i = 0; i < c.length; i++) s += c[i] * c[i]; if (Math.sqrt(s / c.length) > bar) return true; }
+  return false;
+}
+function partialsFor(l, language){
+  let stop = false, inflight = false, sent = 0;
+  const tick = async () => {
+    if (stop) return;
+    const buf = (l.buffer?.() || []).slice(-Math.ceil(PARTIAL_WINDOW_MS / VE.chunkMs));  // (the latest words: a bounded cost)
+    const ms = (l.buffer?.() || []).length * VE.chunkMs;
+    if (ms < sent) sent = 0;  // (a cough set it back: a new utterance)
+    if (!inflight && ms >= 700 && ms - sent >= PARTIAL_MS * 0.8) {
+      inflight = true; sent = ms;
+      const r = await transcribe(veWav(buf), language, true);
+      inflight = false;
+      if (!stop && r.text && !r.busy) { showPartial(r.text); lastPartialMs = ms; }
+    }
+    if (!stop) setTimeout(tick, PARTIAL_MS / 3);
+  };
+  setTimeout(tick, PARTIAL_MS);
+  return () => { stop = true; showPartial(""); };
+}
+function showPartial(text){
+  lastPartial = text || "";
+  const el = $("vpartial"); if (!el) return;
+  el.textContent = text ? "“" + text.slice(-160) + "”" : "";
 }
 
 // ── playback ─────────────────────────────────────────────────────────────────
@@ -2561,7 +2759,7 @@ function makeReplySpeaker(lang, onFirst){
       if (c === "}" && answer[i + 1] === "}") { depth = Math.max(0, depth - 1); i++; continue; }
       if (depth) continue;
       const end = /[.!?。！？…\n]/.test(c) && (i + 1 >= answer.length ? done : /[\s"'”’)\]]/.test(answer[i + 1]));
-      const early = first && /[,;:—]/.test(c) && i - said > 50;
+      const early = first && /[,;:—]/.test(c) && i - said > 24 && /\s/.test(answer[i + 1] || "");  // (4.11: sooner; not inside 10:45 or 12,500)
       if (end || early) {
         cut = i + 1;
         const piece = answer.slice(said, cut);
@@ -2654,15 +2852,35 @@ async function voiceLoop(id){
       let chunks = pending; pending = null;
       if (!chunks) {
         setPhase(VE.muted ? "muted" : prefs.turn === "hold" ? "hold" : "listening");
-        const l = voice.listen = veListen({ endMs: patienceMs(), hold: prefs.turn === "hold" });
-        l.started.then(() => { if (alive() && voice.phase !== "speaking") setPhase("hearing"); });
+        const base = patienceMs(), lang = lesson?.lang?.code;
+        let eager = null;
+        lastPartial = ""; lastPartialMs = 0;
+        const l = voice.listen = veListen({ endMs: base, hold: prefs.turn === "hold",
+          endMsFn: (spoke) => lesson ? base : turnEndMs(base, lastPartial, lastPartialMs >= spoke - 250),
+          // one eager transcript at a time; the user going on drops it (and its partial is old now)
+          onPause: prefs.turn === "hold" ? null : (buf, heard) => {
+            if (eager && !eager.done) return;
+            const ctl = new AbortController(), e = { heard, n: buf.length, ctl, done: false };
+            e.got = transcribe(veWav(buf), lang, false, ctl.signal).finally(() => { e.done = true; });
+            eager = e;
+          },
+          onResume: () => { if (eager && !eager.done) eager.ctl.abort(); eager = null; lastPartial = ""; } });
+        let stopPartials = () => {};
+        l.started.then(() => {
+          if (alive() && voice.phase !== "speaking") setPhase("hearing");
+          if (alive() && l === voice.listen) stopPartials = partialsFor(l, lesson?.lang?.code);
+        });
         chunks = await l.result;
+        stopPartials();
         if (voice.listen === l) voice.listen = null;
+        if (chunks && eager && eager.heard === l.heard() && !chunksLoud(chunks.slice(eager.n), veThreshold() * 0.4))
+          chunks.eager = eager.got;  // (nothing said since, not even softly: that one)
       }
       if (!alive()) break;
       if (!chunks) continue;
       setPhase("transcribing");
-      const r = await transcribe(veWav(chunks), lesson?.lang.code);
+      let r = chunks.eager ? await chunks.eager : null;
+      if (!r || r.error || r.busy) r = await transcribe(veWav(chunks), lesson?.lang?.code);
       if (!alive()) break;
       if (r.error) { setPhase("listening", "Couldn't transcribe: " + r.error); await new Promise(f => setTimeout(f, 1600)); continue; }
       text = r.text;
@@ -2779,7 +2997,7 @@ async function toggleDictation(){
   $("dictbtn").classList.remove("hot"); $("dictbtn").dataset.tip = "Dictate";
   if (!chunks) return;
   const inp = $("input"); const prev = inp.placeholder; inp.placeholder = "Transcribing…";
-  const r = await transcribe(veWav(chunks), lesson?.lang.code);
+  const r = await transcribe(veWav(chunks), lesson?.lang?.code);
   inp.placeholder = prev;
   if (r.error) { sysMsg(`⚠ Couldn't transcribe — ${escapeHtml(r.error)}`); return; }
   if (r.text) { inp.value = (inp.value ? inp.value.replace(/\s+$/, "") + " " : "") + r.text; autogrow(); syncSendBtn(); inp.focus(); }
@@ -3182,8 +3400,16 @@ async function renderSettings(){
   document.querySelectorAll("#settingsTabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === settingsTab));
   const el = $("settingsBody");
   if (settingsTab === "general") {
-    el.innerHTML = `<div class="setrow"><div class="lbl"><div class="t">Appearance</div></div>${segHtml("setTheme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs.theme)}</div>`;
+    el.innerHTML = `<div class="setrow"><div class="lbl"><div class="t">Appearance</div></div>${segHtml("setTheme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs.theme)}</div>
+      <label class="plbl">Custom instructions <span class="muted">— what every chat should know about you, and how you like answers</span>
+        <textarea id="setInstr" class="pinput" rows="5" maxlength="8000" placeholder="e.g. I'm a nurse in Lisbon. Keep answers short; use metric units."></textarea></label>
+      <div class="prow"><button class="pbtn" id="setInstrSave">Save</button><span class="muted" id="setInstrNote" role="status"></span></div>`;
     bindSeg("setTheme", v => { prefs.theme = v; savePrefs(); applyTheme(); });
+    fetch("/api/instructions").then(r => r.json()).then(j => { if ($("setInstr")) $("setInstr").value = j.instructions || ""; }).catch(() => {});
+    $("setInstrSave").addEventListener("click", async () => {
+      const r = await fetch("/api/instructions", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instructions: $("setInstr").value }) }).then(r => r.json()).catch(() => ({ error: "couldn't save" }));
+      $("setInstrNote").textContent = r.error ? "⚠ " + r.error : "Saved — new messages follow them.";
+    });
   } else if (settingsTab === "voice") {
     el.innerHTML = `<div class="setrow"><div class="lbl"><div class="t">Voice</div><div class="s">Who speaks English replies. Lessons still use a native voice for the language you're learning.</div></div><select class="lvlsel" id="setVoice" aria-label="Voice"><option>Loading…</option></select><button class="ghostbtn" id="setVoiceTry" aria-label="Preview voice">${icon("speak")}Preview</button></div>
       <div class="setrow"><div class="lbl"><div class="t">Taking turns</div><div class="s">Hands-free answers when you pause; hold-to-talk records only while Space or the orb is held.</div></div>${segHtml("setTurn", [["auto", "Hands-free"], ["hold", "Hold to talk"]], prefs.turn)}</div>
@@ -3205,11 +3431,19 @@ async function renderSettings(){
     el.innerHTML = `<div class="muted">Loading…</div>`;
     try {
       const [s, t] = await Promise.all([fetch("/api/servers").then(r => r.json()), fetch("/api/tools").then(r => r.json())]);
-      let html = `<p class="muted">MCP servers give the model tools. Tools run only if allowed by the server's auto_approve list.</p>`;
+      let html = `<p class="muted">MCP servers give the model tools. Each tool runs on its own (Allow), asks you each time in the chat (Ask), or never runs (Never). Tools that change things always ask once a chat has read web pages or tool output.</p>`;
       html += (s.servers || []).length ? s.servers.map(x => `<div class="setrow"><div class="lbl"><div class="t">${escapeHtml(x.name)}</div><div class="s">${escapeHtml(x.command)} ${escapeHtml((x.args || []).join(" "))}${(s.errors || {})[x.name] ? ` · ⚠ ${escapeHtml(s.errors[x.name])}` : ""}</div></div><button class="sw${x.enabled ? " on" : ""}" role="switch" aria-checked="${x.enabled}" data-s="${escapeHtml(x.name)}" data-on="${x.enabled}" aria-label="${escapeHtml(x.name)}"></button></div>`).join("")
         : `<div class="muted">No MCP servers configured — add them in config.yaml (<code>hearth client config edit</code>).</div>`;
-      if ((t.tools || []).length) html += `<h4 class="muted" style="margin:18px 0 4px">${t.tools.length} tools available</h4>` + t.tools.map(x => `<div class="setrow"><div class="lbl"><div class="t"><code class="inline">${escapeHtml(x.name)}</code></div><div class="s">${escapeHtml((x.description || "").slice(0, 110))}</div></div></div>`).join("");
+      const pol = (x) => `<select class="polsel" data-tool="${escapeHtml(x.name)}" aria-label="${escapeHtml(x.name)}: when it runs">` +
+        [["allow", "Allow"], ["ask", "Ask"], ["deny", "Never"]].map(([v, l]) => `<option value="${v}"${x.policy === v ? " selected" : ""}>${l}</option>`).join("") + `</select>`;
+      if ((t.tools || []).length) html += `<h4 class="muted" style="margin:18px 0 4px">${t.tools.length} tools available</h4>` + t.tools.map(x => `<div class="setrow"><div class="lbl"><div class="t"><code class="inline">${escapeHtml(x.name)}</code>${x.read_only ? ` <span class="muted">· reads only</span>` : ""}</div><div class="s">${escapeHtml((x.description || "").slice(0, 110))}</div></div>${pol(x)}</div>`).join("");
       el.innerHTML = html;
+      el.querySelectorAll("[data-tool]").forEach(sel => sel.addEventListener("change", async () => {
+        sel.disabled = true;
+        const r = await fetch("/api/tools/policy", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool: sel.dataset.tool, policy: sel.value }) }).then(r => r.json()).catch(() => ({}));
+        await renderSettings();
+        if (r.note) { announce(r.note); const n = document.createElement("div"); n.className = "muted"; n.textContent = r.note; $("settingsBody").prepend(n); }
+      }));
       el.querySelectorAll("[data-s]").forEach(b => b.addEventListener("click", async () => {
         b.disabled = true;
         await fetch(`/api/mcp/${encodeURIComponent(b.dataset.s)}/${b.dataset.on === "true" ? "disable" : "enable"}`, { method: "POST" });
@@ -3269,6 +3503,7 @@ $("agentLeave").addEventListener("click", () => handleSlash("/chat"));
 const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !palOpen()) {
+    if (!$("projScrim").classList.contains("hidden")) return closeProject();
     if (!$("drillScrim").classList.contains("hidden")) return closeDrill();
     if (!$("settingsScrim").classList.contains("hidden")) return closeSettings();
     if (voice.on) return stopVoice();
@@ -3303,7 +3538,24 @@ function greet(){
 }
 
 greet(); syncSendBtn(); syncVoiceControls();
-loadConfig().then(refreshStatus); setInterval(refreshStatus, 5000);
+// 4.13: the models and the connection pushed by the window's server as they
+// change; polled only where there are no server-sent events.
+function applyStatus(m){
+  if (cfgInfo && m.provider && m.provider !== cfgInfo.provider) loadConfig();  // (switched elsewhere)
+  $("dot").className = "dot " + (m.up ? "up" : "down");
+  $("connText").textContent = ((m.provider || cfgInfo?.provider) ? (m.provider || cfgInfo.provider) + " · " : "") + (m.up ? "connected" : "no backend");
+  populateModels(m.data || []);
+}
+function watchStatus(){
+  if (!window.EventSource) { setInterval(refreshStatus, 5000); return; }
+  const es = new EventSource("/api/events");
+  es.onmessage = (e) => { try { const j = JSON.parse(e.data); if (j.models) applyStatus(j.models); } catch {} };
+  es.onerror = () => {
+    $("dot").className = "dot down"; $("connText").textContent = "offline";  // (it reconnects by itself…)
+    if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(watchStatus, 5000); refreshStatus(); }  // (…unless refused)
+  };
+}
+loadConfig().then(() => { refreshStatus(); watchStatus(); });
 refreshRecents(); refreshDue();
 </script>
 </body>
