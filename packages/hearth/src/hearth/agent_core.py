@@ -163,7 +163,10 @@ class Session(CodeAgent):
 
     def settings(self) -> dict:
         return {"model": self.model, "auto": self.auto, "mode": self.mode, "unattended": self.unattended,
-                "max_rounds": self.max_rounds}
+                "max_rounds": self.max_rounds, "effort": self.effort, "attempts": self.attempts}
+
+    def _replaced(self) -> None:
+        self._compacted = True  # the transcript is written again from the start
 
     def compact(self, trigger: str = "manual", how: str = "summary", focus: str = "") -> str:
         if trigger != "manual":
@@ -197,7 +200,8 @@ class Session(CodeAgent):
     def summary(self) -> dict:
         return {"id": self.id, "root": str(self.root), "model": self.model, "title": self.title,
                 "auto": self.auto, "mode": self.mode, "unattended": self.unattended, "created": self.created,
-                "messages": len(self.messages) - 1, "busy": self.busy}
+                "messages": len(self.messages) - 1, "busy": self.busy,
+                "effort": self.effort, "attempts": self.attempts}
 
 
 # ── transcripts ─────────────────────────────────────────────────────────────
@@ -307,6 +311,10 @@ class Sessions:
         s.created = head.get("created") or s.created
         if head.get("mode") in MODES:
             s._mode = head["mode"]  # as it was, no note: the conversation already says so
+        try:
+            s.set_effort(head.get("effort") or "low", head.get("attempts"))
+        except (ValueError, TypeError):
+            pass
         s.messages += msgs
         s._saved = len(s.messages)
         s.checkpoints = [(c, at + 1) for c, at in head.get("checkpoints", [])]

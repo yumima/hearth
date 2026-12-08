@@ -1517,3 +1517,171 @@ def test_what_is_approved_is_what_runs(tmp_path, monkeypatch):
     a._script = [("ok", [])]
     a.ask("hi")
     assert '"true"' in shown[0] and not marker.exists()
+
+
+# ── effort (2.14) ────────────────────────────────────────────────────────────
+
+def _deep_agent(tmp_path, monkeypatch, tries):
+    """A project whose test passes when a.py says the right number; each try writes one."""
+    from hearth import code_agent
+    monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "hh"))
+    proj = tmp_path / "p"
+    proj.mkdir()
+    (proj / "test_a.py").write_text("from a import x\n\ndef test_x():\n    assert x == 3\n")
+    a = _agent(str(proj))
+    a.set_verify(f"{sys.executable} -m pytest -q -x -p no:cacheprovider")
+    a.set_effort("deep", 3)
+    turns = []
+    for v in tries:
+        turns += [("", [_call("write_file", path="a.py", content=f"x = {v}\n")]), (f"set x to {v}", [])]
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", lambda self: turns.pop(0))
+    monkeypatch.setattr(code_agent.CodeAgent, "_verify", lambda self: None)  # (each try judged at its end)
+    return a, proj
+
+
+def test_deep_keeps_the_first_try_that_passes(tmp_path, monkeypatch):
+    a, proj = _deep_agent(tmp_path, monkeypatch, [1, 3, 5])
+    assert a.ask("make the test pass") == "set x to 3"
+    assert (proj / "a.py").read_text() == "x = 3\n"
+    assert "set x to 1" not in json.dumps(a.messages)            # the conversation is the kept try's
+    rec = (tmp_path / "hh" / "agent" / "effort.jsonl").read_text()
+    assert '"tries": 2' in rec and '"passed": true' in rec
+
+
+def test_deep_with_none_passing_keeps_the_fewest_failures_and_undo_works(tmp_path, monkeypatch):
+    a, proj = _deep_agent(tmp_path, monkeypatch, [1, 2, 4])
+    (proj / "test_b.py").write_text("from a import x\n\ndef test_y():\n    assert x == 1\n")
+    a.set_verify(f"{sys.executable} -m pytest -q -p no:cacheprovider")
+    assert a.ask("make the tests pass") == "set x to 1"         # 1 failure; the others fail 2
+    assert (proj / "a.py").read_text() == "x = 1\n"
+    a.undo()
+    assert not (proj / "a.py").exists()
+
+
+def test_deep_without_tests_is_one_try_thinking_high(tmp_path, monkeypatch):
+    from hearth import code_agent
+    a = _agent(str(tmp_path))
+    a.set_effort("deep")
+    monkeypatch.setattr(a, "verify_command", lambda: "")
+    seen = []
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", lambda self: seen.append(self.think) or ("hi", []))
+    assert a.ask("hello") == "hi" and seen == ["high"]
+    with pytest.raises(ValueError):
+        a.set_effort("max")
+
+
+def test_plan_mode_thinks_high_and_low_stays_low(tmp_path, monkeypatch):
+    from hearth import code_agent
+    a = _agent(str(tmp_path))
+    seen = []
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", lambda self: seen.append(self.think) or ("ok", []))
+    a.ask("x")
+    a.mode = "plan"
+    a.ask("y")
+    assert seen == ["low", "high"] and a.think == "low"
+
+
+
+def test_scores_rank_a_broken_suite_below_failing_tests():
+    from hearth.code_agent import _score
+    assert _score("FAILED t.py::a\n=== 2 failed, 48 passed in 0.3s ===") == (0, 2)
+    assert _score("ERROR collecting t.py\n=== 1 error in 0.1s ===") == (1, 1)
+    assert _score("Tests:       1 failed, 1 failed, 9 passed, 10 total") == (0, 1)
+    assert _score("something odd") == (2, 0)
+    assert (0, 2) < (1, 1)
+
+
+def test_deep_a_later_try_that_fails_to_answer_keeps_the_earlier_one(tmp_path, monkeypatch):
+    from hearth import code_agent
+    a, proj = _deep_agent(tmp_path, monkeypatch, [1])
+    turns = [("", [_call("write_file", path="a.py", content="x = 1\n")]), ("set x to 1", []), (None, [])]
+    monkeypatch.setattr(code_agent.CodeAgent, "_stream_turn", lambda self: turns.pop(0))
+    assert a.ask("make the test pass") == "set x to 1"
+    assert (proj / "a.py").read_text() == "x = 1\n"
+
+
+def test_deep_stops_trying_when_the_tests_cannot_run(tmp_path, monkeypatch):
+    a, proj = _deep_agent(tmp_path, monkeypatch, [1, 3])
+    a.set_verify("no-such-runner-xyz")
+    assert a.ask("go") == "set x to 1" and (proj / "a.py").read_text() == "x = 1\n"
+
+
+# ── robustness (2.15) ────────────────────────────────────────────────────────
+
+def test_a_request_that_got_nothing_back_is_tried_again(tmp_path, monkeypatch):
+    import contextlib
+    import httpx
+    from hearth import code_agent
+    monkeypatch.setattr(code_agent, "_RETRY_WAITS", (0, 0, 0))
+    a = _agent(str(tmp_path))
+    got, fails = [], [httpx.ConnectError("refused"), httpx.RemoteProtocolError("dropped")]
+    ok = _fake_stream(got, text="answer")
+
+    @contextlib.contextmanager
+    def stream(method, url, json, headers, timeout):
+        if fails:
+            raise fails.pop(0)
+        with ok(method, url, json, headers, timeout) as r:
+            yield r
+    monkeypatch.setattr(code_agent.httpx, "stream", stream)
+    notes = []
+    a._out = lambda kind, text="", **d: notes.append(text) if kind == "note" else None
+    assert a.ask("hi") == "answer"
+    assert sum("trying again" in n for n in notes) == 2
+
+
+def test_a_request_that_failed_halfway_is_not_tried_again(tmp_path, monkeypatch):
+    import contextlib
+    import json as _j
+    import httpx
+    from hearth import code_agent
+    monkeypatch.setattr(code_agent, "_RETRY_WAITS", (0, 0, 0))
+    a = _agent(str(tmp_path))
+    calls = []
+
+    @contextlib.contextmanager
+    def stream(method, url, json, headers, timeout):
+        calls.append(1)
+
+        class R:
+            def raise_for_status(self):
+                pass
+
+            def iter_lines(self):
+                yield "data: " + _j.dumps({"choices": [{"delta": {"content": "half"}}]})
+                raise httpx.ReadError("gone")
+        yield R()
+    monkeypatch.setattr(code_agent.httpx, "stream", stream)
+    assert a.ask("hi") == "" and len(calls) == 1      # what was shown can't be taken back: said, not redone
+
+
+def test_a_missing_program_gets_a_hint(tmp_path, monkeypatch):
+    from hearth import code_agent
+    assert "nothing like it" in code_agent._missing_hint("sh: 1: frobnicatez: not found", tmp_path)
+    monkeypatch.setattr(code_agent.shutil, "which", lambda n: "/usr/bin/python3" if n == "python3" else None)
+    assert "`python3`" in code_agent._missing_hint("sh: 1: python: not found", tmp_path)
+    a = _agent(str(tmp_path))
+    monkeypatch.undo()
+    out = a._exec_tool("run_shell", {"command": "frobnicatez --go"})
+    assert "[exit 127]" in out and "isn't installed here" in out
+
+
+
+def test_what_is_not_tried_again_and_whose_not_found_counts(tmp_path, monkeypatch):
+    import contextlib
+    import httpx
+    from hearth import code_agent
+    monkeypatch.setattr(code_agent, "_RETRY_WAITS", (0, 0, 0))
+    a = _agent(str(tmp_path))
+    calls = []
+
+    @contextlib.contextmanager
+    def stream(method, url, json, headers, timeout):
+        calls.append(1)
+        raise httpx.ReadTimeout("slow")
+        yield
+    monkeypatch.setattr(code_agent.httpx, "stream", stream)
+    assert a.ask("hi") == "" and len(calls) == 1
+    assert code_agent._missing_hint("Config: not found\nsh: 1: zzq: not found", tmp_path).count("`zzq`") == 1
+    assert code_agent._missing_hint("Config: not found", tmp_path) == ""
+    assert "can't reach it" in code_agent._missing_hint("sh: 1: ls: not found", tmp_path, confined=True)
