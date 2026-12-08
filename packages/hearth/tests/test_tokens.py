@@ -1,5 +1,7 @@
 """5.13: per-client API tokens."""
 
+import sys
+
 from fastapi.testclient import TestClient
 
 from hearth import cli, tokens
@@ -15,7 +17,7 @@ def test_tokens_are_per_client_and_off_until_required(tmp_path, monkeypatch, cap
     assert cli.main(["token", "add", "finterm"]) == 0
     t = capsys.readouterr().out.strip()
     assert t.startswith("hth_") and (tmp_path / "tokens" / "finterm").read_text().strip() == t
-    assert ((tmp_path / "tokens" / "finterm").stat().st_mode & 0o077) == 0
+    assert sys.platform == "win32" or ((tmp_path / "tokens" / "finterm").stat().st_mode & 0o077) == 0
     assert t not in (tmp_path / "tokens" / "tokens.json").read_text()  # (only its hash is kept)
     assert cli.main(["token", "add", "hearth"]) == 2 and cli.main(["token", "add", "Bad Name"]) == 2
     assert cli.main(["token", "require", "on"]) == 0

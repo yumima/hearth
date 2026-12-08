@@ -216,7 +216,7 @@ class Browser:
     """One headless browser, one tab. Use as a context manager."""
 
     def __init__(self, exe: str | None = None, timeout: float = 20.0, check=None):
-        self.exe = shutil.which(exe) if exe else find_chrome()
+        self.exe = (shutil.which(exe) if exe else find_chrome()) if os.name != "nt" else None
         if not self.exe:
             raise BrowserError("no Chrome or Chromium on this computer")
         self.timeout = timeout

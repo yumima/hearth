@@ -373,7 +373,14 @@ def link_programs(version: str, client: bool) -> None:
                     pass  # still running
             if link.exists():
                 n = next(n for n in range(1000) if not (bin_dir / f"{exe(name)}.{n}.old").exists())
-                link.rename(bin_dir / f"{exe(name)}.{n}.old")
+                for wait in (0.2, 0.5, 1, 2, 4, 0):  # (a scanner may hold a new file for a moment)
+                    try:
+                        link.rename(bin_dir / f"{exe(name)}.{n}.old")
+                        break
+                    except PermissionError:
+                        if not wait:
+                            raise
+                        time.sleep(wait)
         else:
             tmp.symlink_to(os.path.relpath(target, bin_dir))
         os.replace(tmp, link)

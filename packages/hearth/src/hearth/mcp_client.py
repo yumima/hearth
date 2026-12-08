@@ -256,6 +256,12 @@ class Server:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 p.wait(2)
             # (a wrapper — npx, uvx, sh -c — may have gone while what it started stays: the whole group)
+            if not hasattr(os, "killpg"):  # Windows: the process and what it started, by its tree
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=10)
+                with contextlib.suppress(OSError):
+                    p.kill()
+                return self._stop_http()
             with contextlib.suppress(OSError):
                 os.killpg(p.pid, 15)
             with contextlib.suppress(subprocess.TimeoutExpired):
@@ -263,6 +269,9 @@ class Server:
             time.sleep(0.2)
             with contextlib.suppress(OSError):
                 os.killpg(p.pid, 9)
+        self._stop_http()
+
+    def _stop_http(self) -> None:
         if self._http is not None:
             if self._session:
                 with contextlib.suppress(httpx.HTTPError):
