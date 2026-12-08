@@ -90,6 +90,7 @@ class Config:
     web_search: bool = True       # ask hearth to add its web search/fetch to chats;
                                   # false keeps a chat (and your tools' results) off the web
     memory: bool = True           # memory across chats (5.2): the memory file in each chat, and its tools
+    remote: bool = False          # (5.14) also listen on this computer's overlay-network addresses, for paired devices
     auto_retrieve: bool = True    # look in your indexed files before each question (3.6);
                                   # only passages that clearly bear on it are added
     providers: dict[str, Provider] = field(default_factory=lambda: {"hearth": Provider()})
@@ -160,6 +161,7 @@ def load() -> Config:
     cfg.web_search = data.get("web_search", cfg.web_search) is True
     cfg.auto_retrieve = data.get("auto_retrieve", True) is not False
     cfg.memory = data.get("memory", True) is not False
+    cfg.remote = data.get("remote", False) is True
     provs = data.get("providers") or {}
     if isinstance(provs, dict) and provs:
         cfg.providers = {}
@@ -253,6 +255,7 @@ def save(cfg: Config) -> Path:
         "web_search": cfg.web_search,
         **({} if cfg.auto_retrieve else {"auto_retrieve": False}),
         **({} if cfg.memory else {"memory": False}),
+        **({"remote": True} if cfg.remote else {}),
         "providers": {
             n: {"type": pr.type, "base_url": pr.base_url,
                 **({"api_key": pr.api_key} if pr.api_key else {})}

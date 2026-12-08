@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`db1fb20`](https://github.com/yumima/hearth/commit/db1fb20) artifacts and canvas; MCP pinning, deferred tools and skills; scheduled tasks (5.3, 5.8, 5.9)
 - [`9d5adc6`](https://github.com/yumima/hearth/commit/9d5adc6) code interpreter and its files; no cloud providers unasked; per-client tokens (5.4, 4.17, 5.6, 5.13)
 - [`712ff11`](https://github.com/yumima/hearth/commit/712ff11) memory: the built-in server starts enabled (5.2)
 - [`d36d41f`](https://github.com/yumima/hearth/commit/d36d41f) terminal rendering, input, status and commands; pins and styles; MCP in hearth code; memory (4.16, 4.18-4.22, 5.1, 5.2)

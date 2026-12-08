@@ -42,7 +42,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import __version__, prompts
 from . import backup
 from . import config as cfgmod
-from . import memory, projects, taint, tutor
+from . import devices, memory, projects, taint, tutor
 
 MAX_TOOL_ROUNDS = 8
 _STOP = object()  # sentinel: tell the host runner to stop
@@ -74,9 +74,44 @@ def _same_origin(origin: str, host: str) -> bool:
         return False
 
 
+_PAIR_PAGE = """<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>hearth: pair this device</title><style>body{font:16px system-ui;max-width:420px;margin:12vh auto;padding:0 20px;color:#222}
+input,button{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid #bbb;width:100%;box-sizing:border-box;margin-top:10px}
+button{background:#222;color:#fff;border:0}</style><h1>hearth</h1><p>Pair this device: on the computer, run
+<code>hearth client device add &lt;name&gt;</code> and type the code it shows.</p>
+<form method=post action=/api/pair><input name=code autocomplete=one-time-code autocapitalize=off spellcheck=false
+placeholder="code" aria-label="Pairing code" required><button>Pair</button></form>"""
+
+
+def _remote_check(request: Request) -> tuple[str | None, Response | None]:
+    """(5.14) a request from a device over the overlay network: (its name, None), or (None, the answer)."""
+    app = request.app
+    host = _host_only(request.headers.get("host", "")).strip("[]").lower()
+    peer = request.client.host if request.client else ""
+    if host not in app.state.remote_hosts or not devices.from_overlay(peer, app.state.remote_nets):
+        return None, JSONResponse({"error": "host not allowed"}, status_code=403)
+    name = devices.who(request.cookies.get(devices.COOKIE, ""))
+    if name is None:
+        if request.url.path == "/" and request.method == "GET":
+            return None, HTMLResponse(_PAIR_PAGE, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"})
+        if request.url.path == "/api/pair" and request.method == "POST":
+            return None, None
+        return None, JSONResponse({"error": "this device isn't paired"}, status_code=401)
+    if devices.refused(request.method, request.url.path):
+        return name, JSONResponse({"error": "that stays at the computer"}, status_code=403)
+    request.state.device = name
+    return name, None
+
+
 class _LocalGuard(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if _host_only(request.headers.get("host", "")) not in _ALLOWED_HOSTS:
+        peer = request.client.host if request.client else ""
+        remote = getattr(request.app.state, "remote_hosts", None) and peer not in ("127.0.0.1", "::1")
+        if remote:  # (5.14: only when remote access is on, and only from the overlay's addresses it listens on)
+            _, refused = _remote_check(request)
+            if refused is not None:
+                return refused
+        elif _host_only(request.headers.get("host", "")) not in _ALLOWED_HOSTS:
             return JSONResponse({"error": "host not allowed"}, status_code=403)
         h = request.headers
         followed_link = (request.method == "GET" and h.get("sec-fetch-mode") == "navigate"
@@ -482,6 +517,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     app.add_middleware(_LocalGuard)
     app.state.cfg = cfg
     app.state.host = None
+    app.state.remote_nets = ()
+    app.state.remote_hosts = None  # (5.14) cmd_serve: the overlay addresses it listens on, when remote access is on
     app.state.shutdown = None  # cmd_serve sets it
     # Shared resources are created in the lifespan; default to None so the lazy
     # accessors below can fill them in on first use under tests that skip it.
@@ -561,6 +598,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         decision = str(body.get("decision") or "") if isinstance(body, dict) else ""
         if decision not in ("once", "always", "deny"):
             return JSONResponse({"error": "decision is once, always or deny"}, status_code=400)
+        if decision == "always" and getattr(request.state, "device", None):
+            decision = "once"  # (5.14: a tool's standing rule is changed at the computer)
         fut = app.state.approvals.get(aid)
         if fut is None or fut.done():
             return JSONResponse({"error": "no such request (answered, or the turn ended)"}, status_code=404)
@@ -1126,6 +1165,22 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     # (an opaque origin: no cookies, no reach into this page or its API, no network)
     _artifacts: dict[str, bytes] = {}
 
+    @app.post("/api/pair")
+    async def api_pair(request: Request) -> Response:
+        """(5.14) a device's one-time code, for its token (a cookie only this site's requests carry)."""
+        form = await request.form()
+        try:
+            got = await asyncio.to_thread(devices.pair, str(form.get("code") or ""))
+        except devices.Damaged:
+            got = None
+        if got is None:
+            return HTMLResponse(_PAIR_PAGE.replace("<form", "<p><b>That code didn't work</b> (wrong, used, or older than 15 minutes).</p><form"),
+                                status_code=401, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"})
+        name, token = got
+        r = Response(status_code=303, headers={"Location": "/"})
+        r.set_cookie(devices.COOKIE, token, max_age=400 * 86400, httponly=True, samesite="strict", path="/")
+        return r
+
     @app.post("/api/artifacts")
     async def api_artifact_put(request: Request) -> JSONResponse:
         try:
@@ -1157,6 +1212,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             return Response("gone: open it again from the chat", status_code=404, media_type="text/plain")
         return Response(page, media_type="text/html; charset=utf-8", headers={
             "X-DNS-Prefetch-Control": "off",
+            "Permissions-Policy": "camera=(), microphone=(), display-capture=(), geolocation=(), usb=(), serial=()",
             "Content-Security-Policy": ("sandbox allow-scripts; default-src 'none'; webrtc 'block'; "
                                         "script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; "
                                         "img-src data: blob:; font-src data:; media-src data: blob:; "

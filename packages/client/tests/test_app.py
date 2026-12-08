@@ -3,6 +3,8 @@ backend so they're deterministic and fast (no real engine needed)."""
 
 from __future__ import annotations
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from hearth_client import config as cfgmod
@@ -1258,3 +1260,41 @@ def test_an_artifact_is_served_alone_in_a_sandbox(tmp_path, monkeypatch):
     assert c.post("/api/artifacts", json={"kind": "js", "content": "x"}).status_code == 400
     assert c.get("/api/artifacts/nope").status_code == 404
     assert c.get("/").headers["x-frame-options"] == "DENY" and "frame-src 'self'" in c.get("/").headers["content-security-policy"]
+
+
+def test_a_device_pairs_once_and_stays_off_what_stays_at_the_computer(tmp_path, monkeypatch):
+    """5.14: over the overlay only a paired device gets in, and not to the agent or settings."""
+    from hearth_client import devices
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    app = create_app(cfgmod.Config(auto_retrieve=False))
+    app.state.remote_hosts = {"100.101.102.103"}
+    app.state.remote_nets = ("100.64.0.0/10",)
+    far = TestClient(app, base_url="http://100.101.102.103:8765", client=("100.101.7.8", 5000))
+    assert "Pair this device" in far.get("/").text
+    assert far.get("/api/chats").status_code == 401
+    assert TestClient(app, base_url="http://192.168.1.5:8765", client=("100.101.7.8", 5000)).get("/").status_code == 403  # (not a host it serves)
+    lan = TestClient(app, base_url="http://100.101.102.103:8765", client=("192.168.1.20", 5000))
+    assert lan.get("/").status_code == 403  # (routed to the overlay address from the LAN)
+    code = devices.add("phone")
+    assert far.post("/api/pair", data={"code": "0000-0000-0000-0000"}).status_code == 401
+    r = far.post("/api/pair", data={"code": code.replace("-", "").upper()}, follow_redirects=False)
+    assert r.status_code == 303 and "httponly" in r.headers["set-cookie"].lower() and "samesite=strict" in r.headers["set-cookie"].lower()
+    assert far.get("/api/chats").status_code == 200
+    assert far.get("/api/agent/sessions").status_code == 403 and far.post("/api/shutdown").status_code == 403
+    assert far.put("/api/tools/policy", json={}).status_code == 403
+    assert far.put("/api/instructions", json={"text": "x"}).status_code == 403 and far.get("/api/instructions").status_code == 200
+    assert far.put("/api/memory", json={}).status_code == 403 and far.get("/api/servers").status_code == 403
+    other = TestClient(app, base_url="http://100.101.102.103:8765", client=("100.101.7.9", 5000))
+    assert other.post("/api/pair", data={"code": code}).status_code == 401  # (once)
+    assert devices.listing()[0]["paired"] and devices.remove("phone")
+    assert far.get("/api/chats").status_code == 401
+
+
+def test_a_damaged_device_list_is_never_written_over(tmp_path, monkeypatch):
+    from hearth_client import devices
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    devices._store().parent.mkdir(parents=True)
+    devices._store().write_text("{not json")
+    with pytest.raises(devices.Damaged):
+        devices.add("phone")
+    assert devices._store().read_text() == "{not json" and devices.pair("0000000000000000") is None
