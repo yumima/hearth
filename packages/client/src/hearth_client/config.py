@@ -67,6 +67,7 @@ class Config:
                                   # "" lets the backend pick its default voice
     web_search: bool = True       # ask hearth to add its web search/fetch to chats;
                                   # false keeps a chat (and your tools' results) off the web
+    memory: bool = True           # memory across chats (5.2): the memory file in each chat, and its tools
     auto_retrieve: bool = True    # look in your indexed files before each question (3.6);
                                   # only passages that clearly bear on it are added
     providers: dict[str, Provider] = field(default_factory=lambda: {"hearth": Provider()})
@@ -136,6 +137,7 @@ def load() -> Config:
     # Off unless it plainly says on: a typo must not put a chat on the web.
     cfg.web_search = data.get("web_search", cfg.web_search) is True
     cfg.auto_retrieve = data.get("auto_retrieve", True) is not False
+    cfg.memory = data.get("memory", True) is not False
     provs = data.get("providers") or {}
     if isinstance(provs, dict) and provs:
         cfg.providers = {}
@@ -228,6 +230,7 @@ def save(cfg: Config) -> Path:
         "tts_voice": cfg.tts_voice,
         "web_search": cfg.web_search,
         **({} if cfg.auto_retrieve else {"auto_retrieve": False}),
+        **({} if cfg.memory else {"memory": False}),
         "providers": {
             n: {"type": pr.type, "base_url": pr.base_url,
                 **({"api_key": pr.api_key} if pr.api_key else {})}

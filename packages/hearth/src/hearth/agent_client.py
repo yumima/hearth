@@ -137,8 +137,8 @@ class RemoteAgent:
     def set_verify(self, cmd: str | None) -> None:
         self._try("the test command", lambda: self._call("POST", f"/sessions/{self.id}/settings", json={"verify": cmd}))
 
-    def add_context(self, text: str) -> None:
-        if not self._try("adding it", lambda: self._call("POST", f"/sessions/{self.id}/context", json={"text": text})):
+    def add_context(self, text: str, said: bool = True) -> None:
+        if not self._try("adding it", lambda: self._call("POST", f"/sessions/{self.id}/context", json={"text": text, "said": said})):
             raise ValueError("not added")
 
     def _safe(self, path: str) -> Path:
@@ -178,7 +178,7 @@ class RemoteAgent:
             except httpx.HTTPError:
                 pass
             self._show("stopped", "(interrupted)")
-            self._failed = True
+            self._failed = self.interrupted = True
             return self._result("")
         except httpx.HTTPError as e:
             self._show("error", f"agent request failed: {e}")
@@ -210,6 +210,11 @@ class RemoteAgent:
                 for k, v in evt.items():
                     if isinstance(v, (int, float)):
                         self._usage[k] = self._usage.get(k, 0) + v
+                from .termstatus import stats_of  # (4.20: /stats, /context and the status line)
+                stats_of(self).usage(evt)
+            if kind == "tool":
+                from .termstatus import stats_of
+                stats_of(self).tool_calls += 1
             if kind == "error":
                 self._failed = True
             if kind == "done":

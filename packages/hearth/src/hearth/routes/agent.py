@@ -184,7 +184,7 @@ async def context(request: Request, sid: str):
     d = await _body(request)
     if s.busy:
         raise HTTPException(409, "this session is answering")
-    s.add_context(str(d.get("text") or ""))
+    s.add_context(str(d.get("text") or ""), said=d.get("said") is not False)
     return s.summary()
 
 

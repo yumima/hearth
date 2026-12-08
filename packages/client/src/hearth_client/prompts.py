@@ -247,3 +247,32 @@ def clean_branches(m) -> dict | None:
         if len(got["vers"]) < 2:
             return None
     return got
+
+
+# ── styles (4.16): how answers are written, chosen per chat ──
+STYLES = {
+    "concise": "Style for this chat: concise. Answer in as few words as do the job: the answer first, "
+               "no preamble, no recap, lists only when they help. Expand only when asked.",
+    "explanatory": "Style for this chat: explanatory. Teach as you answer: give the reasoning and the why, "
+                   "define terms the user may not know, use a small example where it helps, and end "
+                   "with what to look at next.",
+    "formal": "Style for this chat: formal. Write in complete, precise sentences in a professional "
+              "register, without contractions, slang or emoji.",
+}
+STYLE_TEXT_MAX = 2000
+
+
+def with_style(messages: list[dict], style, text=None) -> list[dict]:
+    """A chat's style as a system note after its other system messages; a
+    custom one is the user's own words (capped)."""
+    if style == "custom":
+        t = " ".join(str(text or "").split())[:STYLE_TEXT_MAX]
+        note = f"Style for this chat, in the user's words: {t}" if t else ""
+    else:
+        note = STYLES.get(style, "") if isinstance(style, str) else ""
+    if not note:
+        return messages
+    n = 0
+    while n < len(messages) and messages[n].get("role") == "system":
+        n += 1
+    return [*messages[:n], {"role": "system", "content": note}, *messages[n:]]
