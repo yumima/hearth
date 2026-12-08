@@ -26,13 +26,14 @@ import re
 import secrets
 import sqlite3
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -210,7 +211,8 @@ def _extract_text(name: str, data: bytes) -> str:
         f"unsupported document type '{ext}' — attach an image, PDF, DOCX, or text file")
 
 
-_CHATS_SCHEMA_VERSION = 2  # 2: messages.steps (what a turn did, condensed), messages.sources (its citations)
+_CHATS_SCHEMA_VERSION = 3  # 2: messages.steps (what a turn did, condensed), messages.sources (its citations)
+#                            3: messages.reasoning, messages.images (files in images/, by reference): 4.5, 4.6
 
 
 def _open_chats_db() -> sqlite3.Connection:
@@ -247,14 +249,55 @@ def _open_chats_db() -> sqlite3.Connection:
                 "conv_id TEXT, seq INTEGER, role TEXT, content TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id)")
     have = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
-    for col in ("steps", "sources", "checks"):  # 3.1, 3.2, 3.9: schema 2
+    was = con.execute("PRAGMA user_version").fetchone()[0]
+    if 0 < was < _CHATS_SCHEMA_VERSION:  # (4.5: an upgrade: a copy as it was, before its schema changes)
+        snap = d / f"chats.db.before-schema{_CHATS_SCHEMA_VERSION}"
+        if not snap.exists():
+            part = snap.with_name(snap.name + ".part")
+            bk = None
+            try:
+                bk = sqlite3.connect(part)
+                con.backup(bk)
+                bk.close()
+                bk = None
+                if os.name == "posix":
+                    part.chmod(0o600)
+                part.replace(snap)  # (whole, or not there: a half-made copy isn't taken for one)
+            except (sqlite3.Error, OSError) as e:
+                log.warning("no snapshot before the schema change: %s", e)
+            finally:
+                if bk is not None:
+                    bk.close()
+                part.unlink(missing_ok=True)
+    for col in ("steps", "sources", "checks", "branches", "reasoning", "images", "search"):  # 3.1–3.9, 4.3–4.5
         if col not in have:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
+    if "search" not in have:  # 4.4: what a message says, folded, for search (filled in for the chats there are)
+        last = -1
+        while True:  # (a batch at a time: older chats may hold whole pictures inline)
+            rows = con.execute("SELECT rowid, content FROM messages WHERE rowid > ? ORDER BY rowid LIMIT 200",
+                               (last,)).fetchall()
+            if not rows:
+                break
+            for rid, c in rows:
+                content = _loads(c)
+                moved = _content_to_refs(content)  # (4.6: a picture inline moves to the files, the row keeps its reference)
+                con.execute("UPDATE messages SET search=?" + (", content=?" if moved != content else "") + " WHERE rowid=?",
+                            (_fold(_visible_text(content)), *((json.dumps(moved),) if moved != content else ()), rid))
+            last = rows[-1][0]
+            con.commit()
+    con.create_function("hfold", 1, lambda s: _fold(s) if isinstance(s, str) else s, deterministic=True)
+    if "custom_title" not in {r[1] for r in con.execute("PRAGMA table_info(conversations)")}:  # 4.4: renamed
+        con.execute("ALTER TABLE conversations ADD COLUMN custom_title INTEGER DEFAULT 0")
     projects.ensure_schema(con)  # 3.7: projects, conversations.project_id
     # Language tutor: student profile, spaced-repetition items, lesson history.
     tutor.ensure_schema(con)
     con.execute(f"PRAGMA user_version={_CHATS_SCHEMA_VERSION}")  # for future migrations
     con.commit()
+    try:
+        _sweep_images(con)  # (pictures left by chats deleted before, or a crash)
+    except (sqlite3.Error, OSError) as e:
+        log.warning("image sweep: %s", e)
     return con
 
 
@@ -531,19 +574,78 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     # ── conversation persistence ─────────────────────────────────────────────
     @app.get("/api/chats")
-    async def list_chats() -> JSONResponse:
+    async def list_chats(q: str = "") -> JSONResponse:
+        """The chats, newest first; with q, those whose title or messages hold
+        it (4.4), each with a snippet around the first place it's found."""
         con = _db()
+        q = " ".join(q.split())[:200]
+        f = _fold(q)
+        like = "%" + f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
         def _read():
-            return con.execute(
+            if not q:
+                return [(*r, None) for r in con.execute(
+                    "SELECT c.id, c.title, c.updated, "
+                    "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id "
+                    "FROM conversations c ORDER BY c.updated DESC").fetchall()]
+            rows = con.execute(
                 "SELECT c.id, c.title, c.updated, "
-                "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id "
-                "FROM conversations c ORDER BY c.updated DESC").fetchall()
+                "(SELECT count(*) FROM messages m WHERE m.conv_id = c.id), c.project_id, "
+                "(SELECT m.content FROM messages m WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\' "
+                " ORDER BY m.seq LIMIT 1) "
+                "FROM conversations c WHERE hfold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
+                "WHERE m.conv_id = c.id AND m.search LIKE ? ESCAPE '\\') ORDER BY c.updated DESC LIMIT 200",
+                (like, like, like)).fetchall()
+            return [(*r[:5], _snippet(r[5], q)) for r in rows]
 
         async with app.state.db_lock:
             rows = await asyncio.to_thread(_read)
         return JSONResponse({"chats": [
-            {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3], "project": r[4]} for r in rows]})
+            {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3], "project": r[4],
+             **({"match": r[5]} if r[5] else {})} for r in rows]})
+
+    @app.patch("/api/chats/{cid}")
+    async def rename_chat(cid: str, request: Request) -> JSONResponse:
+        """A title the user gives (4.4): kept from then on, not replaced by one
+        made from the first message."""
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
+        title = body.get("title") if isinstance(body, dict) else None
+        if not isinstance(title, str) or not title.strip():
+            return JSONResponse({"error": "a title is needed"}, status_code=400)
+        title = " ".join(title.split())[:120]
+        con = _db()
+
+        def _write():
+            n = con.execute("UPDATE conversations SET title=?, custom_title=1 WHERE id=?", (title, cid)).rowcount
+            con.commit()
+            return n
+
+        async with app.state.db_lock:
+            n = await asyncio.to_thread(_write)
+        return JSONResponse({"ok": True, "title": title} if n else {"error": "not found"}, status_code=200 if n else 404)
+
+    @app.get("/api/chats/{cid}/export")
+    async def export_chat(cid: str, fmt: str = Query("md", alias="format")) -> Response:
+        """The chat as a file (4.4): Markdown to read, or JSON (what the window
+        keeps) to take elsewhere."""
+        got = await get_chat(cid)
+        if got.status_code != 200:
+            return got
+        if fmt not in ("md", "json"):
+            return JSONResponse({"error": "format is md or json"}, status_code=400)
+        chat = json.loads(got.body)
+        name = re.sub(r"[^\w .-]+", "", chat.get("title") or "chat").strip()[:60] or "chat"
+        ascii_name = re.sub(r"[^A-Za-z0-9 ._-]+", "", name).strip() or "chat"
+        disp = (f'attachment; filename="{ascii_name}.{fmt}"; '
+                f"filename*=UTF-8''{urllib.parse.quote(name + '.' + fmt)}")
+        if fmt == "json":
+            return Response(json.dumps(chat, ensure_ascii=False, indent=2), media_type="application/json",
+                            headers={"Content-Disposition": disp})
+        return Response(_as_markdown(chat), media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": disp})
 
     @app.get("/api/chats/{cid}")
     async def get_chat(cid: str) -> JSONResponse:
@@ -554,7 +656,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if not c:
                 return None, []
             msgs = con.execute(
-                "SELECT role, content, steps, sources, checks FROM messages WHERE conv_id=? ORDER BY seq",
+                "SELECT role, content, steps, sources, checks, branches, reasoning, images FROM messages "
+                "WHERE conv_id=? ORDER BY seq",
                 (cid,)).fetchall()
             return c, msgs
 
@@ -563,7 +666,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if not c:
             return JSONResponse({"error": "not found"}, status_code=404)
         out = []
-        for role, content, steps, sources, checks in msgs:
+        for role, content, steps, sources, checks, branches, reasoning, images in msgs:
             try:
                 content = json.loads(content)
             except (ValueError, TypeError):
@@ -578,6 +681,22 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             try:
                 if checks and isinstance(got := json.loads(checks), dict):
                     m["citecheck"] = got
+            except ValueError:
+                pass
+            if reasoning:  # 4.5: its thinking, and how long
+                try:
+                    got = json.loads(reasoning)
+                    m["reasoning"], m["thinkSecs"] = str(got.get("text") or ""), int(got.get("secs") or 0)
+                except (ValueError, AttributeError, TypeError):
+                    pass
+            try:  # 4.5: the pictures it made, by reference
+                if images and isinstance(got := json.loads(images), list):
+                    m["images"] = [u for u in got if isinstance(u, str) and (_IMG_REF.fullmatch(u) or _INLINE_IMG.match(u))]
+            except ValueError:
+                pass
+            try:  # 4.3: the other versions of the conversation from here on
+                if branches and isinstance(got := json.loads(branches), dict):
+                    m["vers"], m["vi"] = got.get("vers"), got.get("vi")
             except ValueError:
                 pass
             out.append(m)
@@ -601,19 +720,26 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         def _write():
             project = pid
             exists = con.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone()
-            if exists:
-                con.execute("UPDATE conversations SET title=?, updated=?" + (", project_id=?" if "project" in body else "")
+            if exists:  # (a title the user gave stays: 4.4)
+                con.execute("UPDATE conversations SET title=CASE WHEN custom_title THEN title ELSE ? END, updated=?"
+                            + (", project_id=?" if "project" in body else "")
                             + " WHERE id=?", (title, now, *((project,) if "project" in body else ()), cid))
             else:
                 con.execute("INSERT INTO conversations(id,title,created,updated,project_id) VALUES(?,?,?,?,?)",
                             (cid, title, now, now, project))
             con.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             con.executemany(
-                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks) VALUES(?,?,?,?,?,?,?)",
-                [(cid, i, m.get("role", ""), json.dumps(m.get("content")),
+                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks,branches,reasoning,images,search) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                [(cid, i, m.get("role", ""), json.dumps(_content_to_refs(m.get("content"))),
                   json.dumps(st) if (st := prompts.clean_steps(m.get("steps"))) else None,
                   json.dumps(so) if (so := prompts.clean_sources(m.get("sources"))) else None,
-                  json.dumps(ck) if (ck := prompts.clean_check(m.get("citecheck"))) else None)
+                  json.dumps(ck) if (ck := prompts.clean_check(m.get("citecheck"))) else None,
+                  json.dumps(br) if (br := prompts.clean_branches(m)) else None,
+                  json.dumps({"text": m["reasoning"][:REASONING_KEEP], "secs": int(m.get("thinkSecs") or 0)})
+                  if isinstance(m.get("reasoning"), str) and m["reasoning"].strip() else None,
+                  json.dumps(ims) if (ims := _images_to_refs(m.get("images"))) else None,
+                  _fold(_visible_text(m.get("content"))))
                  for i, m in enumerate(messages) if isinstance(m, dict)])
             con.commit()
 
@@ -629,6 +755,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             con.execute("DELETE FROM conversations WHERE id=?", (cid,))
             con.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             con.commit()
+            _sweep_images(con)  # (its pictures go with it)
 
         async with app.state.db_lock:
             await asyncio.to_thread(_write)
@@ -729,6 +856,29 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             await asyncio.to_thread(rag._do_forget, str(f), pid)
             f.unlink(missing_ok=True)
         return JSONResponse({"ok": True})
+
+    @app.get("/api/images/{name}")
+    async def image(name: str) -> Response:
+        """A picture a chat holds (4.5, 4.6), by its hash."""
+        f = _image_file(f"/api/images/{name}")
+        if f is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return Response(await asyncio.to_thread(f.read_bytes), media_type="image/" + f.suffix[1:].replace("jpg", "jpeg"),
+                        headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+    @app.post("/api/highlight")
+    async def highlight(request: Request) -> JSONResponse:
+        """Code blocks of a finished answer, highlighted here (4.2: no script
+        from anywhere else): {"blocks": [{"code", "lang"}]} → {"html": [...]},
+        each the code escaped, in spans with Pygments' short classes; null for
+        a block left as it was (no language known, too long)."""
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
+        blocks = body.get("blocks") if isinstance(body, dict) and isinstance(body.get("blocks"), list) else []
+        out = await asyncio.to_thread(lambda: [_highlight(b) for b in blocks[:HIGHLIGHT_MAX_BLOCKS]])
+        return JSONResponse({"html": out})
 
     @app.post("/api/rag/notes")
     async def rag_notes(request: Request) -> JSONResponse:
@@ -1071,7 +1221,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         body = await request.json()
         prov = app.state.cfg.active()
         host = app.state.host
-        messages = list(body.get("messages") or [])
+        messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
         base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools")}
         # 3.12: a chat that has read untrusted content (tool output, earlier or now)
         # holds MCP actions with side effects until the user allows them by name
@@ -1398,6 +1548,215 @@ def _auto_done(job, store) -> None:
     if not job.cancelled():
         job.exception()  # (seen: not logged as never retrieved)
 log = logging.getLogger("hearth_client")
+
+
+# ── images (4.5, 4.6): kept as files, by their hash; a chat holds references ──
+REASONING_KEEP = 100_000
+IMAGE_MAX_BYTES = 20 * 1024 * 1024
+_IMG_REF = re.compile(r"/api/images/[0-9a-f]{64}\.(?:png|jpe?g|webp|gif)")
+_DATA_URL = re.compile(r"data:image/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)\Z", re.S)
+_INLINE_IMG = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+\Z")
+IMAGES_TO_MODEL = 8                 # the latest pictures a turn sends the model, read back from their files
+IMAGES_TO_MODEL_BYTES = 40 * 1024 * 1024
+
+
+def _images_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    d = Path(base) / "hearth-client" / "images"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def _store_image(url: str) -> str | None:
+    """A data: URL saved as a file (once: by its hash); its reference, or None."""
+    m = _DATA_URL.match(url or "")
+    if not m:
+        return None
+    try:
+        raw = base64.b64decode(re.sub(r"\s+", "", m.group(2)), validate=True)
+    except (ValueError, TypeError):
+        return None
+    if not raw or len(raw) > IMAGE_MAX_BYTES:
+        return None
+    ext = {"jpg": "jpeg"}.get(m.group(1), m.group(1))
+    name = f"{hashlib.sha256(raw).hexdigest()}.{ext}"
+    f = _images_dir() / name
+    if not f.exists():
+        tmp = f.with_suffix(".part")
+        tmp.write_bytes(raw)
+        if os.name == "posix":
+            tmp.chmod(0o600)
+        tmp.replace(f)
+    return f"/api/images/{name}"
+
+
+def _images_to_refs(images) -> list[str]:
+    out = []
+    for u in images if isinstance(images, list) else []:
+        if isinstance(u, str):
+            ref = u if _IMG_REF.fullmatch(u) else _store_image(u)
+            if ref:
+                out.append(ref)
+            elif _INLINE_IMG.match(u) and len(u) <= 2_000_000:  # (a kind not kept as a file, e.g. SVG: kept as it is)
+                out.append(u)
+    return out[:20]
+
+
+def _content_to_refs(content):
+    """A message's pictures stored as files, the message holding their references."""
+    if not isinstance(content, list):
+        return content
+    out = []
+    for p in content:
+        url = ((p.get("image_url") or {}).get("url") if isinstance(p, dict) and p.get("type") == "image_url" else None)
+        if isinstance(url, str) and url.startswith("data:"):
+            ref = _store_image(url)
+            if ref:
+                p = {**p, "image_url": {**p["image_url"], "url": ref}}
+        out.append(p)
+    return out
+
+
+def _image_file(ref: str) -> Path | None:
+    if not isinstance(ref, str) or not _IMG_REF.fullmatch(ref):
+        return None
+    f = _images_dir() / ref.rsplit("/", 1)[1]
+    return f if f.is_file() else None
+
+
+def _refs_to_data(messages: list) -> list:
+    """What goes to the model: a picture by reference read back into a data: URL.
+    The latest IMAGES_TO_MODEL only (within IMAGES_TO_MODEL_BYTES); one before
+    them is a note: the model saw it then, and its answer is there."""
+    want, used = set(), 0
+    for mi in range(len(messages) - 1, -1, -1):
+        c = messages[mi].get("content") if isinstance(messages[mi], dict) else None
+        for pi in range(len(c) - 1, -1, -1) if isinstance(c, list) else ():
+            p = c[pi]
+            if not (isinstance(p, dict) and p.get("type") == "image_url"):
+                continue
+            url = (p.get("image_url") or {}).get("url") if isinstance(p.get("image_url"), dict) else None
+            f = _image_file(url) if isinstance(url, str) else None
+            size = f.stat().st_size if f is not None else len(url or "")
+            if len(want) < IMAGES_TO_MODEL and used + size <= IMAGES_TO_MODEL_BYTES:
+                want.add((mi, pi))
+                used += size
+    out = []
+    for mi, m in enumerate(messages):
+        c = m.get("content") if isinstance(m, dict) else None
+        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c):
+            parts = []
+            for pi, p in enumerate(c):
+                if isinstance(p, dict) and p.get("type") == "image_url":
+                    url = (p.get("image_url") or {}).get("url") if isinstance(p.get("image_url"), dict) else None
+                    if (mi, pi) not in want:
+                        parts.append({"type": "text", "text": "[an image shown earlier]"})
+                        continue
+                    f = _image_file(url) if isinstance(url, str) else None
+                    if f is not None:
+                        mime = "image/" + f.suffix[1:].replace("jpg", "jpeg")
+                        p = {**p, "image_url": {**p["image_url"],
+                                                "url": f"data:{mime};base64," + base64.b64encode(f.read_bytes()).decode()}}
+                parts.append(p)
+            m = {**m, "content": parts}
+        out.append(m)
+    return out
+
+
+def _sweep_images(con: sqlite3.Connection) -> int:
+    """Picture files no chat refers to any more, removed (4.5): a deleted chat's
+    go with it. Returns how many."""
+    used: set[str] = set()
+    for (row,) in con.execute("SELECT coalesce(content,'') || coalesce(images,'') || coalesce(branches,'') "
+                              "FROM messages WHERE content LIKE '%/api/images/%' OR images LIKE '%/api/images/%' "
+                              "OR branches LIKE '%/api/images/%'"):
+        used.update(re.findall(r"/api/images/([0-9a-f]{64}\.[a-z]+)", row or ""))
+    gone = 0
+    d = _images_dir()
+    for f in d.iterdir():
+        if f.is_file() and re.fullmatch(r"[0-9a-f]{64}\.[a-z]+", f.name) and f.name not in used:
+            f.unlink(missing_ok=True)
+            gone += 1
+    return gone
+
+
+def _loads(raw):
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return raw
+
+
+def _visible_text(content) -> str:
+    """What a message says, as shown: its text parts, spaces collapsed."""
+    text = content if isinstance(content, str) else " ".join(
+        p.get("text", "") for p in content or [] if isinstance(p, dict) and isinstance(p.get("text"), str)) \
+        if isinstance(content, list) else ""
+    return " ".join(text.split())
+
+
+def _fold(text: str) -> str:
+    return (text or "").casefold()
+
+
+def _snippet(raw, q: str) -> str | None:
+    """A few words around where q is in a stored message (4.4)."""
+    if not raw:
+        return None
+    text = _visible_text(_loads(raw))
+    if not text:
+        return None
+    ft, fq = _fold(text), _fold(q)
+    at = ft.find(fq) if len(ft) == len(text) else -1  # (where folding keeps lengths, the same place)
+    if at < 0:
+        m = re.search(re.escape(q), text, re.I)
+        at = m.start() if m else 0  # (folded alike, written otherwise — ß and ss: its start)
+    end = at + len(q)
+    lo = max(0, at - 40)
+    return ("…" if lo else "") + text[lo:end + 60] + ("…" if end + 60 < len(text) else "")
+
+
+def _as_markdown(chat: dict) -> str:
+    """A chat as Markdown: who said what, the sources each answer cited."""
+    out = [f"# {chat.get('title') or 'Chat'}", ""]
+    for m in chat.get("messages") or []:
+        c = m.get("content")
+        text = c if isinstance(c, str) else "\n".join(
+            p.get("text", "") if p.get("type") == "text" else "[image]" for p in c or [] if isinstance(p, dict))
+        who = {"user": "You", "assistant": "Hearth"}.get(m.get("role"))
+        if not who:  # (a tool's or the system's words aren't either's)
+            continue
+        out += [f"## {who}", "", text.strip(), ""]
+        srcs = [s for s in m.get("sources") or [] if isinstance(s, dict) and s.get("url")]
+        if srcs:
+            out += ["Sources:", *[f"- [{s.get('n', '')}] {s.get('title') or s['url']} — {s['url']}" for s in srcs], ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+HIGHLIGHT_MAX_BLOCKS = 60
+HIGHLIGHT_MAX_CHARS = 200_000
+
+
+def _highlight(block) -> str | None:
+    """One code block as highlighted HTML (Pygments escapes the code), or None."""
+    if not isinstance(block, dict) or not isinstance(block.get("code"), str):
+        return None
+    code, lang = block["code"], str(block.get("lang") or "").strip().lower()[:40]
+    if not lang or len(code) > HIGHLIGHT_MAX_CHARS or lang in ("text", "plain", "txt", "mermaid", "math"):
+        return None
+    try:
+        from pygments import highlight as _hl
+        from pygments.formatters import HtmlFormatter
+        from pygments.lexers import get_lexer_by_name
+        from pygments.util import ClassNotFound
+    except ImportError:
+        return None
+    try:
+        lexer = get_lexer_by_name(lang, stripnl=False, ensurenl=False)
+    except ClassNotFound:
+        return None
+    html = _hl(code, lexer, HtmlFormatter(nowrap=True, classprefix="hl-"))
+    return html[:-1] if html.endswith("\n") and not code.endswith("\n") else html
 
 
 _notes_running: set = set()  # the indexes notes are being written for now (3.11): one job each

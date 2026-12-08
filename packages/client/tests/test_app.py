@@ -334,8 +334,8 @@ def test_the_chats_are_the_owners(tmp_path, monkeypatch):
         os.umask(old)
     d = tmp_path / "hearth-client"
     assert stat.S_IMODE(d.stat().st_mode) == 0o700
-    for f in d.iterdir():
-        assert stat.S_IMODE(f.stat().st_mode) == 0o600, f
+    for f in d.iterdir():  # (the pictures' folder: the owner's too — 4.5)
+        assert stat.S_IMODE(f.stat().st_mode) == (0o700 if f.is_dir() else 0o600), f
     con.close()
 
 
@@ -759,3 +759,110 @@ def test_the_users_own_index_does_not_taint_and_an_approval_is_used_once(monkeyp
     c.post("/api/chat", json={"model": "m", "messages": web, "approve_tools": ["s__send"]})
     assert [a["q"] for a in app.state.host.got] == ["1"]  # allowed once: the second is held
     assert n[0].get("hearth_tainted") is True
+
+
+def test_a_chat_keeps_the_other_versions_of_its_answers(tmp_path, monkeypatch):
+    """4.3: regenerated answers and edited questions keep what they replaced."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    old = [{"role": "assistant", "content": "first answer"}, {"role": "user", "content": "and then?"},
+           {"role": "assistant", "content": "more", "vers": [None, [{"role": "assistant", "content": "x"}]], "vi": 0}]
+    msgs = [{"role": "user", "content": "q"},
+            {"role": "assistant", "content": "second answer", "vers": [old, None, "junk"], "vi": 1},
+            {"role": "user", "content": "bad", "vers": [None], "vi": 3}]
+    assert c.put("/api/chats/b1", json={"title": "t", "messages": msgs}).status_code == 200
+    got = c.get("/api/chats/b1").json()["messages"]
+    assert got[1]["vi"] == 1 and got[1]["vers"][1] is None and got[1]["vers"][2] is None
+    kept = got[1]["vers"][0]
+    assert [m["content"] for m in kept] == ["first answer", "and then?", "more"]
+    assert kept[2]["vers"][1][0]["content"] == "x"  # (a version's own versions)
+    assert "vers" not in got[2]  # (not a valid set of versions: none)
+
+
+def test_chats_are_searched_renamed_and_exported(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    c.put("/api/chats/a", json={"title": "Pasta", "messages": [{"role": "user", "content": "how long to boil 100%_durum spaghetti?"},
+                                                              {"role": "assistant", "content": "About 9 minutes.",
+                                                               "sources": [{"n": 1, "title": "Box", "url": "https://x.org"}]}]})
+    c.put("/api/chats/b", json={"title": "Bikes", "messages": [{"role": "user", "content": "chain lube?"}]})
+    got = c.get("/api/chats", params={"q": "100%_d"}).json()["chats"]
+    assert [x["id"] for x in got] == ["a"] and "100%_durum" in got[0]["match"]
+    assert c.get("/api/chats", params={"q": "h%e"}).json()["chats"] == []  # (a % is looked for, not a wildcard)
+    assert c.patch("/api/chats/b", json={"title": "  My   bikes "}).json()["title"] == "My bikes"
+    c.put("/api/chats/b", json={"title": "chain lube?", "messages": [{"role": "user", "content": "chain lube?"}]})
+    assert c.get("/api/chats/b").json()["title"] == "My bikes"  # (kept)
+    assert c.patch("/api/chats/zz", json={"title": "x"}).status_code == 404
+    md = c.get("/api/chats/a/export").text
+    assert md.startswith("# Pasta") and "## You" in md and "[1] Box — https://x.org" in md
+    assert c.get("/api/chats/a/export", params={"format": "json"}).json()["id"] == "a"
+
+
+def test_too_many_or_too_big_versions_are_trimmed_not_dropped(monkeypatch):
+    from hearth_client import prompts
+    big = "data:image/png;base64," + "A" * 30_000
+    vers = [[{"role": "assistant", "content": f"v{k}"}] for k in range(60)] + [None]
+    got = prompts.clean_branches({"vers": vers, "vi": 60})
+    assert len(got["vers"]) == 50 and got["vers"][got["vi"]] is None and got["vers"][0][0]["content"] == "v11"
+    img = prompts.clean_branches({"vers": [[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": big}}]}],
+                                           None], "vi": 1})
+    assert img["vers"][0][0]["content"] == [{"type": "text", "text": "[image]"}]
+    monkeypatch.setattr(prompts, "BRANCH_BYTES", 300)
+    got = prompts.clean_branches({"vers": [[{"role": "assistant", "content": "x" * 200}],
+                                           [{"role": "assistant", "content": "y" * 50}], None], "vi": 2})
+    assert got["vi"] == 1 and got["vers"][0][0]["content"] == "y" * 50
+
+
+def test_search_reads_what_messages_say_in_any_script_and_exports_take_any_title(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    c.put("/api/chats/z", json={"title": "Émile 意面", "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "怎么煮意面\nquickly"},
+                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}]})
+    assert [x["id"] for x in c.get("/api/chats", params={"q": "意面"}).json()["chats"]] == ["z"]
+    assert c.get("/api/chats", params={"q": "émile"}).json()["chats"][0]["id"] == "z"
+    assert c.get("/api/chats", params={"q": "煮意面 quickly"}).json()["chats"][0]["match"]
+    assert c.get("/api/chats", params={"q": "image_url"}).json()["chats"] == []
+    r = c.get("/api/chats/z/export")
+    assert r.status_code == 200 and "filename*=UTF-8''" in r.headers["content-disposition"]
+    assert c.get("/api/chats/z/export", params={"format": "txt"}).status_code == 400
+    stored = c.get("/api/chats/z").json()["messages"][0]["content"][1]["image_url"]["url"]
+    assert stored.startswith("/api/images/") and c.get(stored).status_code == 200  # (4.6: on disk, by reference)
+
+
+def test_a_deleted_chats_pictures_go_and_only_the_latest_reach_the_model(tmp_path, monkeypatch):
+    import base64 as b64
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    from hearth_client import app as appmod
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    urls = [f"data:image/png;base64,{b64.b64encode(bytes([k]) * 50).decode()}" for k in range(10)]
+    msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}}]} for u in urls]
+    c.put("/api/chats/p", json={"title": "pics", "messages": msgs})
+    stored = c.get("/api/chats/p").json()["messages"]
+    sent = appmod._refs_to_data(stored)
+    inline = [m["content"][0] for m in sent if m["content"][0]["type"] == "image_url"]
+    assert len(inline) == appmod.IMAGES_TO_MODEL and inline[-1]["image_url"]["url"] == urls[-1]
+    assert sent[0]["content"][0] == {"type": "text", "text": "[an image shown earlier]"}
+    d = tmp_path / "hearth-client" / "images"
+    assert len(list(d.iterdir())) == 10
+    c.delete("/api/chats/p")
+    assert list(d.iterdir()) == []
+
+
+def test_an_upgrade_is_snapshotted_first(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    d = tmp_path / "hearth-client"
+    d.mkdir()
+    old = sqlite3.connect(d / "chats.db")
+    old.execute("CREATE TABLE conversations(id TEXT PRIMARY KEY, title TEXT, created REAL, updated REAL)")
+    old.execute("CREATE TABLE messages(conv_id TEXT, seq INTEGER, role TEXT, content TEXT)")
+    old.execute("""INSERT INTO messages VALUES ('a', 0, 'user', '"Straße and pasta"')""")
+    old.execute("PRAGMA user_version=2")
+    old.commit()
+    old.close()
+    from hearth_client import app as appmod
+    con = appmod._open_chats_db()
+    assert (d / "chats.db.before-schema3").exists()
+    assert con.execute("SELECT search FROM messages").fetchone()[0] == "strasse and pasta"
+    con.close()

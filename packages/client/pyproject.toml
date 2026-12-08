@@ -18,6 +18,7 @@ dependencies = [
     "python-multipart>=0.0.9",  # FastAPI file uploads (/api/extract)
     "pypdf>=4.0",               # PDF → text for document attachments
     "python-docx>=1.1",         # DOCX → text for document attachments
+    "pygments>=2.17",           # code in answers highlighted, offline (4.2)
 ]
 
 [project.optional-dependencies]

@@ -119,12 +119,16 @@ def condense(text: str, limit: int = STEP_CHARS) -> str:
     return text[:limit].rstrip() + f"\n[… {len(text)} chars in all]"
 
 
+_DATA_IMG = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]*")
+
+
 def clean_steps(steps) -> list[dict] | None:
     """Steps as they are kept: a name, its arguments, its result condensed."""
     if not isinstance(steps, list):
         return None
     out = [{"name": s["name"][:80], "args": s.get("args") if isinstance(s.get("args"), dict) else {},
-            "result": condense(s.get("result") if isinstance(s.get("result"), str) else "")}
+            # (a picture in a result is kept with the answer, apart: 4.5; here, a mark)
+            "result": condense(_DATA_IMG.sub("[image]", s.get("result")) if isinstance(s.get("result"), str) else "")}
            for s in steps if isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"]]
     return out[:STEPS_MAX] or None
 
@@ -180,3 +184,64 @@ def clean_check(check) -> dict | None:
            for u in raw[:20] if isinstance(u, dict)]
     verified = check.get("verified") if isinstance(check.get("verified"), int) else 0
     return {"checked": check["checked"], "verified": verified, "unverified": bad}
+
+
+BRANCH_DEPTH = 6
+BRANCH_BYTES = 4_000_000
+
+
+def _clean_message(m, depth: int) -> dict | None:
+    if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+        return None
+    content = m.get("content") if isinstance(m.get("content"), (str, list)) else ""
+    if isinstance(content, list):  # (an older version keeps its words; a big picture in it, a mark)
+        content = [{"type": "text", "text": "[image]"} if isinstance(p, dict) and p.get("type") == "image_url"
+                   and len(str((p.get("image_url") or {}).get("url", ""))) > 20_000 else p for p in content]
+    out = {"role": m["role"], "content": content}
+    if st := clean_steps(m.get("steps")):
+        out["steps"] = st
+    if so := clean_sources(m.get("sources")):
+        out["sources"] = so
+    if ck := clean_check(m.get("citecheck")):
+        out["citecheck"] = ck
+    if depth < BRANCH_DEPTH and (br := _branches(m, depth + 1)):
+        out.update(br)
+    return out
+
+
+def _branches(m: dict, depth: int) -> dict | None:
+    vers, vi = m.get("vers"), m.get("vi")
+    if not isinstance(vers, list) or len(vers) < 2 or not isinstance(vi, int) or not 0 <= vi < len(vers):
+        return None
+    if len(vers) > 50:  # (the 50 nearest the one shown)
+        lo = min(max(0, vi - 25), len(vers) - 50)
+        vers, vi = vers[lo:lo + 50], vi - lo
+    clean = []
+    for k, v in enumerate(vers):
+        if k == vi:
+            clean.append(None)  # the live one: the messages themselves
+        elif isinstance(v, list) and v:
+            got = [c for c in (_clean_message(x, depth) for x in v[:500]) if c]
+            clean.append(got or None)
+        else:
+            clean.append(None)
+    return {"vers": clean, "vi": vi} if len(clean) > 1 and vi < len(clean) else None
+
+
+def clean_branches(m) -> dict | None:
+    """A message's other versions of the conversation from it on (4.3): each a
+    list of messages (the live one null), and which is shown. Bounded in depth
+    and size; what doesn't fit is dropped rather than refused."""
+    if not isinstance(m, dict):
+        return None
+    got = _branches(m, 0)
+    while got and len(json.dumps(got)) > BRANCH_BYTES:  # (too big: the oldest versions go, not all)
+        k = next((k for k, v in enumerate(got["vers"]) if v is not None), None)
+        if k is None:
+            return None
+        del got["vers"][k]
+        if k < got["vi"]:
+            got["vi"] -= 1
+        if len(got["vers"]) < 2:
+            return None
+    return got
