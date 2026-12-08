@@ -13,13 +13,13 @@ from pathlib import Path
 
 import httpx
 
-from . import agent_core
+from . import agent_core, tokens
 from .code_agent import MODES, CodeAgent
 
 
 def last_session(base: str, root: Path) -> str | None:
     """The newest saved session for this folder."""
-    r = httpx.get(f"{base.rstrip('/')}/agent/v1/sessions", headers={agent_core.TOKEN_HEADER: agent_core.token()},
+    r = httpx.get(f"{base.rstrip('/')}/agent/v1/sessions", headers={agent_core.TOKEN_HEADER: agent_core.token(), **tokens.own_header()},
                   timeout=30.0)
     r.raise_for_status()
     root = str(Path(root).resolve())
@@ -34,7 +34,7 @@ class RemoteAgent:
         self._model, self._auto = model, auto
         self.unattended = unattended and not auto
         self.max_rounds, self.quiet = max_rounds, quiet
-        self.headers = {agent_core.TOKEN_HEADER: agent_core.token()}
+        self.headers = {agent_core.TOKEN_HEADER: agent_core.token(), **tokens.own_header()}
         self.title = ""
         self.output = "text"  # with -p: "json" (one result object) or "stream-json" (every event, a line each)
         self.effort, self.attempts = "low", 3

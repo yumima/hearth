@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import math
 import re
 
 DEFAULT_SYSTEM = """You are hearth, an AI assistant running entirely on this computer: \
@@ -190,6 +191,19 @@ BRANCH_DEPTH = 6
 BRANCH_BYTES = 4_000_000
 
 
+_FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,120}\Z")
+
+
+def clean_files(files) -> list[dict] | None:
+    """The files an answer's code runs wrote (4.17): names and sizes, as the engine gave them."""
+    if not isinstance(files, list):
+        return None
+    out = [{"name": f["name"], "size": int(f.get("size") or 0)} for f in files[:20]
+           if isinstance(f, dict) and isinstance(f.get("name"), str) and _FILE_NAME.match(f["name"])
+           and isinstance(f.get("size", 0), (int, float)) and math.isfinite(f.get("size", 0))]
+    return out or None
+
+
 def _clean_message(m, depth: int) -> dict | None:
     if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
         return None
@@ -200,6 +214,8 @@ def _clean_message(m, depth: int) -> dict | None:
     out = {"role": m["role"], "content": content}
     if isinstance(m.get("model"), str) and m["model"]:  # (4.15: which model gave this version)
         out["model"] = m["model"][:120]
+    if fl := clean_files(m.get("files")):  # (4.17)
+        out["files"] = fl
     if st := clean_steps(m.get("steps")):
         out["steps"] = st
     if so := clean_sources(m.get("sources")):

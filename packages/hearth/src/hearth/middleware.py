@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
-from . import __version__
+from . import __version__, tokens
 
 _ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 _SERVER_HEADER = f"hearth/{__version__}"
@@ -81,12 +81,19 @@ class SecurityMiddleware:
                 headers.get("sec-fetch-site") in ("cross-site", "same-site") and not followed_link):
             await self._reject(scope, receive, send, 403, "cross-origin request refused", "forbidden")
             return
+        auth = headers.get("authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        client = tokens.who(token) if token else None  # (5.13: whose program this is)
         if self.api_key is not None:
-            auth = headers.get("authorization", "")
-            token = auth[7:] if auth.lower().startswith("bearer ") else ""
-            if not hmac.compare_digest(token.encode(), self.api_key.encode()):  # in constant time
+            if not (client or hmac.compare_digest(token.encode(), self.api_key.encode())):  # in constant time
                 await self._reject(scope, receive, send, 401, "invalid api key", "unauthorized")
                 return
+        elif scope.get("path") not in tokens.OPEN_PATHS and not client and tokens.required():
+            await self._reject(scope, receive, send, 401, "this engine wants a client token: `hearth token add <name>` "
+                               "(then send it as Authorization: Bearer …)", "unauthorized")
+            return
+        if client:
+            scope.setdefault("state", {})["client"] = client
 
         async def send_with_server(message):
             # Identify hearth to consumers (detection / version-floor); set on

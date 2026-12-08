@@ -18,12 +18,14 @@ import os
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from hearth_client.config import own_token_header
+
 IMAGES_URL = os.environ.get("HEARTH_CLIENT_IMAGES_URL", "http://127.0.0.1:11435/v1/images/generations")
 
 
 def _do_generate(prompt: str, width: int = 1024, height: int = 1024) -> dict:
     try:
-        with httpx.Client(timeout=300.0) as client:
+        with httpx.Client(timeout=300.0, headers=own_token_header(IMAGES_URL)) as client:
             r = client.post(IMAGES_URL, json={"prompt": prompt, "size": f"{int(width)}x{int(height)}"})
     except httpx.HTTPError as e:
         return {"error": f"image backend unreachable: {e}"}

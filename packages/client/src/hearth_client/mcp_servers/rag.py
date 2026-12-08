@@ -27,6 +27,8 @@ from pathlib import Path
 
 import anyio
 import httpx
+
+from hearth_client.config import own_token_header
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
@@ -212,7 +214,7 @@ def _embed(texts: list[str], kind: str = "document", timeout: float = 120.0) -> 
     pre = _prefixes().get(kind, "")
     texts = [pre + t for t in texts]
     out: list[list[float]] = []
-    with httpx.Client(timeout=timeout) as client:
+    with httpx.Client(timeout=timeout, headers=own_token_header(EMBED_URL)) as client:
         for i in range(0, len(texts), EMBED_BATCH):
             grp = texts[i : i + EMBED_BATCH]
             r = client.post(EMBED_URL, json={"model": EMBED_MODEL, "input": grp})
@@ -491,7 +493,7 @@ def _rerank(query: str, hits: list[dict], timeout: float = RERANK_SECONDS, backo
     if len(hits) < 2 or RERANK_URL.lower() in ("", "none") or time.monotonic() < _rerank_off_until:
         return None
     try:
-        r = httpx.post(RERANK_URL, json={"query": query, "documents": [h["text"] for h in hits]},
+        r = httpx.post(RERANK_URL, headers=own_token_header(RERANK_URL), json={"query": query, "documents": [h["text"] for h in hits]},
                        timeout=timeout)
         r.raise_for_status()
         results = r.json()["results"]
@@ -550,7 +552,7 @@ _NOTE_PROMPT = ("<document>\n{doc}\n</document>\nHere is the chunk we want to si
 
 
 def _note_for(doc: str, chunk: str) -> str:
-    r = httpx.post(CHAT_URL, timeout=120.0, json={
+    r = httpx.post(CHAT_URL, timeout=120.0, headers=own_token_header(CHAT_URL), json={
         "model": NOTE_MODEL, "think": False, "max_tokens": 120, "temperature": 0,
         "messages": [{"role": "user", "content": _NOTE_PROMPT.format(doc=doc, chunk=chunk)}]})
     r.raise_for_status()
@@ -569,8 +571,11 @@ def _notes_local() -> str | None:
     if host not in ("127.0.0.1", "localhost", "::1"):
         return f"notes are written only by a model on this machine (chat endpoint: {host or 'none'})"
     try:
-        roles = httpx.get(CHAT_URL.rsplit("/v1/", 1)[0] + "/admin/roles", timeout=5.0).json().get("roles") or {}
+        r = httpx.get(CHAT_URL.rsplit("/v1/", 1)[0] + "/admin/roles", timeout=5.0, headers=own_token_header(CHAT_URL))
+        roles = r.json().get("roles") if r.status_code == 200 else None
     except (httpx.HTTPError, ValueError, AttributeError):
+        roles = None
+    if not isinstance(roles, dict):  # (no answer is no: closed, not open)
         return "couldn't ask the engine which models are local"
     if (roles.get(NOTE_MODEL) or {}).get("remote"):
         return f"{NOTE_MODEL} is bound to a remote provider: notes would send your files there"

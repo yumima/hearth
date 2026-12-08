@@ -29,7 +29,7 @@ import httpx
 from . import __version__
 
 from . import config as cfgmod
-from . import catalog, hardware, ollama_supervisor, paths, procs, toolloop
+from . import catalog, hardware, ollama_supervisor, paths, procs, tokens, toolloop
 from .background import gateway_identity as _gateway_identity
 from . import mdterm
 from . import slash
@@ -331,7 +331,7 @@ def cmd_model_list(args: argparse.Namespace) -> int:
         print("(Ollama is not running: what is on this computer is not known)", file=sys.stderr)
     if args.all:
         try:
-            data = httpx.get(f"{_admin_base(cfg)}/v1/models", timeout=10.0).json().get("data", [])
+            data = httpx.get(f"{_admin_base(cfg)}/v1/models", timeout=10.0, headers=tokens.own_header()).json().get("data", [])
         except (httpx.HTTPError, ValueError):
             print("the engine is not running: `hearth start`", file=sys.stderr)
             return 1
@@ -783,7 +783,7 @@ def _bind(cfg: cfgmod.Config, role: str, model: str, backend: str, ctx_arg: int 
         r = httpx.put(
             f"{base}/admin/roles/{role}",
             json={"model": model, "backend": backend, "remember": False,
-                  "context": int(ctx_arg or 0)}, timeout=3.0,
+                  "context": int(ctx_arg or 0)}, timeout=3.0, headers=tokens.own_header(),
         )
     except httpx.HTTPError:
         return 0  # no gateway running; the saved config applies when one starts
@@ -795,9 +795,81 @@ def _bind(cfg: cfgmod.Config, role: str, model: str, backend: str, ctx_arg: int 
     return 0
 
 
+def cmd_token(args: argparse.Namespace) -> int:
+    """Per-client API tokens (5.13)."""
+    action = getattr(args, "action", None)
+    if action in (None, "list"):
+        rows = tokens.listing()
+        print(f"tokens are {'required' if tokens.required() else 'not required (hearth token require on)'}")
+        for r in rows:
+            print(f"  {r['name']:16s} since {time.strftime('%Y-%m-%d', time.localtime(r['created']))}  {r['file'] if r['has_file'] else ''}")
+        if not rows:
+            print("  (none: hearth token add <name>)")
+        return 0
+    if action == "add":
+        if args.name == tokens.OWN:
+            print(f"{tokens.OWN!r} is hearth's own (made when needed)", file=sys.stderr)
+            return 2
+        try:
+            t = tokens.add(args.name)
+        except (ValueError, tokens.Damaged) as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        print(t)
+        print(f"(also in {tokens.folder() / args.name}, readable by this account only; send it as "
+              "Authorization: Bearer …)", file=sys.stderr)
+        if not tokens.required():
+            print("(not required yet: hearth token require on)", file=sys.stderr)
+        return 0
+    if action == "remove":
+        if args.name == tokens.OWN:
+            print(f"{tokens.OWN!r} is hearth's own: its terminal and window use it", file=sys.stderr)
+            return 2
+        if not tokens.remove(args.name):
+            print(f"no token named {args.name!r}", file=sys.stderr)
+            return 2
+        print(f"removed {args.name!r}: a program using it is refused from now on" if tokens.required()
+              else f"removed {args.name!r}")
+        return 0
+    if action == "require":
+        try:
+            tokens.set_require(args.state == "on")
+        except tokens.Damaged as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        print("tokens required: a program without one is refused (hearth's terminal and window carry theirs)"
+              if args.state == "on" else "tokens not required: the Host and Origin checks alone")
+        if args.state == "on":
+            print("(the engine's own page at its address needs one too: use the window, `hearth client`)")
+        return 0
+    return 2
+
+
+def _where(url: str) -> str | None:
+    """'local' (this computer or its private network), 'off', or None (not an address)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url or "")
+        host = u.hostname
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or not host:
+        return None
+    if host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".home.arpa", ".internal")) or "." not in host:
+        return "local"  # (a one-word name is one the local network answers for)
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "off"  # (a name: where it points can change; treated as off the machine)
+    shared = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")  # (a private overlay: Tailscale's)
+    return "local" if shared or ((ip.is_loopback or ip.is_private or ip.is_link_local) and not ip.is_global) else "off"
+
+
 def cmd_provider(args: argparse.Namespace) -> int:
-    """Where models are: the local Ollama, or a remote
-    OpenAI-compatible API (cloud GLM/OpenAI/Groq/… or a self-hosted vLLM)."""
+    """Where models are: the local Ollama, or another OpenAI-compatible server
+    (a llama-server or vLLM on this machine or the local network). Hearth is
+    100% local (5.6): a server off the network is refused unless --off-machine."""
     cfg = cfgmod.load()
     action = getattr(args, "action", None)
 
@@ -810,8 +882,19 @@ def cmd_provider(args: argparse.Namespace) -> int:
         return 0
 
     if action == "add":
-        if args.type == "openai" and not (args.api_key or args.api_key_env):
-            print("an openai provider needs --api-key or --api-key-env", file=sys.stderr)
+        where = _where(args.base_url)
+        if where is None:
+            print(f"not a server address: {args.base_url!r} (e.g. http://192.168.1.20:8000/v1)", file=sys.stderr)
+            return 2
+        if where == "off" and not getattr(args, "off_machine", False):
+            print(f"{args.base_url} is off this computer and its network: every chat, file and memory sent to a model\n"
+                  "there leaves the machine, which hearth otherwise never does. Add --off-machine if that is what you "
+                  "mean.", file=sys.stderr)
+            return 2
+        if where == "off":
+            print("warning: this provider is off the machine: what goes to its models leaves it.", file=sys.stderr)
+        if args.type == "openai" and where == "off" and not (args.api_key or args.api_key_env):
+            print("an openai provider off the machine needs --api-key or --api-key-env", file=sys.stderr)
             return 2
         cfg.backends[args.name] = cfgmod.Backend(
             args.name, args.type, args.base_url, args.api_key or "", args.api_key_env or "")
@@ -942,7 +1025,7 @@ def _engine_ready(cfg: cfgmod.Config, role: str, model: str | None) -> str | Non
             if cmd_start(build_parser().parse_args(["start"])) != 0:
                 return None
     try:
-        roles = httpx.get(f"{base}/admin/roles", timeout=10.0).json().get("roles", {})
+        roles = httpx.get(f"{base}/admin/roles", timeout=10.0, headers=tokens.own_header()).json().get("roles", {})
     except (httpx.HTTPError, ValueError) as e:
         print(f"hearth does not answer at {base}: {str(e) or type(e).__name__}", file=sys.stderr)
         return None
@@ -1401,7 +1484,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"hearth {ver.get('version')}  (contract {ver.get('contract')})  @ {base}")
     print(f"status: {health.get('status')}   providers: {health.get('backends')}   at login: {_at_login()}")
     try:
-        roles = httpx.get(f"{base}/admin/roles", timeout=3.0).json().get("roles", {})
+        roles = httpx.get(f"{base}/admin/roles", timeout=3.0, headers=tokens.own_header()).json().get("roles", {})
         remote_any = False
         for k, v in roles.items():
             remote = bool(v.get("remote"))
@@ -1484,7 +1567,7 @@ def cmd_model_rollback(args: argparse.Namespace) -> int:
     cfg.roles = dict(prev)
     cfgmod.save(cfg)
     try:
-        r = httpx.post(f"{_admin_base(cfg)}/admin/roles/reload", timeout=5.0)
+        r = httpx.post(f"{_admin_base(cfg)}/admin/roles/reload", timeout=5.0, headers=tokens.own_header())
         print("(applied to the running engine)" if r.is_success
               else f"warning: saved, but the running engine refused it (HTTP {r.status_code}); restart it to apply")
     except httpx.HTTPError:
@@ -1589,7 +1672,7 @@ def _ask_to_stop(cfg: cfgmod.Config, pid: int, wait_s: float = 15.0) -> bool:
     if procs.listening_on(cfg.bind_port) not in (pid, None):
         return False  # another gateway has the configured port
     try:
-        if httpx.post(f"{_admin_base(cfg)}/admin/shutdown", timeout=3.0).status_code != 200:
+        if httpx.post(f"{_admin_base(cfg)}/admin/shutdown", timeout=3.0, headers=tokens.own_header()).status_code != 200:
             return False
     except httpx.HTTPError:
         return False
@@ -1626,7 +1709,7 @@ _CHAT_HELP = """\
 def _chat_models(base: str) -> tuple[list[str], list[str]]:
     """(concrete model ids, role aliases) from the gateway's /v1/models."""
     try:
-        r = httpx.get(f"{base}/v1/models", timeout=5.0)
+        r = httpx.get(f"{base}/v1/models", timeout=5.0, headers=tokens.own_header())
         r.raise_for_status()
         data = r.json().get("data", [])
     except (httpx.HTTPError, ValueError):
@@ -1892,7 +1975,7 @@ def _chat_mode(args: argparse.Namespace) -> int:
         try:
             with term.esc_stops(), httpx.stream(  # (4.19: Esc stops it, as Ctrl-C does)
                 "POST", f"{base}/v1/chat/completions",
-                json=req,
+                json=req, headers=tokens.own_header(),
                 timeout=None,
             ) as r:
                 if r.status_code != 200:
@@ -2277,7 +2360,8 @@ AI on your own computer.
   hearth setup                the model that suits this computer, and natural voices
   hearth model …              list · suggest · install · use · rollback · remove
   hearth voice …              list · install · remove
-  hearth provider …           list · add · remove: cloud or other servers
+  hearth provider …           list · add · remove: other servers on your network
+  hearth token …              list · add · remove · require: each program's own key to the API
 
   hearth start · stop · restart · status · logs
   hearth autostart on|off     start the engine at login
@@ -2379,7 +2463,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_voice_remove)
 
     # ── providers
-    b = group("provider", "Where models are, besides this computer: a cloud, or another server that speaks OpenAI's API.")
+    b = group("token", "Each program that uses hearth's API gets its own token (5.13), taken back by name. "
+                       "Off until `hearth token require on`; hearth's terminal and window carry theirs.")
+    b.add_parser("list", help="which there are").set_defaults(func=cmd_token)
+    s = b.add_parser("add", help="a token for a program (printed once; also in ~/.hearth/tokens/<name>)")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_token)
+    s = b.add_parser("remove", help="take one back")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_token)
+    s = b.add_parser("require", help="on: every request needs a token; off: the Host and Origin checks alone")
+    s.add_argument("state", choices=["on", "off"])
+    s.set_defaults(func=cmd_token)
+
+    b = group("provider", "Where models are, besides this computer's Ollama: another server on your network that "
+                          "speaks OpenAI's API (hearth is local: one off your network takes your chats off the machine).")
     b.add_parser("list", help="which there are").set_defaults(func=cmd_provider)
     s = b.add_parser("add", help="add one")
     s.add_argument("name")
@@ -2389,6 +2487,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--api-key", dest="api_key", help="literal API key (prefer --api-key-env)")
     s.add_argument("--api-key-env", dest="api_key_env",
                    help="name of an env var holding the API key (keeps it out of config)")
+    s.add_argument("--off-machine", action="store_true", dest="off_machine",
+                   help="a server off this computer's network, knowingly: what is sent to it leaves the machine")
     s.set_defaults(func=cmd_provider)
     s = b.add_parser("remove", help="take one out")
     s.add_argument("name")

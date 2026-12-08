@@ -38,7 +38,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from . import __version__, background, hardware, paths, procs, service
+from . import __version__, background, hardware, paths, procs, service, tokens
 from . import config as cfgmod
 from .provision import Problem, fetch
 
@@ -448,7 +448,7 @@ def _stop_everything() -> None:
         pid = procs.listening_on(cfg.bind_port)
         if pid in {p.pid for p in _own_processes()}:
             try:
-                httpx.post(f"http://{cfg.bind_host}:{cfg.bind_port}/admin/shutdown", timeout=3.0)
+                httpx.post(f"http://{cfg.bind_host}:{cfg.bind_port}/admin/shutdown", timeout=3.0, headers=tokens.own_header())
             except httpx.HTTPError:
                 pass  # busy: it may have heard
             deadline = time.monotonic() + 20

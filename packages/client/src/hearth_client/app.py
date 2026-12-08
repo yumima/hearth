@@ -238,7 +238,7 @@ def _extract_text(name: str, data: bytes) -> str:
         f"unsupported document type '{ext}' — attach an image, PDF, DOCX, or text file")
 
 
-_CHATS_SCHEMA_VERSION = 4  # 2: messages.steps (what a turn did, condensed), messages.sources (its citations)
+_CHATS_SCHEMA_VERSION = 5  # 2: messages.steps (what a turn did, condensed), messages.sources (its citations)
 #                            3: messages.reasoning, messages.images (files in images/, by reference): 4.5, 4.6
 #                            4: messages.model (which model answered): 4.15
 
@@ -297,7 +297,7 @@ def _open_chats_db() -> sqlite3.Connection:
                 if bk is not None:
                     bk.close()
                 part.unlink(missing_ok=True)
-    for col in ("steps", "sources", "checks", "branches", "reasoning", "images", "search", "model"):  # 3.1–3.9, 4.3–4.5
+    for col in ("steps", "sources", "checks", "branches", "reasoning", "images", "search", "model", "files"):  # 3.1–3.9, 4.3–4.5, 4.17
         if col not in have:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
     if "search" not in have:  # 4.4: what a message says, folded, for search (filled in for the chats there are)
@@ -894,7 +894,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if not c:
                 return None, []
             msgs = con.execute(
-                "SELECT role, content, steps, sources, checks, branches, reasoning, images, model FROM messages "
+                "SELECT role, content, steps, sources, checks, branches, reasoning, images, model, files FROM messages "
                 "WHERE conv_id=? ORDER BY seq",
                 (cid,)).fetchall()
             return c, msgs
@@ -904,7 +904,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if not c:
             return JSONResponse({"error": "not found"}, status_code=404)
         out = []
-        for role, content, steps, sources, checks, branches, reasoning, images, model in msgs:
+        for role, content, steps, sources, checks, branches, reasoning, images, model, files in msgs:
             try:
                 content = json.loads(content)
             except (ValueError, TypeError):
@@ -923,6 +923,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                 pass
             if model:  # 4.15
                 m["model"] = model
+            try:  # 4.17: what its code runs wrote
+                if files and (got := prompts.clean_files(json.loads(files))):
+                    m["files"] = got
+            except ValueError:
+                pass
             if reasoning:  # 4.5: its thinking, and how long
                 try:
                     got = json.loads(reasoning)
@@ -969,8 +974,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             (cid, title, now, now, project))
             con.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             con.executemany(
-                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks,branches,reasoning,images,search,model) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks,branches,reasoning,images,search,model,files) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(cid, i, m.get("role", ""), json.dumps(_content_to_refs(m.get("content"))),
                   json.dumps(st) if (st := prompts.clean_steps(m.get("steps"))) else None,
                   json.dumps(so) if (so := prompts.clean_sources(m.get("sources"))) else None,
@@ -980,7 +985,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                   if isinstance(m.get("reasoning"), str) and m["reasoning"].strip() else None,
                   json.dumps(ims) if (ims := _images_to_refs(m.get("images"))) else None,
                   _fold(_visible_text(m.get("content"))),
-                  m["model"][:120] if isinstance(m.get("model"), str) and m["model"] else None)
+                  m["model"][:120] if isinstance(m.get("model"), str) and m["model"] else None,
+                  json.dumps(fl) if (fl := prompts.clean_files(m.get("files"))) else None)
                  for i, m in enumerate(messages) if isinstance(m, dict)])
             con.commit()
 
@@ -991,6 +997,13 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     @app.delete("/api/chats/{cid}")
     async def delete_chat(cid: str) -> JSONResponse:
         con = _db()
+
+        prov = app.state.cfg.active()
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cid) and prov.may_be_hearth():  # (4.17: what its code runs wrote, at the engine)
+            try:
+                await _http().delete(f"{prov.base_url}/files/{cid}", headers=prov.headers(), timeout=3.0)
+            except Exception:  # noqa: BLE001 (best effort: the engine's own sweep takes them within a week)
+                pass
 
         def _write():
             con.execute("DELETE FROM conversations WHERE id=?", (cid,))
@@ -1097,6 +1110,43 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             await asyncio.to_thread(rag._do_forget, str(f), pid)
             f.unlink(missing_ok=True)
         return JSONResponse({"ok": True})
+
+    @app.get("/api/files/{session}")
+    async def api_files(session: str) -> JSONResponse:
+        """The files a chat's code runs wrote (4.17), from the engine."""
+        prov = app.state.cfg.active()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session):
+            return JSONResponse({"error": "not a chat"}, status_code=400)
+        if not prov.may_be_hearth():  # (another provider's /files is its own, not a chat's)
+            return JSONResponse({"files": []})
+        try:
+            r = await _http().get(f"{prov.base_url}/files/{session}", headers=prov.headers(), timeout=10.0)
+            return JSONResponse(r.json(), status_code=r.status_code)
+        except (httpx.HTTPError, ValueError) as e:
+            return JSONResponse({"error": f"engine unreachable: {e}"}, status_code=502)
+
+    @app.get("/api/files/{session}/{name}")
+    async def api_file(session: str, name: str, inline: bool = False) -> Response:
+        prov = app.state.cfg.active()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session) or not prompts._FILE_NAME.match(name) or not prov.may_be_hearth():
+            return JSONResponse({"error": "no such file"}, status_code=404)
+        try:
+            r = await _http().get(f"{prov.base_url}/files/{session}/{name}", headers=prov.headers(), timeout=30.0)
+        except httpx.HTTPError as e:
+            return JSONResponse({"error": f"engine unreachable: {e}"}, status_code=502)
+        if r.status_code != 200:
+            return JSONResponse({"error": "no such file"}, status_code=r.status_code)
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        # (a picture may be shown in the page; anything else is a download, never a page of its own)
+        shown = inline and ext in ("png", "jpg", "jpeg", "gif", "webp")
+        ctype = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+                 "webp": "image/webp"}.get(ext, "application/octet-stream") if shown else (
+                 "text/plain; charset=utf-8" if inline and ext in ("csv", "txt", "md", "json", "tsv") else "application/octet-stream")
+        from urllib.parse import quote
+        disp = "inline" if inline else "attachment"
+        return Response(r.content, media_type=ctype, headers={
+            "Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     @app.get("/api/images/{name}")
     async def image(name: str) -> Response:
@@ -1364,7 +1414,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if not hit or time.monotonic() - hit[0] > 60:
             origin = prov.base_url.rstrip("/").removesuffix("/v1")
             try:
-                r = await _http().get(origin + "/admin/roles", timeout=3.0)
+                r = await _http().get(origin + "/admin/roles", timeout=3.0, headers=cfgmod.own_token_header())
                 info = r.json() if r.status_code == 200 else None
             except (httpx.HTTPError, ValueError):
                 info = None
@@ -1417,7 +1467,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             except OSError:
                 pass
             try:  # the engine makes its token at the first request to the agent API
-                await _http().get(f"{origin}/agent/v1/sessions", timeout=5.0)
+                await _http().get(f"{origin}/agent/v1/sessions", timeout=5.0, headers=cfgmod.own_token_header())
             except httpx.HTTPError:
                 return None
         return None
@@ -1434,7 +1484,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         tok = await _agent_token(origin)
         if not tok:
             return JSONResponse({"error": "the hearth engine isn't reachable, or has no agent token yet"}, 503)
-        headers = {"X-Hearth-Agent-Token": tok, "Content-Type": "application/json"}
+        headers = {"X-Hearth-Agent-Token": tok, "Content-Type": "application/json", **cfgmod.own_token_header()}
         body = await request.body()
         url = f"{origin}/agent/v1/{path}"
         try:
@@ -1499,6 +1549,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             base.pop("research", None)  # (3.10: hearth's alone)
             base.pop("web_search", None)
             base.pop("think", None)
+            base.pop("code_interpreter", None)  # (5.4)
+            base.pop("interpreter_session", None)
         # When the engine searches, the window's own web server stands aside: two
         # sets of search tools only split the model's choice (and the engine's
         # are the ones with page budgets and citations).
@@ -1588,9 +1640,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             if obj.get("error"):
                                 yield _err_frame((obj["error"] or {}).get("message", "backend error"))
                                 return
-                            if isinstance(obj.get("hearth_citations"), dict) or isinstance(obj.get("hearth_research"), dict):
-                                # its quotes, checked (3.9); a research run's summary (3.10)
-                                keep = {k: obj[k] for k in ("hearth_citations", "hearth_research") if isinstance(obj.get(k), dict)}
+                            if any(isinstance(obj.get(k), dict) for k in ("hearth_citations", "hearth_research", "hearth_files")):
+                                # its quotes, checked (3.9); a research run's summary (3.10); the files its code wrote (4.17)
+                                keep = {k: obj[k] for k in ("hearth_citations", "hearth_research", "hearth_files") if isinstance(obj.get(k), dict)}
                                 yield f"data: {json.dumps(keep)}\n\n".encode()
                                 continue
                             choices = obj.get("choices") or []
@@ -1609,7 +1661,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             if isinstance(ht, dict) and ht.get("name"):
                                 if ht.get("phase") == "call":
                                     asked[str(ht.get("id"))] = ht.get("arguments") or {}
-                                if ht.get("phase") == "result" and ht.get("ok", True):  # the web, read (3.12)
+                                if ht.get("phase") == "result" and ht.get("ok", True) and ht["name"] in ("web_search", "web_fetch"):  # the web, read (3.12)
                                     wtaint.mark("web pages and search results", str(ht.get("content") or ""),
                                                 asked.get(str(ht.get("id")), {}))
                                 if ht.get("phase") == "result" and isinstance(ht.get("sources"), list):

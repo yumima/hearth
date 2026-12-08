@@ -26,6 +26,24 @@ import yaml
 DEFAULT_HEARTH_URL = "http://127.0.0.1:11435/v1"
 
 
+def own_token_header(url: str | None = None) -> dict[str, str]:
+    """hearth's own client token (5.13), if the engine has made one: for the
+    window's calls to the engine on this machine (none to an address elsewhere)."""
+    if url is not None:
+        try:
+            host = urlparse(url).hostname or ""
+            if not (host == "localhost" or ipaddress.ip_address(host).is_loopback):
+                return {}
+        except ValueError:
+            return {}
+    try:
+        home = Path(os.environ.get("HEARTH_HOME") or "~/.hearth").expanduser()
+        t = (home / "tokens" / "hearth").read_text(encoding="utf-8").strip()
+        return {"Authorization": f"Bearer {t}"} if t else {}
+    except OSError:
+        return {}
+
+
 @dataclass
 class Provider:
     """An OpenAI-compatible backend. ``api_key`` is empty for local hearth."""
@@ -45,7 +63,11 @@ class Provider:
         return local and not self.api_key
 
     def headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        if self.api_key:
+            return {"Authorization": f"Bearer {self.api_key}"}
+        # (5.13: hearth on this machine may want a client token: the window carries
+        # hearth's own, which only this account can read; none is made here)
+        return own_token_header() if self.may_be_hearth() else {}
 
 
 @dataclass

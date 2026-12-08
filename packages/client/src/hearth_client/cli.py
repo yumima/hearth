@@ -331,7 +331,7 @@ def _launch_command() -> list[str]:
 def _probe_models(base_url: str) -> tuple[bool, list[dict]]:
     """(reachable, models) from an OpenAI-compatible /models endpoint."""
     try:
-        r = httpx.get(f"{base_url}/models", timeout=4.0)
+        r = httpx.get(f"{base_url}/models", timeout=4.0, headers=cfgmod.own_token_header(base_url))
         if r.status_code == 200:
             return True, (r.json().get("data") or [])
     except (httpx.HTTPError, ValueError):

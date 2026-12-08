@@ -58,7 +58,7 @@ def test_the_help_names_every_command_and_no_other():
         for g in (a for a in sp._actions if isinstance(a, argparse._SubParsersAction)):
             line = next(ln for ln in text.splitlines() if ln.strip().startswith(f"hearth {name} "))
             assert set(re.findall(r"[a-z]+", line.split("…", 1)[1].split(":")[0])) == set(g.choices) - {"add"} | (
-                {"add"} if name == "provider" else set())
+                {"add"} if name in ("provider", "token") else set())
     named = set(re.findall(r"^  hearth ([a-z][a-z-]*)", text, re.M)) | set(re.findall(r"· ([a-z]+)", "\n".join(
         ln for ln in text.splitlines() if re.match(r"  hearth (start|update)", ln))))
     assert named <= set(subs)
@@ -279,8 +279,20 @@ def test_a_local_model_is_used_as_it_is_installed(conf):
     assert conf.jobs == [("model", "m:1b", False), ("model", "m:1b", True)]
 
 
+def test_a_provider_off_the_network_must_be_meant(conf, capsys):
+    """5.6: hearth is local; a server that takes chats off the machine is refused unless said."""
+    assert cli.main(["provider", "add", "far", "--base-url", "https://c.example/v1", "--api-key-env", "K"]) == 2
+    assert "leaves the machine" in capsys.readouterr().err and "far" not in conf.load().backends
+    assert cli.main(["provider", "add", "far", "--base-url", "ftp://x"]) == 2
+    assert cli.main(["provider", "add", "box", "--base-url", "http://192.168.1.20:8000/v1"]) == 0  # (no key needed)
+    assert cli.main(["provider", "add", "me", "--base-url", "http://localhost:8080/v1"]) == 0
+    assert cli._where("http://8.8.8.8/v1") == "off" and cli._where("http://10.0.0.2/v1") == "local"
+    assert cli._where("http://nas.local:8000/v1") == "local" and cli._where("http://[::1]:1/v1") == "local"
+
+
 def test_a_providers_model_answers_for_chat_and_agent(conf):
-    assert cli.main(["provider", "add", "cloud", "--base-url", "https://c.example/v1", "--api-key-env", "K"]) == 0
+    assert cli.main(["provider", "add", "cloud", "--base-url", "https://c.example/v1", "--api-key-env", "K",
+                     "--off-machine"]) == 0
     assert cli.main(["model", "use", "big", "--provider", "cloud"]) == 0 and conf.jobs == []
     roles = conf.load().roles
     assert {r: (roles[r].model, roles[r].backend) for r in ("primary_chat", "fast_chat", "coding")} == {

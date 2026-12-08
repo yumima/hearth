@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`712ff11`](https://github.com/yumima/hearth/commit/712ff11) memory: the built-in server starts enabled (5.2)
 - [`d36d41f`](https://github.com/yumima/hearth/commit/d36d41f) terminal rendering, input, status and commands; pins and styles; MCP in hearth code; memory (4.16, 4.18-4.22, 5.1, 5.2)
 - [`0150bd1`](https://github.com/yumima/hearth/commit/0150bd1) power profile, backups and export, composer controls (4.14, 4.15)
 - [`85998f1`](https://github.com/yumima/hearth/commit/85998f1) voice, approvals, projects, GPU leases, pushed status (4.8-4.13)
