@@ -329,3 +329,46 @@ def test_the_words_table_is_built_once_by_whichever_opens_first(tmp_path):
     assert b.execute("PRAGMA user_version").fetchone()[0] == 1
     assert b.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'chunks_a%'").fetchone()[0] == 3
     a.close(); b.close()
+
+
+def test_contextual_notes_are_indexed_with_their_chunk_not_into_it(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document", timeout=0: [[1.0, 0.0] for _ in texts])
+    _store(docs, [("k7.md", "It takes spring S-40.", [1.0, 0.0])])
+
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": "From the K7 relief valve spec, on its spring."}}]}
+    monkeypatch.setattr(rag, "CHAT_URL", "http://127.0.0.1:1/v1/chat/completions")
+    monkeypatch.setattr(rag, "_notes_local", lambda: None)
+    monkeypatch.setattr(rag.httpx, "post", lambda *a, **k: R())
+    assert rag._do_notes() == {"noted": 1, "failed": 0, "left": 0}
+    hits = rag._do_search("relief valve", 1)  # found by the note's words
+    assert hits and hits[0]["text"] == "It takes spring S-40."  # the chunk itself, unchanged
+    assert rag._do_notes() == {"noted": 0, "failed": 0, "left": 0}
+
+
+def test_notes_go_only_to_a_local_model_and_a_refused_chunk_does_not_block_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setattr(rag, "CHAT_URL", "https://api.example.com/v1/chat/completions")
+    assert "this machine" in rag._do_notes()["error"]
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    monkeypatch.setenv("HEARTH_RAG_ROOTS", str(docs))
+    monkeypatch.setattr(rag, "_embed", lambda texts, kind="document", timeout=0: [[1.0, 0.0] for _ in texts])
+    _store(docs, [("a.md", "first chunk text", [1.0, 0.0]), ("b.md", "second chunk text", [1.0, 0.0])])
+    monkeypatch.setattr(rag, "CHAT_URL", "http://127.0.0.1:1/v1/chat/completions")
+    monkeypatch.setattr(rag, "_notes_local", lambda: None)
+    calls = []
+
+    def post(url, **kw):
+        calls.append(1)
+        req = rag.httpx.Request("POST", url)
+        if len(calls) == 1:
+            return rag.httpx.Response(400, request=req, json={"error": "bad"})
+        return rag.httpx.Response(200, request=req, json={"choices": [{"message": {"content": "<think>hmm"}}]})
+    monkeypatch.setattr(rag.httpx, "post", post)
+    got = rag._do_notes()
+    assert got == {"noted": 0, "failed": 2, "left": 0}  # refused, and an empty (cut-off thinking) note
+    assert rag._do_search("chunk", 2)  # still found, as they were

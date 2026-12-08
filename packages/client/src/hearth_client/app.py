@@ -730,6 +730,31 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             f.unlink(missing_ok=True)
         return JSONResponse({"ok": True})
 
+    @app.post("/api/rag/notes")
+    async def rag_notes(request: Request) -> JSONResponse:
+        """Write contextual notes for indexed chunks that lack them (3.11): an
+        idle-time job, run when asked ({"project": id?, "limit": n?}); about a
+        second or two a chunk, and it can be run again to go on."""
+        try:
+            body = await request.json() if (await request.body()) else {}
+        except ValueError:
+            return JSONResponse({"error": "the body isn't JSON"}, status_code=400)
+        body = body if isinstance(body, dict) else {}
+        pid, limit = body.get("project"), body.get("limit", 200)
+        if (pid is not None and not isinstance(pid, str)) or isinstance(limit, bool) or not isinstance(limit, int):
+            return JSONResponse({"error": "project is an id, limit a number"}, status_code=400)
+        if pid is not None and not await _pdb(projects.get, pid):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if pid in _notes_running:
+            return JSONResponse({"error": "notes are already being written for this index"}, status_code=409)
+        from .mcp_servers import rag
+        _notes_running.add(pid)  # (no project lock held: uploads go on; each note lands on its own chunk only)
+        try:
+            got = await asyncio.to_thread(rag._do_notes, pid, max(1, limit))
+        finally:
+            _notes_running.discard(pid)
+        return JSONResponse(got, status_code=400 if "error" in got else 200)
+
     @app.post("/api/projects/{pid}/index")
     async def index_project(pid: str) -> JSONResponse:
         """Index the project's files and folders again (what changed only)."""
@@ -1335,6 +1360,9 @@ def _auto_done(job, store) -> None:
     if not job.cancelled():
         job.exception()  # (seen: not logged as never retrieved)
 log = logging.getLogger("hearth_client")
+
+
+_notes_running: set = set()  # the indexes notes are being written for now (3.11): one job each
 
 
 async def _auto_retrieve(cfg, messages: list[dict], project: dict | None = None) -> tuple[str, dict] | None:
