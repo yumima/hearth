@@ -500,3 +500,18 @@ def test_rerank_says_when_none_is_installed_and_orders_when_one_is(monkeypatch, 
     r = c.post("/v1/rerank", json={"query": "q", "documents": ["a", {"text": "b"}, "c"], "top_n": 2})
     assert r.json()["results"] == [{"index": 1, "relevance_score": 0.9}, {"index": 2, "relevance_score": 0.5}]
     assert c.post("/v1/rerank", json={"query": 1, "documents": []}).status_code == 400
+
+
+def test_a_request_needing_what_the_runtime_lacks_is_refused_and_slots_kept_only_where_they_exist():
+    msgs = [{"role": "user", "content": "hi"}]
+    client, backend = _client(FakeBackend(caps=Capabilities(chat=True, tools=True, json_schema=False, grammar=False, slots=1)))
+    r = client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": msgs, "grammar": "root ::= x"})
+    assert r.status_code == 400 and "grammar" in r.json()["error"]["message"]
+    r = client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": msgs,
+                                                   "response_format": {"type": "json_schema", "json_schema": {}}})
+    assert r.status_code == 400 and "JSON schema" in r.json()["error"]["message"]
+    client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": msgs, "slot": 1})
+    assert "slot" not in backend.last_payload
+    client, backend = _client(FakeBackend(caps=Capabilities(chat=True, tools=True, slots=2)))
+    client.post("/v1/chat/completions", json={"model": "primary_chat", "messages": msgs, "slot": 1})
+    assert backend.last_payload.get("slot") == 1

@@ -2176,7 +2176,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_parser("list", help="which there are").set_defaults(func=cmd_provider)
     s = b.add_parser("add", help="add one")
     s.add_argument("name")
-    s.add_argument("--type", default="openai", choices=["ollama", "openai"])
+    s.add_argument("--type", default="openai", choices=["ollama", "openai", "llamacpp"])
     s.add_argument("--base-url", required=True, dest="base_url",
                    help="versioned root, e.g. https://open.bigmodel.cn/api/paas/v4")
     s.add_argument("--api-key", dest="api_key", help="literal API key (prefer --api-key-env)")

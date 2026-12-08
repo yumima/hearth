@@ -7,6 +7,8 @@ hang here (design doc §1 admin endpoints, F5–F9).
 
 from __future__ import annotations
 
+import dataclasses
+
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -96,14 +98,8 @@ async def backends(request: Request):
                 "name": name,
                 "base_url": b.base_url,
                 "healthy": await b.health(),
-                "capabilities": {
-                    "chat": caps.chat,
-                    "embeddings": caps.embeddings,
-                    "streaming": caps.streaming,
-                    "tools": caps.tools,
-                    "vision": caps.vision,
-                    "json_mode": caps.json_mode,
-                },
+                "type": getattr(b, "kind", b.__class__.__name__.removesuffix("Backend").lower()),
+                "capabilities": dataclasses.asdict(caps),
             }
         )
     return {"backends": out}

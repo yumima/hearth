@@ -141,6 +141,17 @@ async def chat_completions(request: Request):
         return _err(400, f"model {concrete!r} on backend {backend.name!r} does not support tools")
     if payload.get("stream") and not backend.capabilities.streaming:
         return _err(400, f"model {concrete!r} does not support streaming")
+    if hasattr(backend, "refresh"):  # (a runtime that says what it can do: llama-server's /props)
+        await backend.refresh()
+    caps = backend.capabilities
+    rf = payload.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") == "json_schema" and not caps.json_schema:
+        return _err(400, f"model {concrete!r} on backend {backend.name!r} can't constrain output to a JSON schema")
+    if payload.get("grammar") is not None and not caps.grammar:
+        return _err(400, f"backend {backend.name!r} doesn't take a GBNF grammar (llama-server does)")
+    slot = payload.pop("slot", None)  # 3.13: a sub-agent's own cache, where the runtime has slots
+    if caps.slots > 1 and isinstance(slot, int) and not isinstance(slot, bool) and 0 <= slot < caps.slots:
+        payload["slot"] = slot  # (only to a runtime that has slots, and maps the field to its own)
 
     # `think` is a hearth extension (not an OpenAI field): toggle a reasoning
     # model's chain-of-thought. It only works over the backend's native API, so
@@ -159,6 +170,8 @@ async def chat_completions(request: Request):
     # A configured per-role context window also needs the native path — see
     # OllamaBackend._to_native. Both extensions land on the same route.
     ctx = cfg.context_for(model)
+    if getattr(backend, "n_ctx", None):  # a runtime started with its own context: no more than that (3.13)
+        ctx = min(ctx or backend.n_ctx, backend.n_ctx)
     # So does a model with options it must always be loaded with (catalog.options).
     # And so does a tool_choice other than "auto": Ollama's OpenAI surface
     # ignores it, and contract 0.4 says it is honoured.

@@ -5,9 +5,9 @@ that needs an unsupported capability with a clear error citing the model and
 the missing capability — rather than passing it down and getting an opaque
 failure from the backend.
 
-v1 ships exactly one adapter (Ollama). llama.cpp / vLLM / LM Studio land as
-later adapters behind the same protocol (M4); the route layer never imports a
-concrete backend.
+Adapters: Ollama (the default), llama-server (llama.cpp's server: slots,
+GBNF and JSON-schema constrained decoding; 3.13) and any OpenAI-compatible
+server. The route layer never imports a concrete backend.
 """
 
 from __future__ import annotations
@@ -24,6 +24,14 @@ class Capabilities:
     tools: bool = False
     vision: bool = False
     json_mode: bool = False
+    # 3.13: what the routes and the agent core need to know of a runtime
+    json_schema: bool = False     # response_format {"type": "json_schema"} constrains decoding
+    grammar: bool = False         # a GBNF grammar ("grammar") constrains decoding
+    think: bool = False           # reasoning switched on and off (levels where the model has them)
+    slots: int = 1                # requests served at once, each with its own cache (sub-agents)
+    mtp: bool = False             # multi-token prediction / speculative decoding available
+    prefix_cache: bool = False    # a prompt's cached prefix is reported (and reusable)
+    load_unload: bool = False     # models loaded and unloaded on request
 
 
 @dataclass
