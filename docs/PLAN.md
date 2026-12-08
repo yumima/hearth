@@ -79,7 +79,7 @@ The harness is `evals/` (`python -m evals`, [evals/README.md](../evals/README.md
 | M0.9 | Vision, long memory, injection canaries, finterm contract suites; UX checklist (evals/UX_CHECKLIST.md) for a person | done |
 | M0.10 | Result records (commit, versions, digest, quant, sampling, options, GPU) + gate (repeated-run spread, else binomial bound / 15% per measure; per suite version) | done |
 | M0.11 | Hardware A/B: num_batch 512 vs 2048 (prefill 717 → 1,470 tok/s, 20% less energy), 64K vs 128K, MTP depth 0-3. Quant builds via HEARTH_EVAL_MODELS (downloads) | done |
-| 1.17 | From M0.11: MTP off (depth 0: 43-46 tok/s against 37-43 at depth 1, three trials each), num_batch 2048 kept, one option set per request (already so) | done |
+| 1.17 | From M0.11: MTP off (depth 0: 43-46 tok/s against 37-43 at depth 1, three trials each), num_batch 2048 kept, one option set per request (already so). Unsloth's retrained MTP weights (Qwen4 commits e45bb952/c93e56b8, 2026-12-07: 1.31× → 1.51× on a B200, mostly from better 2nd/3rd guesses) were looked at on 2026-12-08 and skipped by the user: they need llama-server and a 36 GB GGUF, and depth 1, where the new weights change least, already lost here. If Ollama's qwen4 tag picks them up, `evals run hardware` settles it | done |
 
 ### D-G. Phases 2-5
 
