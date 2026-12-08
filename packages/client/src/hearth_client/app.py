@@ -247,7 +247,7 @@ def _open_chats_db() -> sqlite3.Connection:
                 "conv_id TEXT, seq INTEGER, role TEXT, content TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id)")
     have = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
-    for col in ("steps", "sources"):  # 3.1, 3.2: schema 2
+    for col in ("steps", "sources", "checks"):  # 3.1, 3.2, 3.9: schema 2
         if col not in have:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
     projects.ensure_schema(con)  # 3.7: projects, conversations.project_id
@@ -554,7 +554,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if not c:
                 return None, []
             msgs = con.execute(
-                "SELECT role, content, steps, sources FROM messages WHERE conv_id=? ORDER BY seq", (cid,)).fetchall()
+                "SELECT role, content, steps, sources, checks FROM messages WHERE conv_id=? ORDER BY seq",
+                (cid,)).fetchall()
             return c, msgs
 
         async with app.state.db_lock:
@@ -562,7 +563,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if not c:
             return JSONResponse({"error": "not found"}, status_code=404)
         out = []
-        for role, content, steps, sources in msgs:
+        for role, content, steps, sources, checks in msgs:
             try:
                 content = json.loads(content)
             except (ValueError, TypeError):
@@ -574,6 +575,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                         m[key] = got
                 except ValueError:
                     pass
+            try:
+                if checks and isinstance(got := json.loads(checks), dict):
+                    m["citecheck"] = got
+            except ValueError:
+                pass
             out.append(m)
         return JSONResponse({"id": c[0], "title": c[1], "project": c[2], "messages": out})
 
@@ -603,10 +609,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             (cid, title, now, now, project))
             con.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             con.executemany(
-                "INSERT INTO messages(conv_id,seq,role,content,steps,sources) VALUES(?,?,?,?,?,?)",
+                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks) VALUES(?,?,?,?,?,?,?)",
                 [(cid, i, m.get("role", ""), json.dumps(m.get("content")),
                   json.dumps(st) if (st := prompts.clean_steps(m.get("steps"))) else None,
-                  json.dumps(so) if (so := prompts.clean_sources(m.get("sources"))) else None)
+                  json.dumps(so) if (so := prompts.clean_sources(m.get("sources"))) else None,
+                  json.dumps(ck) if (ck := prompts.clean_check(m.get("citecheck"))) else None)
                  for i, m in enumerate(messages) if isinstance(m, dict)])
             con.commit()
 
@@ -1057,6 +1064,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if prov.may_be_hearth():
             base["web_search"] = app.state.cfg.web_search and base.get("web_search", True) is True
         else:  # hearth's fields, which another OpenAI server would refuse or misread
+            base.pop("research", None)  # (3.10: hearth's alone)
             base.pop("web_search", None)
             base.pop("think", None)
         # When the engine searches, the window's own web server stands aside: two
@@ -1129,6 +1137,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             if obj.get("error"):
                                 yield _err_frame((obj["error"] or {}).get("message", "backend error"))
                                 return
+                            if isinstance(obj.get("hearth_citations"), dict) or isinstance(obj.get("hearth_research"), dict):
+                                # its quotes, checked (3.9); a research run's summary (3.10)
+                                keep = {k: obj[k] for k in ("hearth_citations", "hearth_research") if isinstance(obj.get(k), dict)}
+                                yield f"data: {json.dumps(keep)}\n\n".encode()
+                                continue
                             choices = obj.get("choices") or []
                             if not choices:
                                 continue

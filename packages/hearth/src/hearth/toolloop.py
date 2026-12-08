@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import time
@@ -28,6 +29,7 @@ from typing import AsyncIterator, Awaitable, Callable
 
 from . import webtools
 
+log = logging.getLogger("hearth.toolloop")
 _DONE = b"data: [DONE]\n\n"
 # Match the compact encoding every OpenAI-compatible server emits. The loop has
 # to re-serialize frames (it rewrites id/model so a multi-round turn reads as
@@ -292,6 +294,15 @@ def _stopped(max_rounds: int) -> str:
     return f"_(stopped after {max_rounds} tool rounds)_"
 
 
+def _earlier_rounds(payload: dict) -> str:
+    """What the model already wrote this turn in a client's earlier rounds (its
+    own tools between ours): the assistant text after the last user message."""
+    msgs = payload.get("messages") or []
+    last_user = max((i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") == "user"), default=-1)
+    return "".join(m["content"] + "\n\n" for m in msgs[last_user + 1:]
+                   if isinstance(m, dict) and m.get("role") == "assistant" and isinstance(m.get("content"), str))
+
+
 SIDE_BY_SIDE = 3  # calls of one round fetched at once, at most
 
 
@@ -408,8 +419,11 @@ async def stream_with_tools(
     dispatch: Callable[[str, dict], Awaitable[str]],
     max_rounds: int,
     progress: str = "reasoning",
+    after: Callable[[str], dict | None] | None = None,
 ) -> AsyncIterator[bytes]:
+    # after(answer): a frame about the finished answer, if any (3.9: its quotes checked)
     messages = list(payload.get("messages") or [])
+    said = ""
     cid, created = "chatcmpl-" + secrets.token_hex(6), int(time.time())
     model = payload.get("model", "")
     # Token usage is summed across rounds, not taken from the last one: the
@@ -493,7 +507,16 @@ async def stream_with_tools(
                 yield _frame(cid, created, model, {"content": ("\n\n" if content_seen else "") + _stopped(max_rounds)})
             if finish == "tool_calls" and not calls:
                 finish = "stop"
+        said += content_seen + "\n\n"  # (rounds apart: a quote can't run across two)
         if not calls:
+            if after and progress != "off":
+                try:  # in a thread: long sources to search; and a failure costs only this note
+                    extra = await asyncio.to_thread(after, _earlier_rounds(payload) + said)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("after-answer check failed: %s: %s", type(e).__name__, e)
+                    extra = None
+                if extra:
+                    yield ("data: " + json.dumps(extra, separators=_SEP) + "\n\n").encode()
             yield from_usage(_frame(cid, created, model, {}, finish or "stop", usage))
             yield _DONE
             return

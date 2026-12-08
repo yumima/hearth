@@ -1470,6 +1470,7 @@ _CHAT_HELP = """\
   /model [name]       switch model — no name shows a numbered picker
   /models             list servable models + role aliases
   /think on|off       deep-think (off = fast lane: fast_chat)
+  /research [heavy|off] research mode: plan, look into each angle, check quotes, write
   /show               toggle full reasoning vs the compact spinner
   /system [text]      show, or set, the system prompt
   /status             model, deep-think, gateway health, turn count
@@ -1510,6 +1511,7 @@ def _chat_mode(args: argparse.Namespace) -> int:
 
     model = args.model or "primary_chat"
     think_on = not bool(getattr(args, "no_think", False))    # deep-think, default on
+    research: str | None = None  # 3.10: /research [heavy|off]
     show_think = bool(getattr(args, "show_thinking", False))  # show full reasoning text
     think_on, show_think = getattr(args, "chat_settings", (think_on, show_think))
     bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
@@ -1598,6 +1600,15 @@ def _chat_mode(args: argparse.Namespace) -> int:
             else:
                 print(f"{dim}(deep-think OFF — fast lane: fast_chat, no reasoning){reset}")
             continue
+        if user == "/research" or user.startswith("/research "):
+            arg = user[len("/research"):].strip().lower()
+            if arg not in ("", "on", "heavy", "off"):
+                print(f"{dim}(usage: /research [on|heavy|off]){reset}")
+                continue
+            research = None if arg == "off" or (arg == "" and research) else ("heavy" if arg == "heavy" else "normal")
+            print(f"{dim}(research {'OFF' if not research else research + ': plan, look into each angle, check quotes, '
+                                    'then write; up to ' + ('25' if research == 'heavy' else '8') + ' minutes'}){reset}")
+            continue
         if user == "/show":
             show_think = not show_think
             print(f"{dim}(reasoning display: {'full text' if show_think else 'compact indicator'}){reset}")
@@ -1660,6 +1671,7 @@ def _chat_mode(args: argparse.Namespace) -> int:
         reply = ""
         steps: list[dict] = []  # the engine's searches and fetches this turn, condensed (3.1)
         found: dict[int, dict] = {}  # its numbered sources (3.2)
+        checked: dict | None = None  # its quotes, checked against them (3.9)
         asked: dict[str, dict] = {}
         err = None
         answered = False        # have we printed any answer content yet?
@@ -1674,6 +1686,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
         else:
             req = {"model": "fast_chat", "messages": history, "stream": True, "think": False}
         req["web_search"] = cfg.search.chat  # the engine adds its web tools only when asked
+        if research:  # (3.10) the web, always, for research
+            req.update({"research": "heavy" if research == "heavy" else True, "web_search": True,
+                        "model": model, "think": "low"})
         spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         # Instant feedback: in deep-think mode the model usually reasons for a
         # beat before the first token, so seed the spinner now instead of
@@ -1710,6 +1725,14 @@ def _chat_mode(args: argparse.Namespace) -> int:
                         e = obj["error"]
                         err = e.get("message", str(e)) if isinstance(e, dict) else str(e)
                         break
+                    if isinstance(obj.get("hearth_citations"), dict) or isinstance(obj.get("hearth_research"), dict):
+                        checked = obj.get("hearth_citations") or checked  # its quotes, checked (3.9)
+                        if isinstance(obj.get("hearth_research"), dict):  # (3.10)
+                            ri = obj["hearth_research"]
+                            print(f"\n{dim}(research: {ri.get('looked_into')} of {ri.get('sub_questions')} angles, "
+                                  f"{ri.get('seconds')}s; {ri.get('dropped_findings')} finding(s) dropped){reset}",
+                                  end="")
+                        continue
                     # `choices` can be an empty list on the final/usage chunk —
                     # guard against IndexError (the [{}] default only applies
                     # when the key is absent, not when the list is empty).
@@ -1783,6 +1806,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
             for n in cited:  # what the answer cites, where it can be read (from the web: no control characters)
                 title, url = (re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(found[n].get(k) or "")) for k in ("title", "url"))
                 print(f"{dim}  [{n}] {title} — {url}{reset}")
+            for u in (checked or {}).get("unverified") or []:
+                q = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(u.get("quote") or ""))[:100]
+                print(f"  ⚠ not found in [{']['.join(str(n) for n in u.get('cited') or [])}]: “{q}”")
         elif think_start is not None:
             sys.stdout.write(f"{reset}\n" if show_think else "\r\033[K")
             sys.stdout.flush()

@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`94cffb8`](https://github.com/yumima/hearth/commit/94cffb8) tools: a round's IO side by side; the window loop on the core's rules (3.8)
 - [`b6d0fa7`](https://github.com/yumima/hearth/commit/b6d0fa7) knowledge: hybrid retrieval, a CPU reranker endpoint, auto-retrieval, projects (3.5-3.7)
 - [`1141795`](https://github.com/yumima/hearth/commit/1141795) search: merged and deduplicated across providers; readable pages and PDFs (3.3, 3.4)
 

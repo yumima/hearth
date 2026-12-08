@@ -63,6 +63,11 @@ def tool_specs(cfg) -> list[dict]:
                 "url": {"type": "string"},
                 "max_chars": {"type": "integer",
                               "description": f"truncate the page (default {cfg.fetch_max_chars})"},
+                "find": {"type": "string",
+                         "description": "a phrase to look for: returns the passages around each place it is, "
+                                        "anywhere in a long page (e.g. a section's heading)"},
+                "offset": {"type": "integer",
+                           "description": "read on from this character (when a page was cut off)"},
             }, "required": ["url"]}}},
     ]
 
@@ -154,6 +159,8 @@ class Sources:
     def __init__(self, seed: list[dict] | None = None):
         self.by_url: dict[str, int] = {}
         self.titles: dict[int, str] = {}
+        self.texts: dict[int, str] = {}  # what each said, as the model saw it: quotes are checked against it (3.9)
+        self.read: set[int] = set()      # those whose page was read (not a search snippet only)
         self.next = 1
         for s in seed or []:
             if isinstance(s, dict) and isinstance(s.get("n"), int) and isinstance(s.get("url"), str):
@@ -164,10 +171,27 @@ class Sources:
     @classmethod
     def from_messages(cls, messages: list[dict], extra: list[dict] | None = None) -> "Sources":
         seed = list(extra or [])
+        said: list[tuple[int, str]] = []
         for m in messages or []:
             if isinstance(m, dict) and m.get("role") == "tool" and isinstance(m.get("content"), str):
                 seed += listed(m["content"])
-        return cls(seed)
+                said += _said(m["content"])
+        out = cls(seed)
+        for n, text, _page in said:  # (cut to 1,500 in history: not the whole page, so not "read")
+            out.note(n, text, False)
+        return out
+
+    def take(self, result: str) -> None:
+        """Note what a tool's result (as the model got it: cut to the budget, if
+        it was) says for each numbered source."""
+        for n, text, page in _said(result):
+            self.note(n, text, page)
+
+    def note(self, n: int, text: str, page: bool = False) -> None:
+        if page and text.strip():
+            self.read.add(n)
+        if text and len(self.texts.get(n, "")) < 400_000:
+            self.texts[n] = (self.texts.get(n, "") + "\n" + text)[:400_000]
 
     def number(self, url: str, title: str = "") -> int:
         key = _key(url)
@@ -203,14 +227,46 @@ def listed(result: str) -> list[dict]:
     return [{"n": int(n), "title": t.strip(), "url": u} for n, t, u in _LISTED.findall(body)]
 
 
+_HINT = re.compile(r"\n\n…\((?:more|cut|truncated)\b.*\Z|\n… \[\d+ chars elided to fit context\]\Z", re.S)
+_NOT_IN = re.compile(r'\A\(".*" is not in this page\'s [\d,]+ characters\)\Z', re.S)
+
+
+def _said(result: str) -> list[tuple[int, str, bool]]:
+    """What each numbered source said in a tool's result, the page's own words
+    only (not hearth's notes about it): (n, text, a page read, not a snippet)."""
+    base = result.split("\nCall web_fetch on a URL above")[0]
+    inside = unfence(base)
+    body = inside[2] if inside else base
+    if body.startswith("Search results for"):
+        parts = re.split(r"^\[(\d+)\] ", body, flags=re.M)
+        return [(int(parts[i]), parts[i + 1], False) for i in range(1, len(parts) - 1, 2)]
+    got = listed(body)
+    if not got or "\n\n" not in body:
+        return []
+    text = _HINT.sub("", body.split("\n\n", 1)[1]).strip()
+    text = re.sub(r"^\[… from character [\d,]+ …\]$", "", text, flags=re.M)
+    return [] if not text or _NOT_IN.match(text) else [(got[0]["n"], text, True)]
+
+
 def _format_results(results: list[websearch.Result], query: str, sources: Sources | None = None) -> str:
     sources = sources or Sources()
     lines = [f'Search results for "{query}":', ""]
     for r in results:
-        lines.append(f"[{sources.number(r.url, r.title)}] {r.title}\n   {r.url}")
+        n = sources.number(r.url, r.title)
+        lines.append(f"[{n}] {r.title}\n   {r.url}")
         if r.age or r.snippet:
             lines.append("   " + (f"({r.age}) " if r.age else "") + (r.snippet or ""))
     return "\n".join(lines)
+
+
+def _fetch_key(args: dict) -> tuple:
+    def num(v):
+        try:
+            return max(0, int(v or 0))
+        except (TypeError, ValueError):
+            return 0
+    return (str(args.get("url") or ""), num(args.get("max_chars")), num(args.get("offset")),
+            str(args.get("find") or "")[:200])
 
 
 async def prefetch(name: str, args: dict, cfg, memo: dict) -> None:
@@ -226,8 +282,8 @@ async def prefetch(name: str, args: dict, cfg, memo: dict) -> None:
             except websearch.SearchError as e:  # remembered: not asked again at once
                 memo[key] = e
         elif name == "web_fetch":
-            key = (str(args.get("url") or ""), int(args.get("max_chars") or 0))
-            memo[key] = await websearch.fetch(key[0], cfg, key[1])
+            key = _fetch_key(args)
+            memo[key] = await websearch.fetch(*key[:1], cfg, *key[1:])
     except Exception as e:  # noqa: BLE001 (dispatch runs it again, and says what went wrong)
         _log.warning("prefetch of %s failed: %s: %s", name, type(e).__name__, e)
 
@@ -250,8 +306,8 @@ async def dispatch(name: str, args: dict, cfg, sources: Sources | None = None, m
             return (fence(_format_results(results, str(args.get("query") or ""), sources), "web_search")
                     + "\nCall web_fetch on a URL above to read the full page.")
         if name == "web_fetch":
-            key = (str(args.get("url") or ""), int(args.get("max_chars") or 0))
-            r = (memo or {}).pop(key, None) or await websearch.fetch(key[0], cfg, key[1])
+            key = _fetch_key(args)
+            r = (memo or {}).pop(key, None) or await websearch.fetch(*key[:1], cfg, *key[1:])
             if "error" in r:
                 return f"web_fetch error: {r['error']}"
             sources = sources or Sources()
@@ -259,7 +315,14 @@ async def dispatch(name: str, args: dict, cfg, sources: Sources | None = None, m
             sources.alias(r["url"], n)
             title = (r.get("title") or "").strip() or sources.titles.get(n) or r["url"]
             head = f"[{n}] [{r['status']}] {title}\n   {r['url']} ({r['content_type']})\n\n"
-            return fence(head + r["text"] + ("\n\n…(truncated)" if r["truncated"] else ""), f"web_fetch {r['url']}")
+            more = ""
+            if r["truncated"]:  # how to read on (3.9): the rest of a long page is reachable
+                more = (f"\n\n…(more: \"{args.get('find')}\" is in {r.get('found')} places, not all shown; "
+                        "ask with a narrower find, or offset)"
+                        if r.get("found") else
+                        f"\n\n…(cut: the page has {r.get('total_chars', 0):,} characters. To read further, call "
+                        f"web_fetch again with offset={r.get('next_offset', 0)}, or find=\"a heading or phrase\")")
+            return fence(head + r["text"] + more, f"web_fetch {r['url']}")
     except websearch.SearchError as e:
         _log.warning("web_search failed for %r: %s", args.get("query"), e)
         return (f"web_search failed: {e}\n"
