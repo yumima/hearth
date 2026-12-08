@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import time
 from pathlib import Path
@@ -16,7 +17,9 @@ if os.name == "nt":
             try:
                 msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # (gives up after ~10 s: go on waiting)
                 return
-            except OSError:
+            except OSError as e:  # (held elsewhere: wait on; anything else is an error)
+                if e.errno not in (errno.EDEADLOCK, errno.EACCES):
+                    raise
                 time.sleep(0.05)
 
     def _unlock(f) -> None:

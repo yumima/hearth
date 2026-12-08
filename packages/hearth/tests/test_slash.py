@@ -6,6 +6,7 @@ from hearth import slash
 def test_commands_from_both_folders_with_arguments(tmp_path, monkeypatch):
     home, proj = tmp_path / "home", tmp_path / "proj"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # (Windows)
     (home / ".hearth" / "commands").mkdir(parents=True)
     (proj / ".hearth" / "commands" / "db").mkdir(parents=True)
     (home / ".hearth" / "commands" / "review.md").write_text(

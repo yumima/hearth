@@ -99,7 +99,10 @@ def _argv(work: Path, py: str) -> list[str]:
     under = lambda p, dirs: any(p == d or p.startswith(d + "/") for d in dirs)  # noqa: E731
     screened = hidden + ["/tmp"]
     # (the interpreter, its standard library and packages, read-only, if hidden above; never a whole hidden folder)
-    bound = [p for p in _prefixes(py) if under(p, screened) and p not in screened]
+    # (nor a folder holding the person's home or hearth's: a Python installed there is refused, not run)
+    kept = [os.path.realpath(d) for d in (Path.home(), paths.data_dir(), paths.home())]
+    bound = [p for p in _prefixes(py) if under(p, screened) and p not in screened
+             and not any(under(k, [p]) for k in kept)]
     for p in bound:
         a += ["--ro-bind", p, p]
     for target, link in _links(py):  # (and the links on the way there: a venv's python, uv's version folders)

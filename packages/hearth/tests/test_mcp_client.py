@@ -100,7 +100,7 @@ def test_the_coding_agent_keeps_notes_per_project(tmp_path, monkeypatch):
     assert code_agent.project_memory(b) == ""
     assert "tests need docker running" in code_agent._project_context(a)
     assert "earlier sessions" not in code_agent._project_context(b)
-    assert oct(code_agent.project_memory_path(a).stat().st_mode & 0o777) == "0o600"
+    assert sys.platform == "win32" or oct(code_agent.project_memory_path(a).stat().st_mode & 0o777) == "0o600"
 
 
 def test_a_server_that_changes_its_tools_is_asked_about_again(tmp_path, monkeypatch):
@@ -147,6 +147,7 @@ def test_many_tools_are_named_and_loaded_on_request(tmp_path, monkeypatch):
 def test_skills_are_named_and_loaded_when_used(tmp_path, monkeypatch):
     from hearth import skills
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # (Windows)
     d = tmp_path / "home" / ".hearth" / "skills" / "release"
     d.mkdir(parents=True)
     (d / "SKILL.md").write_text("---\nname: release\ndescription: Cut a release. Use when asked to release.\n---\n1. Bump the version.\n")

@@ -1,12 +1,17 @@
 """Terminal input (4.19)."""
 
 import os
+import sys
+
+import pytest
 
 from hearth import term
 
+POSIX_TTY = pytest.mark.skipif(sys.platform == "win32", reason="a POSIX terminal (termios, select on pipes)")
+
 
 def test_at_paths_bring_files_folders_and_pictures(tmp_path):
-    (tmp_path / "a.py").write_text("print(1)\n")
+    (tmp_path / "a.py").write_bytes(b"print(1)\n")
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "x.txt").write_text("x")
     (tmp_path / "p.png").write_bytes(b"\x89PNG\r\n\x1a\nxx")
@@ -25,9 +30,10 @@ def test_completion_of_commands_and_paths(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert term.completions("@s", "see @s") == ["@setup.py", "@src/"]
     assert term.completions("s", "see s") == []  # (a plain word isn't a path)
-    assert term.completions("./s", "see ./s") == ["./setup.py", "./src/"]
+    assert [c.replace(os.sep, "/") for c in term.completions("./s", "see ./s")] == ["./setup.py", "./src/"]
 
 
+@POSIX_TTY
 def test_a_backslash_continues_and_a_bang_runs(monkeypatch, tmp_path, capsys):
     lines = iter(["first \\", "second", "x"])
     monkeypatch.setattr("builtins.input", lambda _p="": next(lines))
@@ -45,6 +51,7 @@ def test_history_goes_to_the_state_dir(monkeypatch, tmp_path):
     assert os.environ["XDG_STATE_HOME"]
 
 
+@POSIX_TTY
 def test_review_cases_quoted_paths_stray_at_and_a_hung_command(tmp_path):
     import time
     (tmp_path / "My Docs").mkdir()
@@ -56,6 +63,7 @@ def test_review_cases_quoted_paths_stray_at_and_a_hung_command(tmp_path):
     assert rc == 124 and "start" in out and time.monotonic() - t < 6
 
 
+@POSIX_TTY
 def test_typed_ahead_is_kept_for_the_next_prompt():
     w = term._Watch()
     w.typed += "now run x\x7fthe tests\n".encode()

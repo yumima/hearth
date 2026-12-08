@@ -169,11 +169,11 @@ _running: subprocess.Popen | None = None
 
 
 def _kill(p: subprocess.Popen) -> None:
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         if hasattr(os, "killpg"):
             os.killpg(p.pid, 9)  # (its own session: what it started goes too)
-        else:
-            p.kill()
+        else:  # (and what it started: there is no process group to end)
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=10)
 
 
 def stop_running() -> None:

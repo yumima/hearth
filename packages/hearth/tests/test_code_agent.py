@@ -1243,7 +1243,8 @@ def test_the_sandbox_keeps_what_it_should(tmp_path, monkeypatch):
     assert "[exit 0]" in run("echo ok > made.txt") and (proj / "made.txt").exists()  # the project is writable
     run(f"echo x > {tmp_path}/outside.txt")                                       # elsewhere: a private /tmp,
     assert MAC or not (tmp_path / "outside.txt").exists()                        # gone with the command
-    assert "[exit 0]" not in run("touch ~/.bashrc-from-sandbox")                  # home is read-only
+    # home is read-only (on macOS this test's home is in the temp folders, which Seatbelt leaves writable)
+    assert MAC or "[exit 0]" not in run("touch ~/.bashrc-from-sandbox")
     assert "[exit 0]" not in run("echo 'rm -rf ~' > .git/hooks/pre-commit")       # nor what runs later by itself
     assert "sk-secret" not in run("env")                                         # nor secrets in the environment
     assert "unsandboxed: true" in run("curl -sS --max-time 3 https://example.com")  # no network; it says how
@@ -1422,6 +1423,7 @@ def _cmd(event, matcher, command):
     return {event: [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the hooks here are POSIX shell")
 def test_a_pre_tool_hook_can_refuse_and_sees_the_call(tmp_path, monkeypatch):
     log = tmp_path / "seen.json"
     table = _cmd("PreToolUse", "run_shell", f"cat > {log}; echo 'no rm here' >&2; exit 2")
@@ -1437,6 +1439,7 @@ def test_a_pre_tool_hook_can_refuse_and_sees_the_call(tmp_path, monkeypatch):
     assert "DENIED" not in str(sent[-1])          # the matcher: only run_shell
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the hooks here are POSIX shell")
 def test_a_hook_asks_and_can_never_allow_past_an_approval(tmp_path, monkeypatch):
     table = _cmd("PreToolUse", "", """echo '{"hookSpecificOutput": {"permissionDecision": "ask"}}'""")
     a, sent = _hooked(tmp_path, monkeypatch, table)
@@ -1451,6 +1454,7 @@ def test_a_hook_asks_and_can_never_allow_past_an_approval(tmp_path, monkeypatch)
     assert a2._exec_tool("run_shell", {"command": "touch made"}).startswith("DENIED")  # allow doesn't skip asking
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the hooks here are POSIX shell")
 def test_prompt_and_session_hooks_add_context_or_refuse(tmp_path, monkeypatch):
     table = {**_cmd("SessionStart", "", "echo branch is main"),
              **_cmd("UserPromptSubmit", "", "grep -q secret && { echo 'not that' >&2; exit 2; }; echo today is Monday")}
@@ -1461,6 +1465,7 @@ def test_prompt_and_session_hooks_add_context_or_refuse(tmp_path, monkeypatch):
     assert a.ask("tell me the secret") == "" and len(sent) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the hooks here are POSIX shell")
 def test_a_stop_hook_sends_the_model_back_at_most_twice(tmp_path, monkeypatch):
     table = _cmd("Stop", "", "echo 'the changelog is not updated' >&2; exit 2")
     a, sent = _hooked(tmp_path, monkeypatch, table)
@@ -1493,6 +1498,7 @@ def test_a_project_s_hooks_run_only_once_approved_as_they_are(tmp_path, monkeypa
     assert not (tmp_path / "ran2").exists()                 # never unattended before approval
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the hooks here are POSIX shell")
 def test_hooks_as_in_claude_code_star_source_continue_and_web(tmp_path, monkeypatch):
     table = {**_cmd("PreToolUse", "*", "echo nope >&2; exit 2"),
              "SessionStart": [{"matcher": "resume", "hooks": [{"type": "command", "command": "echo resumed-only"}]}],
@@ -1667,6 +1673,7 @@ def test_a_request_that_failed_halfway_is_not_tried_again(tmp_path, monkeypatch)
     assert a.ask("hi") == "" and len(calls) == 1      # what was shown can't be taken back: said, not redone
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="cmd.exe has no exit 127")
 def test_a_missing_program_gets_a_hint(tmp_path, monkeypatch):
     from hearth import code_agent
     assert "nothing like it" in code_agent._missing_hint("sh: 1: frobnicatez: not found", tmp_path)
