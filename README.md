@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`b6d0fa7`](https://github.com/yumima/hearth/commit/b6d0fa7) knowledge: hybrid retrieval, a CPU reranker endpoint, auto-retrieval, projects (3.5-3.7)
 - [`1141795`](https://github.com/yumima/hearth/commit/1141795) search: merged and deduplicated across providers; readable pages and PDFs (3.3, 3.4)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)

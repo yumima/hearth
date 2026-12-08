@@ -18,6 +18,7 @@ The two rules that keep this safe to bolt onto a passthrough gateway:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -291,6 +292,24 @@ def _stopped(max_rounds: int) -> str:
     return f"_(stopped after {max_rounds} tool rounds)_"
 
 
+SIDE_BY_SIDE = 3  # calls of one round fetched at once, at most
+
+
+async def _side_by_side(dispatch, calls: list[tuple[str, dict]]) -> None:
+    """The network half of a round's calls, at the same time (3.8): a few at
+    once, the same call once. Formatting and numbering stay in call order."""
+    ahead = getattr(dispatch, "prefetch", None)
+    distinct = list({json.dumps([n, a], sort_keys=True, default=str): (n, a) for n, a in calls}.values())
+    if not ahead or len(distinct) < 2:
+        return
+    gate = asyncio.Semaphore(SIDE_BY_SIDE)
+
+    async def one(name, args):
+        async with gate:
+            await ahead(name, args)
+    await asyncio.gather(*(one(n, a) for n, a in distinct))
+
+
 def budgeted(dispatch: Callable[[str, dict], Awaitable[str]], chars: int) -> Callable[[str, dict], Awaitable[str]]:
     """dispatch, with all its results for one answer held to `chars` together:
     the last one that fits is shrunk (still fenced), and once the budget is
@@ -308,6 +327,13 @@ def budgeted(dispatch: Callable[[str, dict], Awaitable[str]], chars: int) -> Cal
         left[0] -= len(out)
         return out
 
+    if getattr(dispatch, "prefetch", None):
+        async def prefetch(name: str, args: dict) -> None:
+            if left[0] > 0:
+                await dispatch.prefetch(name, args)
+        run.prefetch = prefetch
+    if getattr(dispatch, "settle", None):
+        run.settle = dispatch.settle
     return run
 
 
@@ -483,12 +509,18 @@ async def stream_with_tools(
 
         messages.append({"role": "assistant", "content": content_seen or None,
                          "tool_calls": calls, **msg_extra})
+        checked = []
         for c in calls:
             name = c["function"]["name"]
             args, bad = checked_args(name, c["function"]["arguments"], payload.get("tools"))
+            checked.append((c, name, args, bad))
             frame = _progress(cid, created, model, progress, "call", c["id"], name, args)
             if frame:
                 yield frame
+        # several searches and pages in one round: fetched side by side (3.8), then
+        # formatted below in the order they were asked (so their numbers are too)
+        await _side_by_side(dispatch, [(name, args) for _, name, args, bad in checked if not bad])
+        for c, name, args, bad in checked:
             result = bad or await dispatch(name, args)
             frame = _progress(cid, created, model, progress, "result", c["id"], name, args,
                               _summarize(name, result), result)
@@ -496,6 +528,8 @@ async def stream_with_tools(
                 yield frame
             messages.append({"role": "tool", "tool_call_id": c["id"],
                              "name": name, "content": result})
+        if getattr(dispatch, "settle", None):
+            dispatch.settle()  # (what a round fetched and didn't use: let go)
 
 
 
@@ -542,12 +576,17 @@ async def chat_with_tools(
                             if k not in _MSG_PASSTHROUGH_SKIP
                             and k not in _RESPONSE_ONLY_KEYS
                             and v is not None}})
+        checked = []
         for c in calls:
             fn = c.get("function") or {}
             name = fn.get("name", "")
-            args, bad = checked_args(name, fn.get("arguments") or "{}", payload.get("tools"))
+            checked.append((c, name, *checked_args(name, fn.get("arguments") or "{}", payload.get("tools"))))
+        await _side_by_side(dispatch, [(name, args) for _, name, args, bad in checked if not bad])
+        for c, name, args, bad in checked:
             result = bad or await dispatch(name, args)
             messages.append({"role": "tool", "tool_call_id": c.get("id", ""),
                              "name": name, "content": result})
+        if getattr(dispatch, "settle", None):
+            dispatch.settle()
 
     return resp  # not reached: the last round returns

@@ -607,3 +607,71 @@ def test_a_project_has_its_instructions_files_and_own_index(tmp_path, monkeypatc
     assert c.post(f"/api/projects/{p['id']}/files", files={"file": (".env", b"x")}).status_code == 400
     assert c.delete(f"/api/projects/{p['id']}").json()["ok"] and not rag._db_path(p["id"]).exists()
     assert c.get("/api/chats/s1").json()["project"] is None
+
+
+def _loop(monkeypatch, rounds, host):
+    """Drive the window's tool loop over scripted model rounds; returns what each round was sent."""
+    import json
+    from hearth_client import app as appmod
+    sent = []
+
+    async def fake_stream(prov, req, client=None):
+        sent.append(req)
+        for frame in rounds[min(len(sent) - 1, len(rounds) - 1)]:
+            yield json.dumps(frame)
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    app = create_app(cfgmod.Config(auto_retrieve=False))
+    app.state.host = host
+    body = TestClient(app, base_url="http://localhost").post("/api/chat", json={
+        "model": "m", "messages": [{"role": "user", "content": "hi"}]}).text
+    return sent, body
+
+
+def _calls(*pairs):
+    return {"choices": [{"delta": {"tool_calls": [
+        {"index": i, "id": f"c{i}", "function": {"name": n, "arguments": a}} for i, (n, a) in enumerate(pairs)]},
+        "finish_reason": "tool_calls"}]}
+
+
+class _Host:
+    def __init__(self, read_only=True, wait=0.2):
+        self.ro, self.wait, self.got = read_only, wait, []
+    def has_tools(self): return True
+    def openai_tools(self, without=frozenset()): return [{"type": "function", "function": {"name": "s__find"}}]
+    def read_only(self, name): return self.ro
+    async def call(self, name, args):
+        import asyncio
+        await asyncio.sleep(self.wait)
+        self.got.append(args)
+        return {"ok": True, "content": f"found {args.get('q')}"}
+
+
+def test_reads_run_side_by_side_and_come_back_in_order(monkeypatch):
+    import time
+    done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+    host = _Host()
+    t = time.monotonic()
+    sent, _ = _loop(monkeypatch, [[_calls(("s__find", '{"q":"a"}'), ("s__find", '{"q":"b"}'),
+                                          ("s__find", '{"q":"c"}'))], [done]], host)
+    assert time.monotonic() - t < 0.5  # three 0.2 s reads together
+    tool_msgs = [m for m in sent[1]["messages"] if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["c0", "c1", "c2"]
+    assert [("found a" in m["content"], "found b" in m["content"], "found c" in m["content"]) for m in tool_msgs] == [
+        (True, False, False), (False, True, False), (False, False, True)]
+    slow = _Host(read_only=False, wait=0.0)
+    _loop(monkeypatch, [[_calls(("s__find", '{"q":"a"}'), ("s__find", '{"q":"b"}'))], [done]], slow)
+    assert [a["q"] for a in slow.got] == ["a", "b"]
+
+
+def test_arguments_are_repaired_or_sent_back_and_the_last_round_has_no_tools(monkeypatch):
+    import hearth_client.app as appmod
+    assert appmod._call_args('```json\n{"q": "a",}\n```') == ({"q": "a"}, None)
+    assert appmod._call_args('sure: {"q": "a"} done') == ({"q": "a"}, None)
+    assert appmod._call_args("not json")[1].startswith("not run")
+    monkeypatch.setattr(appmod, "MAX_TOOL_ROUNDS", 2)
+    host = _Host(wait=0.0)
+    sent, body = _loop(monkeypatch, [[_calls(("s__find", '{"q":"a"}'))]] * 2
+                       + [[{"choices": [{"delta": {"content": "my answer"}, "finish_reason": "stop"}]}]], host)
+    assert len(sent) == 3 and sent[2]["tool_choice"] == "none" and "my answer" in body
+    assert sent[2]["messages"][-1]["role"] == "user"
+    assert appmod._call_args("null") == ({}, None)

@@ -19,8 +19,10 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 import httpcore
+import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 MAX_CHARS = 20000
 _MAX_REDIRECTS = 5
@@ -200,11 +202,11 @@ def _do_fetch(url: str, max_chars: int = MAX_CHARS) -> dict:
 mcp = FastMCP("web")
 
 
-@mcp.tool()
-def fetch(url: str, max_chars: int = MAX_CHARS) -> str:
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+async def fetch(url: str, max_chars: int = MAX_CHARS) -> str:
     """Fetch a web page or HTTP API by URL and return its readable text (HTML tags
     stripped). Use to read documentation, articles, or web data. http/https only."""
-    r = _do_fetch(url, max_chars)
+    r = await anyio.to_thread.run_sync(_do_fetch, url, max_chars)  # (in a thread: fetches overlap, 3.8)
     if "error" in r:
         return r["error"]
     head = f"[{r['status']}] {r['url']} ({r['content_type']})\n\n"
