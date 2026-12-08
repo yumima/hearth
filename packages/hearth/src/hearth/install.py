@@ -211,7 +211,7 @@ def build_env(rel: Release, name: str, say: Say, replacing: Callable[[], None] =
     put_back(env, replacing)
     if done.is_file() and not again:
         return env
-    say(f"Installing {name} {rel.version}…")
+    say(f"Installing {name}…" if name == "searxng" else f"Installing {name} {rel.version}…")  # SearXNG has its own version
     downloads = root() / "downloads" / rel.version
     files = {}
     for kind in ("wheel", "requirements"):
