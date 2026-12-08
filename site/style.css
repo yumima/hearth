@@ -6,6 +6,10 @@ nav{display:flex;flex-wrap:wrap;gap:4px 22px;padding:14px 16px;border-bottom:1px
 nav a{color:var(--dim);text-decoration:none;padding:4px 0}
 nav a:first-child{font-weight:600;color:var(--ink)}
 nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
+/* each project in its own page's accent, light and dark */
+nav a[href="/finterm/"]{color:#c47a00}nav a[href="/hearth/"]{color:#b4541a}nav a[href="/velorbit/"]{color:#0a7fd0}
+@media (prefers-color-scheme:dark){nav a[href="/finterm/"]{color:#f0a020}nav a[href="/hearth/"]{color:#e08b4f}nav a[href="/velorbit/"]{color:#2eb0ff}}
+nav a:hover{text-decoration:underline}
 main{max-width:720px;margin:0 auto;padding:48px 16px 96px}
 h1{font-size:clamp(28px,6vw,40px);line-height:1.15;letter-spacing:-.02em;margin:0 0 16px;text-wrap:balance}
 h2{font-size:21px;margin:44px 0 8px}
