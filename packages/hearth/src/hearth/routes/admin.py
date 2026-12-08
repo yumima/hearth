@@ -92,9 +92,9 @@ async def hw(_: Request):
 @router.get("/gpu")
 async def gpu_state(request: Request):
     """Who has the GPU (4.12), who else is on it, and whether it is on."""
-    from .. import gpu
+    from .. import gpu, power
     return {"leases": request.app.state.gpu.state(), "others": await asyncio.to_thread(gpu.others),
-            "mode": await asyncio.to_thread(gpu.mode)}
+            "mode": await asyncio.to_thread(gpu.mode), **await asyncio.to_thread(power.state)}
 
 
 @router.get("/backends")

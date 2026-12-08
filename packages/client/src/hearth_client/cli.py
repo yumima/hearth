@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -283,6 +284,29 @@ def cmd_hotkey(args: argparse.Namespace, run=subprocess.run) -> int:
         and _gsettings("set", _GNOME_KEYS, "custom-keybindings", str(paths + [_HOTKEY_PATH]), run=run) is not None
     print(f"{key} now opens hearth" if ok else "couldn't change GNOME's shortcuts", file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    from . import backup
+    dest = Path(args.to).expanduser() if args.to else backup.backups_dir()
+    made = backup.make(dest)
+    print(f"backed up to {made}")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    from . import backup
+    cfg = cfgmod.load()
+    if _server_up(cfg):
+        print("the window's server is running: stop it first (`hearth client stop`), then restore", file=sys.stderr)
+        return 1
+    try:
+        got = backup.restore(Path(args.archive).expanduser())
+    except (OSError, ValueError, KeyError, tarfile.TarError, backup.RestoreError) as e:
+        print(f"couldn't restore: {e}", file=sys.stderr)
+        return 1
+    print("restored: " + ", ".join(got["restored"]) + (f"\n(what was there is in {got['saved_first']})" if got["saved_first"] else ""))
+    return 0
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
@@ -596,6 +620,12 @@ def build_parser() -> argparse.ArgumentParser:
        .set_defaults(func=cmd_install)
     sub.add_parser("uninstall", help="remove the desktop app launcher") \
        .set_defaults(func=cmd_uninstall)
+    bk = sub.add_parser("backup", help="back up chats, projects, indexes and settings (one a day is made anyway)")
+    bk.add_argument("--to", help="a folder or a file (default: the backups folder)")
+    bk.set_defaults(func=cmd_backup)
+    rs = sub.add_parser("restore", help="put a backup back (the window stopped; what is there is backed up first)")
+    rs.add_argument("archive")
+    rs.set_defaults(func=cmd_restore)
     hk = sub.add_parser("hotkey", help="a keyboard shortcut that opens the window (GNOME: --install)")
     hkx = hk.add_mutually_exclusive_group()
     hkx.add_argument("--install", action="store_true", help="add it to GNOME's custom shortcuts")

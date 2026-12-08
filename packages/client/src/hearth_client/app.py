@@ -34,10 +34,12 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import __version__, prompts
+from . import backup
 from . import config as cfgmod
 from . import projects, taint, tutor
 
@@ -211,8 +213,9 @@ def _extract_text(name: str, data: bytes) -> str:
         f"unsupported document type '{ext}' — attach an image, PDF, DOCX, or text file")
 
 
-_CHATS_SCHEMA_VERSION = 3  # 2: messages.steps (what a turn did, condensed), messages.sources (its citations)
+_CHATS_SCHEMA_VERSION = 4  # 2: messages.steps (what a turn did, condensed), messages.sources (its citations)
 #                            3: messages.reasoning, messages.images (files in images/, by reference): 4.5, 4.6
+#                            4: messages.model (which model answered): 4.15
 
 
 def _open_chats_db() -> sqlite3.Connection:
@@ -269,7 +272,7 @@ def _open_chats_db() -> sqlite3.Connection:
                 if bk is not None:
                     bk.close()
                 part.unlink(missing_ok=True)
-    for col in ("steps", "sources", "checks", "branches", "reasoning", "images", "search"):  # 3.1–3.9, 4.3–4.5
+    for col in ("steps", "sources", "checks", "branches", "reasoning", "images", "search", "model"):  # 3.1–3.9, 4.3–4.5
         if col not in have:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
     if "search" not in have:  # 4.4: what a message says, folded, for search (filled in for the chats there are)
@@ -422,15 +425,28 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             await asyncio.wait_for(ready.wait(), timeout=60.0)
         except asyncio.TimeoutError:
             pass
+        backups = asyncio.create_task(_backups())  # (4.14: a backup a day)
         try:
             yield
         finally:
+            backups.cancel()
             await reload_q.put(_STOP)
             try:
                 await asyncio.wait_for(task, timeout=10.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 task.cancel()
             await _shutdown_shared(app)
+
+    async def _backups() -> None:
+        while True:
+            try:
+                if await asyncio.to_thread(backup.due):
+                    made = await asyncio.to_thread(backup.make, backup.backups_dir())
+                    await asyncio.to_thread(backup.prune)
+                    log.info("backup made: %s", made)
+            except Exception as e:  # noqa: BLE001 (a failed backup is logged, and tried again later)
+                log.warning("backup failed: %s", e)
+            await asyncio.sleep(3600)
 
     app = FastAPI(title="hearth client", version=__version__, lifespan=lifespan)
     app.add_middleware(_LocalGuard)
@@ -544,6 +560,21 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         return JSONResponse({"ok": True, "tool": name, "policy": now,
                              **({"note": "a pattern in config.yaml still decides this tool"} if now != pol else {})})
 
+    @app.get("/api/export")
+    async def export_all() -> Response:
+        """Everything the window keeps, as one backup file (4.14): chats,
+        indexes, projects, pictures and settings (no API keys)."""
+        import shutil as _sh
+        import tempfile as _tf
+        d = await asyncio.to_thread(_tf.mkdtemp, prefix="hearth-export-")
+        try:
+            f = await asyncio.to_thread(backup.make, Path(d))
+        except Exception:
+            _sh.rmtree(d, ignore_errors=True)
+            raise
+        return FileResponse(f, media_type="application/gzip", filename=f.name,  # (streamed from disk)
+                            background=BackgroundTask(_sh.rmtree, d, ignore_errors=True))
+
     @app.get("/api/instructions")
     async def get_instructions() -> JSONResponse:
         return JSONResponse({"instructions": app.state.cfg.instructions})
@@ -568,8 +599,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     async def api_servers() -> dict:
         c = app.state.cfg
         h = app.state.host
+        web = _web_servers(c)
         return {"servers": [{"name": n, "enabled": s.enabled, "command": s.command,
-                             "args": s.args, "auto_approve": s.auto_approve}
+                             "args": s.args, "auto_approve": s.auto_approve, "web": n in web}
                             for n, s in c.mcp_servers.items()],
                 "errors": h.errors if h else {}}
 
@@ -770,7 +802,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if not c:
                 return None, []
             msgs = con.execute(
-                "SELECT role, content, steps, sources, checks, branches, reasoning, images FROM messages "
+                "SELECT role, content, steps, sources, checks, branches, reasoning, images, model FROM messages "
                 "WHERE conv_id=? ORDER BY seq",
                 (cid,)).fetchall()
             return c, msgs
@@ -780,7 +812,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if not c:
             return JSONResponse({"error": "not found"}, status_code=404)
         out = []
-        for role, content, steps, sources, checks, branches, reasoning, images in msgs:
+        for role, content, steps, sources, checks, branches, reasoning, images, model in msgs:
             try:
                 content = json.loads(content)
             except (ValueError, TypeError):
@@ -797,6 +829,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                     m["citecheck"] = got
             except ValueError:
                 pass
+            if model:  # 4.15
+                m["model"] = model
             if reasoning:  # 4.5: its thinking, and how long
                 try:
                     got = json.loads(reasoning)
@@ -843,8 +877,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                             (cid, title, now, now, project))
             con.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             con.executemany(
-                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks,branches,reasoning,images,search) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO messages(conv_id,seq,role,content,steps,sources,checks,branches,reasoning,images,search,model) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(cid, i, m.get("role", ""), json.dumps(_content_to_refs(m.get("content"))),
                   json.dumps(st) if (st := prompts.clean_steps(m.get("steps"))) else None,
                   json.dumps(so) if (so := prompts.clean_sources(m.get("sources"))) else None,
@@ -853,7 +887,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                   json.dumps({"text": m["reasoning"][:REASONING_KEEP], "secs": int(m.get("thinkSecs") or 0)})
                   if isinstance(m.get("reasoning"), str) and m["reasoning"].strip() else None,
                   json.dumps(ims) if (ims := _images_to_refs(m.get("images"))) else None,
-                  _fold(_visible_text(m.get("content"))))
+                  _fold(_visible_text(m.get("content"))),
+                  m["model"][:120] if isinstance(m.get("model"), str) and m["model"] else None)
                  for i, m in enumerate(messages) if isinstance(m, dict)])
             con.commit()
 
@@ -1343,7 +1378,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         host = app.state.host
         messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
         base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools",
-                                                           "user_instructions")}  # (approve_tools: pre-4.9 pages; ignored)
+                                                           "user_instructions", "tools_off")}  # (approve_tools: pre-4.9 pages; ignored)
         # 3.12: a chat that has read untrusted content (tool output, earlier or now)
         # holds MCP actions with side effects until the user allows them by name
         def _untrusted(name: str) -> bool:  # what brings others' words in: the web, reads (not the user's own index)
@@ -1375,7 +1410,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         # When the engine searches, the window's own web server stands aside: two
         # sets of search tools only split the model's choice (and the engine's
         # are the ones with page budgets and citations).
-        without = _web_servers(app.state.cfg) if base.get("web_search") else set()
+        # (and a chat with the web off goes without the window's own web server too: 4.15)
+        without = _web_servers(app.state.cfg) if (base.get("web_search") or body.get("web_search") is False) else set()
+        off = body.get("tools_off")  # (4.15: this chat's own: servers it goes without)
+        if isinstance(off, list):
+            without = set(without) | {s for s in off if isinstance(s, str) and s in app.state.cfg.mcp_servers}
         tools = (host.openai_tools(without) or None) if (host and host.has_tools()) else None
         # A chat with no system prompt of its own gets hearth's (or the configured
         # one); then the history is held to its share of the model's context, in
@@ -1390,13 +1429,17 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         messages = projects.with_instructions(messages, project)  # (3.7)
         ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
         budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
+        used = sum(prompts.message_tokens(m) for m in messages)  # (4.15: the whole of it, before it's fitted)
         messages, dropped = prompts.fit(messages, budget)
 
         trail: list[dict] = []  # this turn's steps, condensed, for its history (3.1)
         numbered: list[dict] = []  # the engine's numbered sources so far: its next round numbers on (3.2)
         asked: dict[str, dict] = {}
 
+
         async def gen():
+            # 4.15: how full the model's context is, before this turn's answer (an estimate)
+            yield f"data: {json.dumps({'hearth_context': {'used': used, 'limit': ctx or 0, 'budget': budget, 'trimmed': dropped, 'model': base.get('model')}})}\n\n".encode()
             if dropped:
                 yield f"data: {json.dumps({'hearth_note': {'trimmed': dropped}})}\n\n".encode()
             # (3.6; a project's own store: 3.7) never for a provider elsewhere: the files stay here

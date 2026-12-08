@@ -48,6 +48,7 @@ class Scheduler:
         self.exclusive: str | None = None   # what holds it
         self.wanting = 0                    # exclusive leases waiting
         self.since = 0.0
+        self.last_used = time.monotonic()   # when a lease last ended (4.14: idle on battery)
 
     def _c(self) -> asyncio.Condition:
         loop = asyncio.get_running_loop()
@@ -71,6 +72,7 @@ class Scheduler:
         finally:
             async with c:
                 self.shared -= 1
+                self.last_used = time.monotonic()
                 c.notify_all()
 
     @contextlib.asynccontextmanager
@@ -91,6 +93,7 @@ class Scheduler:
         finally:
             async with c:
                 self.exclusive = None
+                self.last_used = time.monotonic()
                 c.notify_all()
 
     def state(self) -> dict:

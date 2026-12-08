@@ -493,6 +493,19 @@
   /* 4.13: nothing only on hover — shown where there is no hover, and to the keyboard */
   @media (hover: none) { .actions, .recent .rx, .recent .rr, .recent .re, .codewrap .copy { opacity: 1 !important; } }
   .msg:focus-within .actions, .recent:focus-within .rx, .recent:focus-within .rr, .recent:focus-within .re { opacity: 1; }
+  .plusWrap { position: relative; }
+  .plusMenu { position: absolute; bottom: 40px; left: 0; z-index: 30; min-width: 230px; padding: 6px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-elev); box-shadow: var(--shadow); }
+  .plusMenu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .plusMenu button:hover, .plusMenu button:focus-visible { background: var(--bg-hover); outline: none; }
+  .plusMenu .ico { width: 16px; height: 16px; } .plusMenu .chk { margin-left: auto; color: var(--accent); }
+  .plusMenu .pmhead { font-size: 12px; color: var(--text-faint); padding: 8px 10px 2px; }
+  #plus.on { color: var(--accent); }
+  .ctxmeter { display: inline-flex; width: 22px; height: 22px; margin-right: 4px; }
+  .ctxmeter svg { width: 20px; height: 20px; transform: rotate(-90deg); }
+  .ctxmeter .ct { fill: none; stroke: var(--border); stroke-width: 3; }
+  .ctxmeter .cf { fill: none; stroke: var(--text-dim); stroke-width: 3; stroke-linecap: round; }
+  .ctxmeter.warn .cf { stroke: var(--warn); }
+  .amodel { font-size: 11.5px; color: var(--text-faint); margin-left: 6px; align-self: center; }
   /* 4.7: accessibility */
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .skip { position: absolute; left: 8px; top: -40px; z-index: 100; background: var(--bg-elev); color: var(--text); padding: 6px 10px; border-radius: 8px; }
@@ -587,11 +600,13 @@
         </div>
         <textarea id="input" rows="1" placeholder="Message Hearth" autofocus aria-label="Message"></textarea>
         <div class="compRow">
-          <button class="iconbtn" id="attach" data-tip="Attach files" aria-label="Attach files"><svg class="ico"><use href="#i-clip"/></svg></button>
+          <div class="plusWrap"><button class="iconbtn" id="plus" data-tip="Add files, web search, tools" aria-label="Add files and chat options" aria-haspopup="menu" aria-expanded="false"><svg class="ico"><use href="#i-plus"/></svg></button>
+            <div class="plusMenu hidden" id="plusMenu" role="menu"></div></div>
           <select id="model" class="pillsel" aria-label="Model"></select>
           <button class="pbtn" id="think" aria-pressed="false" data-tip="Reason before answering (slower)"><svg class="ico"><use href="#i-bulb"/></svg>Think</button>
           <button class="pbtn" id="research" aria-pressed="false" data-tip="Research: plan, search several angles, check every quotation, then write (minutes)"><svg class="ico"><use href="#i-globe"/></svg>Research</button>
           <span class="grow"></span>
+          <span class="ctxmeter hidden" id="ctxmeter" role="img" aria-label="Context used"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" class="ct"/><circle cx="10" cy="10" r="8" class="cf" id="ctxarc"/></svg></span>
           <button class="iconbtn" id="dictbtn" data-tip="Dictate" aria-label="Dictate"><svg class="ico"><use href="#i-mic"/></svg></button>
           <button id="voicebtn" data-tip="Voice conversation" aria-label="Start voice conversation"><svg class="ico"><use href="#i-wave"/></svg></button>
           <button id="sendbtn" class="hidden" data-tip="Send" aria-label="Send"><svg class="ico"><use href="#i-up"/></svg></button>
@@ -682,6 +697,16 @@ let attachments = [];       // pending: {kind:"image", url, name} | {kind:"doc",
 let currentConvId = null;
 let currentProject = null;  // 4.10: {id, name} — the project the sidebar shows, and new chats go in
 let chatProject = null;     // the open chat's project id
+// 4.15: this chat's own options (web search, tool servers off), kept per chat
+let chatOpts = { web: true, off: [] };
+function _optsMap(){ try { return JSON.parse(localStorage.getItem("hearth.chatopts") || "{}"); } catch { return {}; } }
+function loadChatOpts(id){ const o = id ? _optsMap()[id] : null; chatOpts = { web: o?.web !== false, off: Array.isArray(o?.off) ? o.off : [] }; }
+function saveChatOpts(){
+  if (!currentConvId) return;
+  const m = _optsMap();
+  if (chatOpts.web && !chatOpts.off.length) delete m[currentConvId]; else m[currentConvId] = chatOpts;
+  try { localStorage.setItem("hearth.chatopts", JSON.stringify(m)); } catch {}
+}
 let trimNoteShown = false;
 
 // ── languages ────────────────────────────────────────────────────────────────
@@ -1384,7 +1409,8 @@ function addActions(wrap, text, idx){
   const bar = document.createElement("div"); bar.className = "actions";
   bar.innerHTML = `<button class="iconbtn a-copy" data-tip="Copy" aria-label="Copy">${icon("copy")}</button>`
     + `<button class="iconbtn a-speak" data-tip="Read aloud" aria-label="Read aloud">${icon("speak")}</button>`
-    + `<button class="iconbtn a-retry" data-tip="Retry" aria-label="Retry">${icon("retry")}</button>`;
+    + `<button class="iconbtn a-retry" data-tip="Retry" aria-label="Retry">${icon("retry")}</button>`
+    + (idx != null && history[idx]?.model ? `<span class="amodel" title="The model that answered">${escapeHtml(history[idx].model)}</span>` : "");
   bar.querySelector(".a-copy").addEventListener("click", (e) => {
     navigator.clipboard?.writeText(plainText(text));
     const b = e.currentTarget; b.innerHTML = icon("check"); setTimeout(() => b.innerHTML = icon("copy"), 1200);
@@ -1675,7 +1701,6 @@ async function addFiles(files){
   }
   renderAttachBar(); $("input").focus();
 }
-$("attach").addEventListener("click", () => $("file").click());
 $("file").addEventListener("change", (e) => { addFiles([...e.target.files]); e.target.value = ""; });
 (() => {
   const comp = $("composer");
@@ -1912,7 +1937,7 @@ function renameChat(row, ch){  // (4.4)
 }
 async function loadChat(id){
   await leaveConversation();
-  try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; chatProject = j.project || null; $("topTitle").textContent = j.title || ""; renderHistory(); }
+  try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; chatProject = j.project || null; loadChatOpts(id); showContext(null); closePlus(); $("topTitle").textContent = j.title || ""; renderHistory(); }
   catch { sysMsg("⚠ couldn't load that conversation"); }
   const a = agentsMap()[id];
   if (a) {
@@ -1925,7 +1950,8 @@ async function loadChat(id){
 async function deleteChat(id){
   try { await fetch(`/api/chats/${id}`, { method: "DELETE" }); } catch {}
   const m = agentsMap(); if (m[id]) { delete m[id]; try { localStorage.setItem("hearth.agents", JSON.stringify(m)); } catch {} }
-  if (id === currentConvId) { history = []; currentConvId = null; agent = null; renderAgentBar(); renderHistory(); $("topTitle").textContent = ""; }
+  { const m = _optsMap(); if (m[id]) { delete m[id]; try { localStorage.setItem("hearth.chatopts", JSON.stringify(m)); } catch {} } }
+  if (id === currentConvId) { history = []; currentConvId = null; agent = null; loadChatOpts(null); showContext(null); renderAgentBar(); renderHistory(); $("topTitle").textContent = ""; }
   refreshRecents();
 }
 // Leaving the current conversation: stop streaming/voice and, if a lesson was
@@ -1936,6 +1962,59 @@ async function leaveConversation(){
   if (streaming) controller?.abort();
   if (lesson) await endLesson(false);
 }
+// ── composer (4.15): the "+" menu, and the context meter ──
+function showContext(c){
+  const el = $("ctxmeter"); if (!el) return;
+  if (!c || !c.limit) { el.classList.add("hidden"); return; }
+  // what the history may fill is its share of the context (the rest: the answer, tools)
+  const room = c.budget || c.limit, f = Math.max(0, Math.min(1, c.used / room)), r = 8, len = 2 * Math.PI * r;
+  $("ctxarc").setAttribute("stroke-dasharray", `${(f * len).toFixed(1)} ${len.toFixed(1)}`);
+  el.classList.remove("hidden"); el.classList.toggle("warn", f > 0.8 || !!c.trimmed);
+  const t = `Context: about ${Math.round(f * 100)}% of the room for this chat (${c.used.toLocaleString()} of ${room.toLocaleString()} tokens)` +
+    (c.trimmed ? ` — the oldest ${c.trimmed} message(s) are left out` : "");
+  el.dataset.tip = t; el.setAttribute("aria-label", t);
+}
+async function renderPlusMenu(){
+  const m = $("plusMenu");
+  let servers = [];
+  const focused = document.activeElement?.closest?.("#plusMenu") ? (document.activeElement.dataset.act || "srv:" + document.activeElement.dataset.srv) : null;
+  try { servers = ((await (await fetch("/api/servers")).json()).servers || []).filter(s => s.enabled && !s.web); } catch {}
+  m.innerHTML = `<button role="menuitem" data-act="attach">${icon("clip")} Add files or photos</button>
+    <button role="menuitemcheckbox" aria-checked="${chatOpts.web}" data-act="web">${icon("globe")} Web search <span class="chk">${chatOpts.web ? "✓" : ""}</span></button>` +
+    (servers.length ? `<div class="pmhead" role="presentation">Tools in this chat</div>` + servers.map(s => {
+      const on = !chatOpts.off.includes(s.name);
+      return `<button role="menuitemcheckbox" aria-checked="${on}" data-srv="${escapeHtml(s.name)}">${escapeHtml(s.name)} <span class="chk">${on ? "✓" : ""}</span></button>`;
+    }).join("") : "");
+  m.querySelector('[data-act="attach"]').addEventListener("click", () => { closePlus(); $("file").click(); });
+  m.querySelector('[data-act="web"]').addEventListener("click", () => { chatOpts.web = !chatOpts.web; saveChatOpts(); renderPlusMenu(); });
+  m.querySelectorAll("[data-srv]").forEach(b => b.addEventListener("click", () => {
+    const n = b.dataset.srv;
+    chatOpts.off = chatOpts.off.includes(n) ? chatOpts.off.filter(x => x !== n) : [...chatOpts.off, n];
+    saveChatOpts(); renderPlusMenu();
+  }));
+  $("plus").classList.toggle("on", !chatOpts.web || chatOpts.off.length > 0);
+  if (focused) (focused.startsWith("srv:") ? m.querySelector(`[data-srv="${CSS.escape(focused.slice(4))}"]`) : m.querySelector(`[data-act="${focused}"]`))?.focus();
+}
+function closePlus(){ $("plusMenu").classList.add("hidden"); $("plus").setAttribute("aria-expanded", "false"); }
+$("plus").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const m = $("plusMenu");
+  if (!m.classList.contains("hidden")) return closePlus();
+  await renderPlusMenu(); m.classList.remove("hidden"); $("plus").setAttribute("aria-expanded", "true");
+  m.querySelector("button")?.focus();
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".plusWrap")) closePlus(); });
+$("plusMenu").addEventListener("keydown", (e) => {
+  const items = [...$("plusMenu").querySelectorAll("button")], i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePlus(); $("plus").focus(); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); items[i <= 0 ? items.length - 1 : i - 1]?.focus(); }
+  else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+  else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+  else if (e.key === "Tab") closePlus();
+});
+$("plusMenu").addEventListener("focusout", (e) => { if (!e.relatedTarget || !e.relatedTarget.closest(".plusWrap")) closePlus(); });
+
 // ── projects (4.10): a name, instructions, folders and files; its chats ──
 let projectsCache = [];
 async function refreshProjects(){
@@ -2022,7 +2101,7 @@ refreshProjects();
 
 async function newChat(){
   await leaveConversation();
-  history = []; currentConvId = null; trimNoteShown = false; chatProject = currentProject?.id || null;
+  history = []; currentConvId = null; trimNoteShown = false; chatProject = currentProject?.id || null; loadChatOpts(null); showContext(null); closePlus();
   $("thread").innerHTML = ""; $("topTitle").textContent = currentProject ? `New chat in ${currentProject.name}` : ""; setFresh(true);
   showChat(); refreshRecents(); closeSideOnMobile(); $("input").focus();
 }
@@ -2057,7 +2136,7 @@ function renderAgentBar(){
 async function startAgent(root){
   const j = await agentApi("POST", "sessions", { root, model: "coding" });
   agent = { sid: j.id, root: j.root || root, mode: j.mode || "default" };
-  if (!currentConvId) currentConvId = _uuid();
+  if (!currentConvId) { currentConvId = _uuid(); saveChatOpts(); }  // (options chosen before the first message stay with it)
   rememberAgent(); renderAgentBar();
 }
 async function resumeAgent(sid){
@@ -2122,7 +2201,7 @@ async function codeTurn(text, images, atts){
   try { await _codeTurn(text, images, atts); } finally { turnInFlight = false; }
 }
 async function _codeTurn(text, images, atts){
-  if (!currentConvId) { currentConvId = _uuid(); rememberAgent(); }
+  if (!currentConvId) { currentConvId = _uuid(); rememberAgent(); saveChatOpts(); }
   const convId0 = currentConvId, sid = agent.sid;
   history.push({ role: "user", content: text });
   renderUserBubble(addBubble("user"), text, atts); scrollDown(true);
@@ -2277,7 +2356,7 @@ async function streamTurn(userContent, displayText, atts, opts){
 }
 async function _streamTurn(userContent, displayText, atts, opts){
   for (const box of document.querySelectorAll(".editbox")) box._close?.();  // (an edit can't land mid-turn: 4.3)
-  if (!currentConvId) currentConvId = _uuid();
+  if (!currentConvId) { currentConvId = _uuid(); saveChatOpts(); }
   const convId0 = currentConvId;
   history.push({ role: "user", content: userContent });
   if (!opts.silentUser) {
@@ -2292,11 +2371,13 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // The window's server holds the history to the model's context (in tokens)
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
-  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const images = [];
+  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const images = []; let answeredBy = "";
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
   if (chatProject && !lesson) req.project = chatProject;  // (its instructions and files: 3.7)
   if (lesson) req.user_instructions = false;
+  if (!chatOpts.web && !researchMode) req.web_search = false;
+  if (chatOpts.off.length) req.tools_off = chatOpts.off;
   if (researchMode) { req.research = researchMode === "heavy" ? "heavy" : true; req.web_search = true; }
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
@@ -2326,6 +2407,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
           }
           renderTool(wrap, ct); scrollDown(); return false;
         }
+        if (obj.hearth_context) { showContext(obj.hearth_context); if (obj.hearth_context.model) answeredBy = obj.hearth_context.model; return false; }
         if (obj.hearth_approval) { toolApprovalCard(wrap, obj.hearth_approval); scrollDown(true); return false; }
         if (obj.hearth_citations || obj.hearth_research) {
           if (obj.hearth_citations) citecheck = obj.hearth_citations;
@@ -2337,6 +2419,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
           if (obj.hearth_note.trimmed && !trimNoteShown) { trimNoteShown = true; sysMsg("Earlier messages are left out to fit the model's context — the full chat is still saved."); }
           return false;
         }
+        if (obj.model && obj.choices) answeredBy = obj.model;  // (the model that answered, as the engine names it)
         const d = (obj.choices && obj.choices[0] && obj.choices[0].delta) || {};
         let reason = d.reasoning || d.reasoning_content || "";
         // hearth narrates engine-side tools into `reasoning` for clients without
@@ -2383,6 +2466,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
     if (citecheck) entry.citecheck = citecheck;
     if (reasoning.trim()) { entry.reasoning = reasoning; entry.thinkSecs = thinkSecs; }  // (4.5)
     if (images.length) entry.images = images;
+    if (answeredBy) entry.model = answeredBy;  // (4.15: which model answered)
     if (researchInfo) {
       const ri = researchInfo, n = document.createElement("div"); n.className = "citecheck";
       n.textContent = `Research: ${ri.looked_into} of ${ri.sub_questions} angles looked into, ${Math.round(ri.seconds / 60)} min` +
@@ -3142,7 +3226,7 @@ function splitCorrection(it){
 }
 async function startLesson(lang, spoken){
   await leaveConversation();
-  history = []; currentConvId = null; trimNoteShown = false; $("thread").innerHTML = "";
+  history = []; currentConvId = null; trimNoteShown = false; $("thread").innerHTML = ""; loadChatOpts(null); showContext(null); closePlus();
   const ov = await fetchOverview(lang) || learnOv;
   lesson = { lang, mode: learnMode, scenario: learnScenario, focus: lessonFocus(ov, learnMode, learnScenario),
              started: Date.now() / 1000, startIndex: 0, voice: spoken, ov };
@@ -3403,7 +3487,8 @@ async function renderSettings(){
     el.innerHTML = `<div class="setrow"><div class="lbl"><div class="t">Appearance</div></div>${segHtml("setTheme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], prefs.theme)}</div>
       <label class="plbl">Custom instructions <span class="muted">— what every chat should know about you, and how you like answers</span>
         <textarea id="setInstr" class="pinput" rows="5" maxlength="8000" placeholder="e.g. I'm a nurse in Lisbon. Keep answers short; use metric units."></textarea></label>
-      <div class="prow"><button class="pbtn" id="setInstrSave">Save</button><span class="muted" id="setInstrNote" role="status"></span></div>`;
+      <div class="prow"><button class="pbtn" id="setInstrSave">Save</button><span class="muted" id="setInstrNote" role="status"></span></div>
+      <div class="setrow"><div class="lbl"><div class="t">Your data</div><div class="s">Chats, projects, indexes, pictures and settings (no API keys) in one file. A backup is also made each day; <code>hearth client restore</code> puts one back.</div></div><a class="pbtn" href="/api/export" download>Export everything</a></div>`;
     bindSeg("setTheme", v => { prefs.theme = v; savePrefs(); applyTheme(); });
     fetch("/api/instructions").then(r => r.json()).then(j => { if ($("setInstr")) $("setInstr").value = j.instructions || ""; }).catch(() => {});
     $("setInstrSave").addEventListener("click", async () => {
@@ -3490,6 +3575,10 @@ $("think").addEventListener("click", () => {
   $("think").dataset.tip = on ? `Reasoning: ${deepThink} (click for the next level)` : "Reason before answering (slower; click again for more)";
 });
 $("research").addEventListener("click", () => {
+  if (!researchMode && !chatOpts.web) {  // (research is the web: said, and the chat's web turned on, not overridden quietly)
+    chatOpts.web = true; saveChatOpts(); $("plus").classList.toggle("on", chatOpts.off.length > 0);
+    sysMsg("Research searches the web, so web search is on again for this chat.");
+  }
   researchMode = { false: "normal", normal: "heavy", heavy: false }[String(researchMode)];
   const on = !!researchMode;
   $("research").classList.toggle("on", on); $("research").setAttribute("aria-pressed", String(on));
