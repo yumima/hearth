@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import fcntl
 import ipaddress
 import json
 import os
@@ -48,6 +47,8 @@ def _close_all() -> None:  # (hearth ending mid-task leaves no browser behind)
 
 
 def find_chrome() -> str | None:
+    if os.name == "nt":  # (driven over a pipe on inherited file descriptors: POSIX only)
+        return None
     for n in _CANDIDATES:
         if p := shutil.which(n):
             return p
@@ -273,6 +274,7 @@ class Browser:
 
         # (a step that puts the pipes on 3 and 4, where Chrome looks, and becomes Chrome; from
         # fds above 9 first, so neither end is written over by the other's move)
+        import fcntl
         hi_r, hi_w = fcntl.fcntl(to_r, fcntl.F_DUPFD, 10), fcntl.fcntl(from_w, fcntl.F_DUPFD, 10)
         os.close(to_r)
         os.close(from_w)

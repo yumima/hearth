@@ -15,13 +15,14 @@ person — a web page can't plant a memory.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import re
 import sqlite3
 import tempfile
 import threading
 from pathlib import Path
+
+from . import filelock
 
 MAX_CHARS = 8000          # the file, at most (it is in every chat)
 MAX_LINE = 300            # a fact
@@ -50,12 +51,8 @@ def locked():
     """One writer at a time, across processes (the memory server's, the window's)."""
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with _lock, open(p.parent / ".memory.lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lk, fcntl.LOCK_UN)
+    with _lock, filelock.exclusive(p.parent / ".memory.lock"):
+        yield
 
 
 def _write(text: str) -> str:

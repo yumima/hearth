@@ -17,7 +17,6 @@ on breaks neither. A health or version probe needs none.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import hmac
 import json
@@ -27,7 +26,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import paths
+from . import filelock, paths
 
 OWN = "hearth"
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -93,12 +92,8 @@ def _save(data: dict) -> None:
 @contextlib.contextmanager
 def _locked():
     """One writer at a time (the terminal, the engine's own agent, `hearth token`)."""
-    with open(folder() / ".lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lk, fcntl.LOCK_UN)
+    with filelock.exclusive(folder() / ".lock"):
+        yield
 
 
 def valid_name(name: str) -> bool:
