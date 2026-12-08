@@ -8,6 +8,7 @@ proxies to backends.
 from __future__ import annotations
 
 import asyncio
+import os
 
 from contextlib import asynccontextmanager
 
@@ -19,7 +20,7 @@ from . import config as cfgmod
 from . import tts
 from . import kokoro_tts
 from . import searxng
-from . import gpu, power
+from . import gpu, power, schedule
 from .gpu import GpuLeaseMiddleware
 from .middleware import SecurityMiddleware
 from .provision import Provisioner
@@ -59,11 +60,15 @@ def create_app(
     async def lifespan(app: FastAPI):
         ollama = next((b.base_url for b in cfg.backends.values() if b.type == "ollama"), None)
         saver = asyncio.create_task(power.saver(app.state.gpu, ollama)) if ollama else None  # (4.14)
+        timer = asyncio.create_task(schedule.loop()) if owned and not os.environ.get("HEARTH_NO_SCHEDULE") else None  # (5.9)
         try:
             yield
         finally:
             if saver is not None:
                 saver.cancel()
+            if timer is not None:
+                timer.cancel()
+                schedule.stop_running()
             app.state.provisioner.close()
             for f in app.state.at_shutdown:
                 f()

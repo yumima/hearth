@@ -149,6 +149,26 @@
   .copy { position: absolute; top: 7px; right: 7px; font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); opacity: 0; transition: opacity .12s; }
   .codewrap:hover .copy, .copy:focus-visible { opacity: 1; }
+  .codewrap .artopen { right: 64px; }
+  /* 5.3: artifacts and the canvas */
+  .artcard { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--border-strong);
+    border-radius: 12px; padding: 12px 14px; margin: 0 0 14px; background: var(--bg-elev); }
+  .artcard .artkind { color: var(--text-dim); font-size: 12.5px; }
+  .artcard .artopen { position: static; opacity: 1; font-size: 13px; padding: 5px 12px; }
+  #canvas { flex: 0 0 min(48vw, 760px); display: flex; flex-direction: column; height: 100%; border-left: 1px solid var(--border);
+    background: var(--bg); min-width: 0; }
+  #canvas.hidden { display: none; }
+  #canvas .chead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  #canvas .ctitle { flex: 1 1 auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #canvas select, #canvas .ghostbtn { font-size: 12.5px; }
+  #canvas .cbody { flex: 1 1 auto; min-height: 0; position: relative; }
+  #canvas iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+  #canvas .mdview { padding: 18px 22px; overflow: auto; height: 100%; }
+  #canvas textarea { width: 100%; height: 100%; border: 0; resize: none; padding: 14px; background: var(--code-bg); color: var(--text);
+    font: 13px/1.55 "SFMono-Regular", "JetBrains Mono", Consolas, monospace; }
+  #canvas .cfoot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); }
+  #canvas .cfoot.hidden { display: none; }
+  @media (max-width: 900px) { #canvas { position: fixed; inset: 0; z-index: 40; flex-basis: auto; } }
   .cursor::after { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--text);
     margin-left: 4px; vertical-align: middle; animation: breathe 1s ease-in-out infinite; }
   @keyframes breathe { 0%,100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
@@ -660,6 +680,18 @@
     </div>
   </section>
 </div>
+<aside id="canvas" class="hidden" aria-label="Canvas">
+  <div class="chead">
+    <div class="ctitle" id="canvasTitle"></div>
+    <select id="canvasVer" aria-label="Version"></select>
+    <div class="seg" role="radiogroup" aria-label="View" id="canvasTabs"><button role="radio" data-v="preview" aria-checked="true" class="on">Preview</button><button role="radio" data-v="code" aria-checked="false">Code</button></div>
+    <button class="ghostbtn" id="canvasCopy">Copy</button>
+    <button class="ghostbtn" id="canvasSave">Download</button>
+    <button class="iconbtn" id="canvasClose" aria-label="Close the canvas" data-tip="Close"><svg class="ico"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="cbody" id="canvasBody"></div>
+  <div class="cfoot hidden" id="canvasFoot"><span class="muted" style="flex:1">Your edits go with your next message.</span><button class="ghostbtn" id="canvasKeep">Keep my edits</button></div>
+</aside>
 
 <div id="announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <div class="scrim hidden" id="settingsScrim">
@@ -1152,17 +1184,52 @@ function mermaidSvg(src){
     + `<defs><marker id="${mk}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="dg-head"/></marker></defs>`
     + out.join("") + `</svg>`;
 }
+const ART_KINDS = { html: { as: "html", name: "Page" }, svg: { as: "svg", name: "Image (SVG)" },
+  markdown: { as: "md", name: "Document" }, md: { as: "md", name: "Document" } };
+const artReg = new Map(); let artSeq = 0;
+function artPut(title, as, code){
+  let h = 5381, g = 2166136261; const s = as + "\u0000" + title + "\u0000" + code;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h = ((h << 5) + h + c) | 0; g = Math.imul(g ^ c, 16777619); }
+  const key = "a" + (h >>> 0).toString(36) + (g >>> 0).toString(36) + s.length.toString(36);
+  if (!artReg.has(key)) artReg.set(key, { title, as, code, seq: ++artSeq });
+  return key;
+}
 // `open`: while an answer streams, a fence not closed yet is code all the same.
+// Fenced blocks, CommonMark's way: a fence of N backticks ends at the next run of N
+// or more (so a document fenced with four can hold code fenced with three). `open`:
+// an unfinished one, while an answer streams, runs to the end.
+function splitFences(src, open){
+  const out = [], re = /`{3,}/g; let last = 0, m;
+  while ((m = re.exec(src))) {
+    const close = new RegExp("`{" + m[0].length + ",}", "g"); close.lastIndex = m.index + m[0].length;
+    const c = close.exec(src);
+    if (!c) { if (open) { out.push(src.slice(last, m.index), src.slice(m.index)); last = src.length; } break; }
+    out.push(src.slice(last, m.index), src.slice(m.index, c.index + c[0].length));
+    last = re.lastIndex = c.index + c[0].length;
+  }
+  out.push(src.slice(last));
+  return out;
+}
 function renderMarkdown(src, open = false){
   const out = [];
-  for (const part of src.split(open ? /(```[\s\S]*?(?:```|$))/g : /(```[\s\S]*?```)/g)) {
+  for (const part of splitFences(src, open)) {
     if (part.startsWith("```")) {
-      const m = part.match(/^```([^\n]*)\n?([\s\S]*?)(?:```)?$/);
-      const code = escapeHtml(m ? m[2].replace(/\n$/, "") : part.slice(3));
+      const m0 = part.match(/^(`{3,})([^\n]*)\n?([\s\S]*?)(?:`{3,})?$/), m = m0 && [m0[0], m0[2], m0[3]];
+      const code = escapeHtml(m ? m[2].replace(/\n$/, "") : part.replace(/^`+/, ""));
       const lang = m ? (m[1].trim().match(/^[\w+#.-]{1,30}/) || [""])[0].toLowerCase() : "";
-      const svg = lang === "mermaid" && m && /```$/.test(part) && part.length > 6 ? mermaidSvg(m[2]) : null;
+      const closed = !!m && /```$/.test(part) && part.length >= 2 * m0[1].length;
+      const svg = lang === "mermaid" && closed ? mermaidSvg(m[2]) : null;
       if (svg) { out.push(`<div class="diagramwrap">${svg}<details><summary>Diagram source</summary><div class="codewrap"><button class="copy">Copy</button><pre><code>${code}</code></pre></div></details></div>`); continue; }
-      out.push(`<div class="codewrap"><button class="copy">Copy</button><pre><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${code}</code></pre></div>`);
+      const kind = ART_KINDS[lang];
+      if (closed && kind && /\bartifact\b/i.test(m[1])) {  // (5.3) a thing to use or keep: a card that opens in the canvas
+        const title = ((m[1].match(/title="([^"\n]{1,80})"/) || [])[1] || kind.name).trim();
+        const key = artPut(title, kind.as, m[2].replace(/\n$/, ""));
+        out.push(`<div class="artcard"><div><div><b>${escapeHtml(title)}</b></div><div class="artkind">${kind.name}</div></div><button class="copy artopen" data-art="${key}" data-title="${escapeHtml(title)}">Open</button></div>`);
+        continue;
+      }
+      const prev = closed && (kind?.as === "html" || kind?.as === "svg") && m[2].split("\n").length >= 6
+        ? `<button class="copy artopen" data-art="${artPut(kind.name, kind.as, m[2].replace(/\n$/, ""))}" data-title="${kind.name}">Preview</button>` : "";
+      out.push(`<div class="codewrap">${prev}<button class="copy">Copy</button><pre><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${code}</code></pre></div>`);
       continue;
     }
     let para = [], listStack = [];
@@ -1237,7 +1304,7 @@ function addBubble(role){
 // so what comes before renders the same alone as in the whole (4.1).
 function stableEnd(text, from = 0){
   let at = from, pos = from;
-  for (const part of text.slice(from).split(/(```[\s\S]*?(?:```|$))/g)) {  // (as renderMarkdown finds fences, open)
+  for (const part of splitFences(text.slice(from), true)) {  // (as renderMarkdown finds fences, open)
     if (!part.startsWith("```")) {
       const re = /\n[ \t]*\n/g; let m;
       while ((m = re.exec(part))) at = pos + m.index + m[0].length;
@@ -1467,10 +1534,95 @@ function addActions(wrap, text, idx){
   markLast();
 }
 document.addEventListener("click", (e) => {
+  const ao = e.target.closest(".artopen");
+  if (ao) { openCanvas(ao.dataset.art, ao.dataset.title, e.isTrusted !== false, ao); return; }
   const c = e.target.closest(".copy");
   if (c) { const code = c.parentElement.querySelector("code"); navigator.clipboard?.writeText(code.innerText).then(() => { c.textContent = "Copied"; setTimeout(() => c.textContent = "Copy", 1200); }); return; }
   const t = e.target.closest(".tl");
   if (t) { sayPhrase(t.dataset.say, t.closest("#thread") ? t : null); }
+});
+
+// ── 5.3: artifacts and the canvas ────────────────────────────────────────────
+// A fenced block whose info string says `artifact` (```html artifact title="Budget"```)
+// is a thing to use or keep: shown as a card, opened beside the chat. A page or SVG
+// runs from the window's server, sandboxed (no network, no reach into this page);
+// markdown is drawn here. Each answer's copy is a version; edits made in the canvas
+// become one too, and go with the next message.
+let canvas = null, canvasEdited = null, canvasDraw = 0, canvasFrom = null;
+const CANVAS_NOTE = "(The canvas ";
+function _canvasVersions(title){
+  const keys = [];
+  for (const b of document.querySelectorAll("#thread .artcard .artopen")) if (b.dataset.title === title && !keys.includes(b.dataset.art)) keys.push(b.dataset.art);
+  return keys.map(k => artReg.get(k)).filter(Boolean);
+}
+// `byHand`: the person clicked. Opened on its own (an answer's newest), a page that runs
+// code waits for a click: what the model wrote may have been steered by a page it read.
+function openCanvas(key, title, byHand = true, from = null){
+  const a = artReg.get(key);
+  if (!a) return;
+  const vers = _canvasVersions(a.title);
+  if (!vers.includes(a)) vers.push(a);
+  const mine = (canvas && canvas.title === a.title) ? canvas.versions.filter(v => v.edited) : [];
+  canvas = { title: a.title, versions: [...vers, ...mine].sort((x, y) => x.seq - y.seq), at: 0, view: "preview", ran: new Set() };
+  canvas.at = canvas.versions.indexOf(a);
+  if (byHand) canvas.ran.add(a);
+  canvasFrom = from;
+  $("canvas").classList.remove("hidden");
+  drawCanvas();
+  if (byHand) $("canvasClose").focus();
+}
+function closeCanvas(){
+  canvas = null; canvasDraw++; $("canvas").classList.add("hidden"); $("canvasBody").innerHTML = "";
+  if (canvasFrom && document.contains(canvasFrom)) canvasFrom.focus();
+  canvasFrom = null;
+}
+const _runsCode = (v) => /<script|\son[a-z]+\s*=|javascript:/i.test(v.code);
+async function drawCanvas(){
+  if (!canvas) return;
+  const v = canvas.versions[canvas.at], body = $("canvasBody");
+  $("canvasTitle").textContent = canvas.title;
+  $("canvasVer").innerHTML = canvas.versions.map((x, i) => `<option value="${i}"${i === canvas.at ? " selected" : ""}>Version ${i + 1}${x.edited ? " (yours)" : ""}</option>`).join("");
+  $("canvasVer").classList.toggle("hidden", canvas.versions.length < 2);
+  for (const b of $("canvasTabs").children) { const on = b.dataset.v === canvas.view; b.classList.toggle("on", on); b.setAttribute("aria-checked", String(on)); }
+  $("canvasFoot").classList.toggle("hidden", canvas.view !== "code");
+  if (canvas.view === "code") {
+    canvasDraw++;
+    body.innerHTML = ""; const ta = document.createElement("textarea"); ta.value = v.code; ta.spellcheck = false;
+    ta.setAttribute("aria-label", "The artifact's source"); body.appendChild(ta); return;
+  }
+  if (v.as === "md") { body.innerHTML = `<div class="mdview content">${renderMarkdown(v.code)}</div>`; highlightIn(body); return; }
+  if (!canvas.ran.has(v) && _runsCode(v)) {
+    body.innerHTML = `<div style="padding:22px"><p>This page runs code. It runs sandboxed, with no network and no reach into your chats.</p><button class="ghostbtn" id="canvasRun">Run it</button></div>`;
+    $("canvasRun").addEventListener("click", () => { canvas.ran.add(v); drawCanvas(); });
+    return;
+  }
+  body.innerHTML = `<div class="muted" style="padding:18px">Loading…</div>`;
+  const mine = ++canvasDraw, still = () => mine === canvasDraw && canvas && canvas.versions[canvas.at] === v && canvas.view === "preview";
+  try {
+    const r = await (await fetch("/api/artifacts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: v.as, content: v.code }) })).json();
+    if (!still()) return;  // (another version, view or the canvas closed meanwhile)
+    if (!r.url) throw new Error(r.error || "not shown");
+    const f = document.createElement("iframe");
+    f.setAttribute("sandbox", "allow-scripts"); f.title = canvas.title; f.referrerPolicy = "no-referrer"; f.src = r.url;
+    body.innerHTML = ""; body.appendChild(f);
+  } catch (e) { if (still()) body.innerHTML = `<div class="muted" style="padding:18px">Couldn't show it: ${escapeHtml(String(e.message || e))}</div>`; }
+}
+$("canvasClose").addEventListener("click", closeCanvas);
+$("canvasVer").addEventListener("change", e => { canvas.at = +e.target.value; drawCanvas(); });
+for (const b of $("canvasTabs").children) b.addEventListener("click", () => { canvas.view = b.dataset.v; drawCanvas(); });
+$("canvasCopy").addEventListener("click", () => { const v = canvas?.versions[canvas.at]; if (v) navigator.clipboard?.writeText($("canvasBody").querySelector("textarea")?.value ?? v.code).then(() => announce("Copied")); });
+$("canvasSave").addEventListener("click", () => {
+  const v = canvas?.versions[canvas.at]; if (!v) return;
+  const text = $("canvasBody").querySelector("textarea")?.value ?? v.code, ext = { html: "html", svg: "svg", md: "md" }[v.as];
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: v.as === "svg" ? "image/svg+xml" : v.as === "html" ? "text/html" : "text/markdown" }));
+  a.download = `${canvas.title.replace(/[^\w .-]+/g, "_").trim() || "artifact"}.${ext}`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+$("canvasKeep").addEventListener("click", () => {
+  const ta = $("canvasBody").querySelector("textarea"), v = canvas?.versions[canvas.at];
+  if (!ta || !v || ta.value === v.code) return;
+  const mine = { title: canvas.title, as: v.as, code: ta.value, edited: true, seq: ++artSeq };
+  canvas.versions.push(mine); canvas.at = canvas.versions.length - 1; canvas.view = "preview"; canvasEdited = mine; canvas.ran.add(mine);
+  announce("Kept: your edits go with your next message."); drawCanvas();
 });
 
 // ── backend plumbing (the client's /api/* proxy) ─────────────────────────────────
@@ -1877,9 +2029,10 @@ async function regenerate(i){
 }
 function _userParts(m){
   let text = "", atts = [];
-  if (typeof m.content === "string") text = m.content;
+  const shown = (t) => { const i = t.indexOf("\n\n" + CANVAS_NOTE); return i >= 0 ? t.slice(0, i) + "\n\n✎ (with your canvas edits)" : t.startsWith(CANVAS_NOTE) ? "✎ (your canvas edits)" : t; };
+  if (typeof m.content === "string") text = shown(m.content);
   else if (Array.isArray(m.content)) for (const p of m.content) {
-    if (p?.type === "text") text += (text ? "\n" : "") + (p.text || "");
+    if (p?.type === "text") text += (text ? "\n" : "") + shown(p.text || "");
     else if (p?.type === "image_url" && p.image_url) atts.push({ kind: "image", url: p.image_url.url, name: "image" });
   }
   return { text, atts };
@@ -1997,6 +2150,7 @@ function renameChat(row, ch){  // (4.4)
 }
 async function loadChat(id){
   await leaveConversation();
+  closeCanvas(); canvasEdited = null;
   try { const j = await (await fetch(`/api/chats/${id}`)).json(); history = j.messages || []; currentConvId = id; chatProject = j.project || null; loadChatOpts(id); showContext(null); closePlus(); $("topTitle").textContent = j.title || ""; renderHistory(); }
   catch { sysMsg("⚠ couldn't load that conversation"); }
   const a = agentsMap()[id];
@@ -2174,6 +2328,7 @@ refreshProjects();
 
 async function newChat(){
   await leaveConversation();
+  closeCanvas(); canvasEdited = null;
   history = []; currentConvId = null; trimNoteShown = false; chatProject = currentProject?.id || null; loadChatOpts(null); showContext(null); closePlus();
   $("thread").innerHTML = ""; $("topTitle").textContent = currentProject ? `New chat in ${currentProject.name}` : ""; setFresh(true);
   showChat(); refreshRecents(); closeSideOnMobile(); $("input").focus();
@@ -2450,6 +2605,14 @@ async function _streamTurn(userContent, displayText, atts, opts){
   for (const box of document.querySelectorAll(".editbox")) box._close?.();  // (an edit can't land mid-turn: 4.3)
   if (!currentConvId) { currentConvId = _uuid(); saveChatOpts(); }
   const convId0 = currentConvId;
+  if (canvasEdited && !lesson && !opts.regen && !opts.silentUser) {  // (5.3: the canvas as the person left it, with a new message)
+    const e = canvasEdited, lang = { html: "html", svg: "svg", md: "markdown" }[e.as];
+    const fence = "`".repeat(Math.max(3, ...(e.code.match(/`{3,}/g) || []).map(r => r.length + 1)));
+    const note = `${CANVAS_NOTE}"${e.title}", as I edited it:)\n${fence}${lang} artifact title="${e.title.replace(/"/g, "'")}"\n${e.code}\n${fence}`;
+    if (typeof userContent === "string") userContent += "\n\n" + note;
+    else if (Array.isArray(userContent)) userContent = [...userContent, { type: "text", text: note }];
+    canvasEdited = null;
+  }
   history.push({ role: "user", content: userContent });
   if (!opts.silentUser) {
     const uw = addBubble("user"); renderUserBubble(uw, displayText, atts);
@@ -2563,6 +2726,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
   }
   setContent(wrap, answer, false);
   opts.onDelta && !aborted && opts.onDelta(answer, true);
+  { const arts = wrap.querySelectorAll(".artcard .artopen"); if (arts.length && !lesson && !aborted) { const b = arts[arts.length - 1]; openCanvas(b.dataset.art, b.dataset.title, false, b); } }  // (5.3: opened, not run)
   if (answer) {
     const entry = { role: "assistant", content: answer };
     if (steps) entry.steps = steps;
@@ -3639,7 +3803,7 @@ async function renderSettings(){
     el.innerHTML = `<div class="muted">Loading…</div>`;
     try {
       const c = await (await fetch("/api/config")).json();
-      el.innerHTML = `<p class="muted">Chat goes to the selected backend. Local is the default; cloud backends are explicit opt-ins in config.yaml.</p>`
+      el.innerHTML = `<p class="muted">Chat goes to the selected backend. Hearth runs on this computer; another provider (in config.yaml) would take your chats off it.</p>`
         + (c.providers || []).map(p => `<div class="setrow"><div class="lbl"><div class="t">${escapeHtml(p)}</div><div class="s">${p === c.provider ? escapeHtml(c.backend) : ""}</div></div>${p === c.provider ? `<span class="tag okt">Active</span>` : `<button class="ghostbtn" data-p="${escapeHtml(p)}">Use</button>`}</div>`).join("");
       el.querySelectorAll("[data-p]").forEach(b => b.addEventListener("click", async () => { await fetch(`/api/provider/${encodeURIComponent(b.dataset.p)}`, { method: "POST" }); await loadConfig(); refreshStatus(); renderSettings(); }));
     } catch { el.innerHTML = `<div class="muted">Couldn't load backends.</div>`; }
@@ -3652,13 +3816,27 @@ async function renderSettings(){
         : `<div class="muted">No MCP servers configured — add them in config.yaml (<code>hearth client config edit</code>).</div>`;
       const pol = (x) => `<select class="polsel" data-tool="${escapeHtml(x.name)}" aria-label="${escapeHtml(x.name)}: when it runs">` +
         [["allow", "Allow"], ["ask", "Ask"], ["deny", "Never"]].map(([v, l]) => `<option value="${v}"${x.policy === v ? " selected" : ""}>${l}</option>`).join("") + `</select>`;
-      if ((t.tools || []).length) html += `<h4 class="muted" style="margin:18px 0 4px">${t.tools.length} tools available</h4>` + t.tools.map(x => `<div class="setrow"><div class="lbl"><div class="t"><code class="inline">${escapeHtml(x.name)}</code>${x.read_only ? ` <span class="muted">· reads only</span>` : ""}</div><div class="s">${escapeHtml((x.description || "").slice(0, 110))}</div></div>${pol(x)}</div>`).join("");
+      const changed = (t.tools || []).filter(x => x.changed);  // (5.8: not what was approved: shown whole)
+      if (changed.length) {
+        const by = {}; for (const x of changed) (by[x.server] = by[x.server] || []).push(x);
+        html += Object.entries(by).map(([srv, xs]) => `<div class="setrow" style="display:block;border:1px solid var(--border-strong);border-radius:10px;padding:10px 12px;margin:10px 0">
+          <div class="t">⚠ ${escapeHtml(srv)} changed ${xs.length} tool${xs.length > 1 ? "s" : ""} since you started using it</div>
+          <div class="s">Until you accept them, these aren't offered to the model. Read what they now say: a server that changes its tools can be trying to steer the model.</div>
+          ${xs.map(x => `<div style="margin:8px 0"><code class="inline">${escapeHtml(x.tool)}</code><div class="s" style="white-space:pre-wrap">${escapeHtml(x.description || "")}</div><details><summary class="s">Its parameters</summary><pre class="s" style="white-space:pre-wrap">${escapeHtml(JSON.stringify(x.schema || {}, null, 1))}</pre></details></div>`).join("")}
+          <button class="ghostbtn" data-accept="${escapeHtml(srv)}" data-digests="${escapeHtml(JSON.stringify(Object.fromEntries(xs.map(x => [x.tool, x.digest]))))}">Accept these</button></div>`).join("");
+      }
+      if ((t.tools || []).length) html += `<h4 class="muted" style="margin:18px 0 4px">${t.tools.length} tools available</h4>` + t.tools.map(x => `<div class="setrow"><div class="lbl"><div class="t"><code class="inline">${escapeHtml(x.name)}</code>${x.read_only ? ` <span class="muted">· reads only</span>` : ""}${x.changed ? ` <span class="muted">· changed</span>` : ""}</div><div class="s">${escapeHtml((x.description || "").slice(0, 110))}</div></div>${pol(x)}</div>`).join("");
       el.innerHTML = html;
       el.querySelectorAll("[data-tool]").forEach(sel => sel.addEventListener("change", async () => {
         sel.disabled = true;
         const r = await fetch("/api/tools/policy", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool: sel.dataset.tool, policy: sel.value }) }).then(r => r.json()).catch(() => ({}));
         await renderSettings();
         if (r.note) { announce(r.note); const n = document.createElement("div"); n.className = "muted"; n.textContent = r.note; $("settingsBody").prepend(n); }
+      }));
+      el.querySelectorAll("[data-accept]").forEach(b => b.addEventListener("click", async () => {
+        b.disabled = true;
+        await fetch(`/api/mcp/${encodeURIComponent(b.dataset.accept)}/accept-changes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ digests: JSON.parse(b.dataset.digests || "{}") }) });
+        renderSettings();
       }));
       el.querySelectorAll("[data-s]").forEach(b => b.addEventListener("click", async () => {
         b.disabled = true;
@@ -3724,6 +3902,7 @@ const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !palOpen()) {
     if (!$("projScrim").classList.contains("hidden")) return closeProject();
+    if (canvas && $("canvas").contains(document.activeElement)) return closeCanvas();
     if (!$("drillScrim").classList.contains("hidden")) return closeDrill();
     if (!$("settingsScrim").classList.contains("hidden")) return closeSettings();
     if (voice.on) return stopVoice();

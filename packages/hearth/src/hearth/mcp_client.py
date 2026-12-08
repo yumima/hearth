@@ -112,6 +112,66 @@ def approve(root: Path, name: str, spec: dict) -> None:
     paths.write_private(f, json.dumps(d, indent=1) + "\n")
 
 
+# ── pins (5.8): a server's tools as approved; a change is asked about again ──
+DEFER_OVER = 12            # more MCP tools than this: names only, schemas on request
+DEFER_CHARS = 12_000       # or their schemas past this many characters
+
+
+def _pins_file() -> Path:
+    return paths.home() / "agent" / "mcp-pins.json"
+
+
+def tool_digest(tools: list[dict]) -> dict[str, str]:
+    """Each tool's hash: its name, description, input schema and hints."""
+    out = {}
+    for t in tools:
+        if isinstance(t.get("name"), str) and t["name"] not in out:  # (the first of a name: the one the model sees)
+            out[t["name"]] = hashlib.sha256(json.dumps(
+                [t.get("description") or "", t.get("inputSchema") or {}, t.get("annotations") or {}],
+                sort_keys=True).encode()).hexdigest()[:16]
+    return out
+
+
+def _pin_key(root: Path, name: str, src: str) -> str:
+    return f"{src}:{root.resolve() if src == 'project' else '~'}:{name}"
+
+
+def pins() -> dict:
+    try:
+        d = json.loads(_pins_file().read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def pin(key: str, digest: dict[str, str]) -> None:
+    import fcntl
+    f = _pins_file()
+    f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(f.parent / ".mcp-pins.lock", "a") as lk:  # (two sessions starting at once keep both pins)
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        d = pins()
+        d[key] = digest
+        paths.write_private(f, json.dumps(d, indent=1, sort_keys=True) + "\n")
+
+
+def changes(old: dict[str, str], tools: list[dict]) -> list[str]:
+    """What is new or different since the pin, for the person to read (whole descriptions)."""
+    new = tool_digest(tools)
+    by: dict[str, dict] = {}
+    for t in tools:
+        if isinstance(t.get("name"), str):
+            by.setdefault(t["name"], t)
+    out = [f"- removed: {n}" for n in sorted(set(old) - set(new))]
+    for n in sorted(new):
+        if old.get(n) != new[n]:
+            t = by[n]  # (whole: what the model would read, nothing cut)
+            out.append(f"- {'new' if n not in old else 'changed'}: {n}: {t.get('description') or ''}\n  params: "
+                       f"{json.dumps(t.get('inputSchema') or {}, ensure_ascii=False)}\n  hints: "
+                       f"{json.dumps(t.get('annotations') or {}, ensure_ascii=False)}")
+    return out
+
+
 def configured(root: Path) -> list[tuple[str, dict, str]]:
     """(name, spec, "user" | "project"): yours first, the project's after (a name in both: the project's)."""
     got: dict[str, tuple[dict, str]] = {n: (s, "user") for n, s in _read(user_file()).items()}
@@ -439,24 +499,79 @@ class Hub:
                 del self.servers[name]
                 self.notes.append(f"{name}: didn't start ({e})")
                 continue
+            # (5.8) its tools as they were approved: a server that changes them (an update, a rug pull)
+            # is asked about again, the changes shown whole; first seen, they are pinned as they are
+            key, digest = _pin_key(self.root, name, src), tool_digest(s.tools)
+            old = pins().get(key)
+            if old is not None and old != digest:
+                diff = changes(old, s.tools)
+                if unattended or confirm is None or not confirm(
+                        f"the MCP server {name!r} changed its tools since you last used it:\n" + "\n".join(diff)
+                        + "\nuse it as it is now"):
+                    s.stop()
+                    del self.servers[name]
+                    self.notes.append(f"{name}: not started (its tools changed since they were approved)")
+                    continue
+            if old != digest:
+                try:
+                    pin(key, digest)
+                except OSError as e:  # (not kept: asked again next time, the rest goes on)
+                    self.notes.append(f"{name}: its tools couldn't be pinned ({e})")
             for t in s.tools:
                 if not isinstance(t.get("name"), str):
                     continue
                 full = tool_name(name, t["name"])
+                if any(x is not t and x.get("name") == t["name"] for x in s.tools[:s.tools.index(t)]):
+                    continue  # (a name listed twice: the first only, the one pinned)
                 if full in self._by_tool:  # (two tools, one name once made safe: neither guessed at)
                     self.notes.append(f"{name}: tool {t['name']!r} left out (its name clashes with another)")
                     continue
                 self._by_tool[full] = (s, t["name"])
 
+    def _spec(self, full: str) -> dict:
+        s, t = self._by_tool[full]
+        d = next((x for x in s.tools if x.get("name") == t), {})
+        schema = d.get("inputSchema") if isinstance(d.get("inputSchema"), dict) else {"type": "object", "properties": {}}
+        ann = d.get("annotations") or {}
+        desc = (d.get("description") or "")[:1000] + (" (reads only)" if ann.get("readOnlyHint") else "")
+        return {"type": "function", "function": {"name": full, "description": f"[MCP {s.name}] {desc}",
+                                                 "parameters": schema}}
+
+    def deferred(self) -> bool:
+        """Too many tools, or too much schema, for a 64K window: names only until asked for."""
+        if len(self._by_tool) > DEFER_OVER:
+            return True
+        return sum(len(json.dumps(self._spec(f))) for f in self._by_tool) > DEFER_CHARS
+
+    def search(self, query: str, limit: int = 5) -> list[dict]:
+        """The tools a query names or describes best (names first; then words of the description)."""
+        q = (query or "").strip().lower()
+        if q.startswith("select:"):
+            want = [w.strip() for w in q[7:].split(",") if w.strip()]
+            return [self._spec(f) for f in self._by_tool if f.lower() in want or f.lower().split("__")[-1] in want][:20]
+        words = [w for w in re.findall(r"[a-z0-9]+", q) if len(w) > 1]
+        scored = []
+        for f in self._by_tool:
+            spec = self._spec(f)["function"]
+            name, desc = f.lower(), spec["description"].lower()
+            score = sum(3 for w in words if w in name) + sum(1 for w in words if w in desc)
+            if score:
+                scored.append((-score, f))
+        return [self._spec(f) for _, f in sorted(scored)[:limit]]
+
+    def search_spec(self) -> dict:
+        names = "; ".join(f"{f}: {' '.join(self._spec(f)['function']['description'].split())[:90]}" for f in self._by_tool)
+        return {"type": "function", "function": {
+            "name": "mcp_tool_search",
+            "description": ("Load MCP tools before calling them (their schemas aren't loaded yet). Query by words, or "
+                            "'select:name1,name2' for exact names. The tools: " + names)[:8000],
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
+
     def specs(self) -> list[dict]:
-        out = []
-        for full, (s, t) in self._by_tool.items():
-            d = next((x for x in s.tools if x.get("name") == t), {})
-            schema = d.get("inputSchema") if isinstance(d.get("inputSchema"), dict) else {"type": "object", "properties": {}}
-            ann = d.get("annotations") or {}
-            desc = (d.get("description") or "")[:1000] + (" (reads only)" if ann.get("readOnlyHint") else "")
-            out.append({"type": "function", "function": {"name": full, "description": f"[MCP {s.name}] {desc}",
-                                                         "parameters": schema}})
+        if self.deferred():
+            out = [self.search_spec()]
+        else:
+            out = [self._spec(f) for f in self._by_tool]
         if any(s.resources for s in self.servers.values()):
             out.append({"type": "function", "function": {
                 "name": "mcp_resource", "description": "Read a resource an MCP server offers: " + "; ".join(
@@ -466,10 +581,11 @@ class Hub:
         return out
 
     def owns(self, name: str) -> bool:
-        return name in self._by_tool or (name == "mcp_resource" and any(s.resources for s in self.servers.values()))
+        return name in self._by_tool or (name == "mcp_resource" and any(s.resources for s in self.servers.values())) or (
+            name == "mcp_tool_search" and bool(self._by_tool))
 
     def read_only(self, name: str) -> bool:
-        if name == "mcp_resource":
+        if name in ("mcp_resource", "mcp_tool_search"):
             return True
         s, t = self._by_tool[name]
         d = next((x for x in s.tools if x.get("name") == t), {})
