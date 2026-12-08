@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`b324408`](https://github.com/yumima/hearth/commit/b324408) uv.lock: hearth needs pygments (4.18)
 - [`d3fcbdd`](https://github.com/yumima/hearth/commit/d3fcbdd) hearth 0.4.0
 - [`6c6760d`](https://github.com/yumima/hearth/commit/6c6760d) browser helper; uninstall removes the new stores; release notes draft (5.15, R.1)
 - [`5327746`](https://github.com/yumima/hearth/commit/5327746) camera, screen and video; remote access for paired devices (5.5, 5.14)
