@@ -18,6 +18,7 @@
     --accent: #6ea8fe; --accent-strong: #8db9ff; --accent-soft: rgba(110,168,254,.14); --on-accent: #0f1420;
     --ok: #5fc27a; --warn: #e2b04a; --err: #ec7a5c; --ok-soft: rgba(95,194,122,.14); --err-soft: rgba(236,122,92,.14);
     --user-bg: #2c2c31; --code-bg: #131315;
+    --hl-kw: #c49cff; --hl-str: #9fd48a; --hl-num: #f0a868; --hl-com: #7c7c86; --hl-fn: #7fb8ff; --hl-type: #5fd0c8;
     --shadow: 0 12px 40px rgba(0,0,0,.45);
     --radius: 14px; --maxw: 740px; --side: 264px;
     color-scheme: dark;
@@ -30,6 +31,7 @@
       --accent: #2f6fdc; --accent-strong: #1f5bc4; --accent-soft: rgba(47,111,220,.10); --on-accent: #ffffff;
       --ok: #2e9a50; --warn: #b07d10; --err: #c9502f; --ok-soft: rgba(46,154,80,.10); --err-soft: rgba(201,80,47,.10);
       --user-bg: #efece4; --code-bg: #f4f2ec;
+      --hl-kw: #8a3fd1; --hl-str: #2f7d32; --hl-num: #b25b00; --hl-com: #8a8790; --hl-fn: #1f5bc4; --hl-type: #00796b;
       --shadow: 0 12px 40px rgba(30,25,10,.14);
       color-scheme: light;
     }
@@ -41,6 +43,7 @@
     --accent: #2f6fdc; --accent-strong: #1f5bc4; --accent-soft: rgba(47,111,220,.10); --on-accent: #ffffff;
     --ok: #2e9a50; --warn: #b07d10; --err: #c9502f; --ok-soft: rgba(46,154,80,.10); --err-soft: rgba(201,80,47,.10);
     --user-bg: #efece4; --code-bg: #f4f2ec;
+      --hl-kw: #8a3fd1; --hl-str: #2f7d32; --hl-num: #b25b00; --hl-com: #8a8790; --hl-fn: #1f5bc4; --hl-type: #00796b;
     --shadow: 0 12px 40px rgba(30,25,10,.14);
     color-scheme: light;
   }
@@ -145,7 +148,7 @@
   .codewrap code { font-family: "SFMono-Regular", "JetBrains Mono", Consolas, monospace; font-size: 13px; line-height: 1.55; }
   .copy { position: absolute; top: 7px; right: 7px; font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); opacity: 0; transition: opacity .12s; }
-  .codewrap:hover .copy { opacity: 1; }
+  .codewrap:hover .copy, .copy:focus-visible { opacity: 1; }
   .cursor::after { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--text);
     margin-left: 4px; vertical-align: middle; animation: breathe 1s ease-in-out infinite; }
   @keyframes breathe { 0%,100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
@@ -439,9 +442,49 @@
     .learn { padding: 8px 16px 40px; }
   }
   @media (prefers-reduced-motion: reduce) { * { animation-duration: .001s !important; transition: none !important; } }
+.content > .done, .content > .tail { display: contents; }
+  /* 4.2: code highlighted by the window's own server (Pygments' short classes) */
+  pre code [class^="hl-k"] { color: var(--hl-kw); }
+  pre code [class^="hl-s"], pre code .hl-dl, pre code .hl-sa { color: var(--hl-str); }
+  pre code [class^="hl-m"], pre code .hl-kc { color: var(--hl-num); }
+  pre code [class^="hl-c"] { color: var(--hl-com); font-style: italic; }
+  pre code .hl-nf, pre code .hl-fm, pre code .hl-nd { color: var(--hl-fn); }
+  pre code .hl-nc, pre code .hl-kt, pre code .hl-nb, pre code .hl-bp, pre code .hl-nn { color: var(--hl-type); }
+  pre code .hl-err { color: inherit; background: none; }
+  .content > .done > :first-child, .content > .done:empty + .tail > :first-child { margin-top: 0; }
+  .content > .tail > :last-child, .content > .done:has(+ .tail:empty) > :last-child { margin-bottom: 0; }
+  .diagramwrap { margin: 10px 0; } .diagramwrap svg { max-width: 100%; height: auto; display: block; }
+  .diagramwrap details summary { font-size: 12px; color: var(--text-faint); cursor: pointer; }
+  .dg-node { fill: var(--bg-elev); stroke: var(--border-strong); stroke-width: 1.2; }
+  .dg-edge { stroke: var(--text-dim); stroke-width: 1.3; } .dg-head { fill: var(--text-dim); }
+  .dg-label { fill: var(--text); font: 13px system-ui, sans-serif; text-anchor: middle; }
+  .dg-elabel { fill: var(--text-dim); font: 11.5px system-ui, sans-serif; text-anchor: middle; } .dg-lbg { fill: var(--bg); }
+  math[display="block"] { margin: 10px 0; font-size: 1.08em; overflow-x: auto; }
+  .vernav { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--text-faint); margin-right: 4px; }
+  .vernav .iconbtn { width: 22px; height: 22px; font-size: 15px; } .vernav .iconbtn[disabled] { opacity: .35; cursor: default; }
+  .editbox { width: min(82%, 640px); display: flex; flex-direction: column; gap: 6px; }
+  .editbox textarea { width: 100%; resize: vertical; font: inherit; color: var(--text); background: var(--bg-input);
+    border: 1px solid var(--border-strong); border-radius: 12px; padding: 9px 12px; }
+  .editrow { display: flex; justify-content: flex-end; gap: 6px; }
+  .sideSearch { padding: 0 10px 6px; } .sideSearch input { width: 100%; font: inherit; font-size: 13px; color: var(--text);
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; }
+  .recent .rr, .recent .re { opacity: 0; width: 28px; height: 28px; }
+  .recent:hover .rr, .recent:hover .re, .recent .rr:focus-visible, .recent .re:focus-visible { opacity: 1; }
+  .rmatch { display: block; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rinput { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 13.5px; color: var(--text); background: var(--bg-input);
+    border: 1px solid var(--accent); border-radius: 7px; padding: 5px 8px; margin: 2px 0; }
+  /* 4.7: accessibility */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .skip { position: absolute; left: 8px; top: -40px; z-index: 100; background: var(--bg-elev); color: var(--text); padding: 6px 10px; border-radius: 8px; }
+  .skip:focus { top: 8px; }
+  .res .more { border: 0; background: none; color: var(--accent); font: inherit; padding: 0; cursor: pointer; }
+  .rt:focus-visible, .copy:focus-visible, .res .more:focus-visible, .vernav .iconbtn:focus-visible, .tabs button:focus-visible,
+  #thread details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 </style>
 </head>
 <body class="fresh">
+<a class="skip" href="#input">Skip to the message box</a>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-learn" viewBox="0 0 24 24"><path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c0 1.5 3 3 6 3s6-1.5 6-3v-5"/><path d="M22 9v6"/></symbol>
@@ -481,6 +524,7 @@
     <button class="navbtn" id="navLearn"><svg class="ico"><use href="#i-learn"/></svg>Learn<span class="badge hidden" id="dueBadge"></span></button>
   </nav>
   <div class="sideLabel">Recents</div>
+  <div class="sideSearch"><input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off"></div>
   <div id="recents"></div>
   <div class="sideFoot">
     <div class="conn" id="conn"><span class="dot" id="dot"></span><span id="connText">connecting…</span></div>
@@ -499,7 +543,7 @@
   <section class="view" id="chatView">
     <div id="scroller">
       <div id="hello"><h1><span class="spark">✳</span> <span id="greet">Hello</span></h1><p id="helloSub">How can I help?</p></div>
-      <div id="thread" aria-live="polite"></div>
+      <div id="thread" role="log" aria-label="Conversation"></div>
     </div>
     <footer>
       <div class="composer" id="composer">
@@ -533,7 +577,7 @@
       </div>
       <div id="dock" role="region" aria-label="Voice conversation">
         <canvas id="orb" width="264" height="264" tabindex="0" aria-label="Voice orb — tap to interrupt or send"></canvas>
-        <div class="vstate" id="vstate" aria-live="polite">Starting…</div>
+        <div class="vstate" id="vstate">Starting…</div>
         <div class="vsub" id="vsub"></div>
         <div class="vctl">
           <button class="vbtn" id="vmute" data-tip="Mute mic (M)" aria-label="Mute microphone"><svg class="ico"><use href="#i-mic"/></svg></button>
@@ -563,8 +607,9 @@
   </section>
 </div>
 
+<div id="announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <div class="scrim hidden" id="settingsScrim">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
     <div class="mhead"><h2 id="settingsTitle">Settings</h2><button class="iconbtn" id="settingsClose" aria-label="Close"><svg class="ico"><use href="#i-x"/></svg></button></div>
     <div class="tabs" id="settingsTabs">
       <button data-tab="general" class="on">General</button><button data-tab="voice">Voice</button><button data-tab="backend">Backend</button><button data-tab="tools">Tools</button>
@@ -574,7 +619,7 @@
 </div>
 
 <div class="scrim hidden" id="drillScrim">
-  <div class="modal drill" role="dialog" aria-modal="true" aria-labelledby="drillTitle">
+  <div class="modal drill" role="dialog" aria-modal="true" aria-labelledby="drillTitle" tabindex="-1">
     <div class="mhead"><h2 id="drillTitle">Review</h2><button class="iconbtn" id="drillClose" aria-label="Close"><svg class="ico"><use href="#i-x"/></svg></button></div>
     <div class="dprog"><i id="dprog" style="width:0"></i></div>
     <div class="dcount" id="dcount"></div>
@@ -794,13 +839,252 @@ function _renderTable(header, align, rows){
   const body = rows.map(r => "<tr>" + header.map((_, i) => cell("td", r[i] != null ? r[i] : "", i)).join("") + "</tr>").join("");
   return `<table class="md"><thead>${head}</thead><tbody>${body}</tbody></table>`;
 }
-function renderMarkdown(src){
+// ── math (4.2): TeX → MathML, which browsers draw natively; offline. Built only
+// from escaped text, in a fixed set of MathML elements.
+const TEX_SYM = {
+  alpha:"α",beta:"β",gamma:"γ",delta:"δ",epsilon:"ϵ",varepsilon:"ε",zeta:"ζ",eta:"η",theta:"θ",vartheta:"ϑ",iota:"ι",
+  kappa:"κ",lambda:"λ",mu:"μ",nu:"ν",xi:"ξ",pi:"π",varpi:"ϖ",rho:"ρ",sigma:"σ",tau:"τ",upsilon:"υ",phi:"ϕ",varphi:"φ",
+  chi:"χ",psi:"ψ",omega:"ω",Gamma:"Γ",Delta:"Δ",Theta:"Θ",Lambda:"Λ",Xi:"Ξ",Pi:"Π",Sigma:"Σ",Upsilon:"Υ",Phi:"Φ",
+  Psi:"Ψ",Omega:"Ω",infty:"∞",partial:"∂",nabla:"∇",ell:"ℓ",hbar:"ℏ",emptyset:"∅",forall:"∀",exists:"∃",neg:"¬",
+};
+const TEX_OP = {
+  cdot:"⋅",times:"×",div:"÷",pm:"±",mp:"∓",leq:"≤",le:"≤",geq:"≥",ge:"≥",neq:"≠",ne:"≠",approx:"≈",equiv:"≡",sim:"∼",
+  simeq:"≃",propto:"∝",to:"→",rightarrow:"→",leftarrow:"←",Rightarrow:"⇒",Leftarrow:"⇐",iff:"⇔",Leftrightarrow:"⇔",
+  mapsto:"↦",in:"∈",notin:"∉",subset:"⊂",subseteq:"⊆",supset:"⊃",cup:"∪",cap:"∩",setminus:"∖",land:"∧",lor:"∨",
+  wedge:"∧",vee:"∨",circ:"∘",ast:"∗",star:"⋆",ldots:"…",cdots:"⋯",vdots:"⋮",ddots:"⋱",dots:"…",prime:"′",
+  sum:"∑",prod:"∏",int:"∫",iint:"∬",oint:"∮",lim:"lim",max:"max",min:"min",sup:"sup",inf:"inf",log:"log",ln:"ln",
+  exp:"exp",sin:"sin",cos:"cos",tan:"tan",det:"det",langle:"⟨",rangle:"⟩",lfloor:"⌊",rfloor:"⌋",lceil:"⌈",rceil:"⌉",
+  mid:"∣",parallel:"∥",perp:"⊥",angle:"∠",quad:" ",qquad:"  ",",":" ",";":" ","!":"",
+  "{":"{","}":"}","|":"‖",lvert:"|",rvert:"|",lVert:"‖",rVert:"‖",backslash:"\\",
+};
+const TEX_BIG = new Set(["sum", "prod", "int", "iint", "oint", "lim", "max", "min", "sup", "inf"]);
+const TEX_ACC = { hat: "^", bar: "¯", vec: "→", tilde: "~", dot: "˙", ddot: "¨", overline: "¯", widehat: "^" };
+function texToMathML(src, display){
+  const toks = src.match(/\\[a-zA-Z]+|\\[^a-zA-Z]|[a-zA-Z]|\d+(?:\.\d+)?|\s+|[^\s]/g) || [];
+  let i = 0;
+  const E = (tag, inner, attrs = "") => `<${tag}${attrs}>${inner}</${tag}>`;
+  const peek = () => { while (i < toks.length && /^\s+$/.test(toks[i])) i++; return toks[i]; };
+  const group = () => {  // {…} or one atom
+    const t = peek();
+    if (t === "{") { i++; const inner = seq("}"); i++; return E("mrow", inner); }
+    return atom();
+  };
+  const raw = () => {  // {text} as it is
+    if (peek() !== "{") return escapeHtml(toks[i++] || "");
+    let depth = 0, out = "";
+    for (i++; i < toks.length; i++) {
+      if (toks[i] === "{") depth++;
+      else if (toks[i] === "}") { if (!depth) { i++; break; } depth--; }
+      out += toks[i];
+    }
+    return escapeHtml(out);
+  };
+  const env = (name) => {  // \begin{name} rows & cols \\ … \end{name}
+    const rows = [[""]];
+    while (i < toks.length) {
+      if (toks[i] === "\\end") { i++; raw(); break; }
+      if (toks[i] === "\\\\") { i++; rows.push([""]); continue; }
+      if (toks[i] === "&") { i++; rows[rows.length - 1].push(""); continue; }
+      const before = i; const a = atomWithScripts();
+      if (i === before) i++;
+      rows[rows.length - 1][rows[rows.length - 1].length - 1] += a;
+    }
+    const table = E("mtable", rows.filter(r => r.some(c => c)).map(r => E("mtr", r.map(c => E("mtd", c)).join(""))).join(""));
+    const fences = { pmatrix: ["(", ")"], bmatrix: ["[", "]"], Bmatrix: ["{", "}"], vmatrix: ["|", "|"], cases: ["{", ""] }[name];
+    return fences ? E("mrow", E("mo", fences[0]) + table + (fences[1] ? E("mo", fences[1]) : "")) : table;
+  };
+  const atom = () => {
+    const t = peek(); if (t == null) return "";
+    i++;
+    if (t === "{") { const inner = seq("}"); i++; return E("mrow", inner); }
+    if (/^\d/.test(t)) return E("mn", t);
+    if (/^[a-zA-Z]$/.test(t)) return E("mi", t);
+    if (t[0] !== "\\") return E("mo", escapeHtml(t));
+    const c = t.slice(1);
+    if (c === "frac" || c === "dfrac" || c === "tfrac") { const a = group(), b = group(); return E("mfrac", a + b); }
+    if (c === "sqrt") {
+      if (peek() === "[") { i++; let n = ""; while (i < toks.length && toks[i] !== "]") n += atom(); i++; return E("mroot", group() + E("mrow", n)); }
+      return E("msqrt", group());
+    }
+    if (c === "text" || c === "mathrm" || c === "operatorname" || c === "textrm") return E(c === "text" || c === "textrm" ? "mtext" : "mi", raw(), c === "text" || c === "textrm" ? "" : ' mathvariant="normal"');
+    if (c === "mathbf" || c === "boldsymbol") return E("mi", raw(), ' mathvariant="bold"');
+    if (c === "mathbb") return E("mi", raw().replace(/[A-Z]/g, ch => ({ R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ" }[ch] || ch)));
+    if (c === "mathcal") return E("mi", raw(), ' mathvariant="script"');
+    if (Object.hasOwn(TEX_ACC, c)) return E("mover", group() + E("mo", TEX_ACC[c]), ' accent="true"');
+    if (c === "left" || c === "right" || c === "big" || c === "Big" || c === "bigg") { const d = peek(); i++; return d === "." ? "" : E("mo", escapeHtml(d && d[0] === "\\" ? ((Object.hasOwn(TEX_OP, d.slice(1)) && TEX_OP[d.slice(1)]) || d.slice(1)) : d || "")); }
+    if (c === "begin") {
+      const name = raw();
+      if (/^(array|tabular|alignat\*?|alignedat)$/.test(name) && peek() === "{") raw();  // (its column spec)
+      return env(name);
+    }
+    if (Object.hasOwn(TEX_SYM, c)) return E("mi", escapeHtml(TEX_SYM[c]));
+    if (Object.hasOwn(TEX_OP, c)) return E("mo", escapeHtml(TEX_OP[c]), TEX_BIG.has(c) ? ' largeop="true"' : "");
+    return E("mi", escapeHtml(c), ' mathcolor="gray"');  // (unknown: its name, plainly)
+  };
+  const atomWithScripts = () => {
+    let base = atom();
+    for (;;) {
+      const t = peek();
+      if (t === "^" || t === "_") {
+        i++; const a = group();
+        if (peek() === (t === "^" ? "_" : "^")) { i++; const b = group(); base = E("msubsup", base + (t === "_" ? a + b : b + a)); }
+        else base = E(t === "^" ? "msup" : "msub", base + a);
+      } else if (t === "'") { i++; base = E("msup", base + E("mo", "′")); }
+      else return base;
+    }
+  };
+  const seq = (end) => {
+    let out = "";
+    while (i < toks.length && peek() !== undefined && peek() !== end) {
+      if (peek() === "\\end" || peek() === "&" || peek() === "\\\\") break;
+      const before = i; out += atomWithScripts();
+      if (i === before) i++;
+    }
+    return out;
+  };
+  let body = "";
+  try {
+    body = seq(undefined);
+    while (i < toks.length) {  // (a & or \\ outside any environment: the rest as aligned rows)
+      if (peek() === "\\end") { i++; raw(); continue; }
+      body = E("mrow", body) + env("aligned");
+    }
+  } catch { body = E("mtext", escapeHtml(src)); }
+  return `<math${display ? ' display="block"' : ""}>${E("mrow", body)}</math>`;
+}
+// Math spans in a part of an answer (not in `code`). None runs across a blank
+// line, as no markdown block does: a streaming answer's finished blocks then
+// render as in the whole. \[ … \] is display math at the start of a line only
+// (elsewhere it is an escaped bracket); $…$ hugs its formula ($5 stays money).
+const _NB = "(?:(?!\\n[ \\t]*\\n)[\\s\\S])";
+const MATH_RE = new RegExp(
+  "(`+)" + _NB + "*?\\1" +
+  "|\\$\\$(" + _NB + "{1,4000}?)\\$\\$" +
+  "|(?<=^|\\n)[ \\t]*\\\\\\[(" + _NB + "{1,4000}?)\\\\\\]" +
+  "|\\\\\\((" + _NB + "{1,600}?)\\\\\\)" +
+  "|(?<![\\w$\\\\])\\$(?=[^\\s$\\d])([^$\\n]{1,300}?)(?<=[^\\s\\\\])\\$(?![\\w$])", "g");
+function takeMath(part, store){
+  return part.replace(MATH_RE, (whole, ticks, dd, db, pi, di, at, all) => {
+    if (ticks) return whole;
+    const display = dd != null || db != null, tex = dd ?? db ?? pi ?? di;
+    store.push({ html: texToMathML(tex.trim(), display), tex: whole.trim() });
+    const n = store.length - 1;
+    // display math alone on its line is a block of its own; inside a list item, table or quote, it stays there
+    const before = all.slice(all.lastIndexOf("\n", at - 1) + 1, at), after = all.slice(at + whole.length).split("\n", 1)[0];
+    return display && !before.trim() && !after.trim() ? `\n\n${n}\n\n` : `${n}`;
+  });
+}
+function putMath(html, store){
+  // (in an attribute — a link, a {{phrase}} — the formula's own text, escaped: never markup)
+  html = html.replace(/="[^"]*"/g, v => v.replace(/[](\d+)/g, (_, n) => escapeHtml(store[+n]?.tex || "")));
+  return html.replace(/<p>(\d+)<\/p>/g, (_, n) => store[+n]?.html || "")
+             .replace(/[](\d+)/g, (_, n) => store[+n]?.html || "");
+}
+// ── diagrams (4.2): Mermaid flowcharts (graph/flowchart TD|LR …) drawn here as
+// SVG, offline; labels escaped. Anything else stays code.
+let _dgN = 0;
+function mermaidSvg(src){
+  const mk = `dg-arrow-${++_dgN}`;
+  const lines = src.split(/\n|;/).map(l => l.replace(/%%.*$/, "").trim()).filter(Boolean);
+  const head = (lines.shift() || "").match(/^(?:graph|flowchart)\s*(TD|TB|LR|RL|BT)?$/i);
+  if (!head) return null;
+  const dir = (head[1] || "TD").toUpperCase(), across = dir === "LR" || dir === "RL";
+  const nodes = new Map(), edges = [];
+  const NODE = /^([\w.-]+)\s*(?:\(\((.*?)\)\)|\[\((.*?)\)\]|\[(.*?)\]|\((.*?)\)|\{(.*?)\}|>(.*?)\])?\s*$/;
+  const node = (txt) => {
+    const m = (txt || "").trim().match(NODE); if (!m) return null;
+    const id = m[1], label = [m[2], m[3], m[4], m[5], m[6], m[7]].find(x => x != null);
+    const shape = m[2] != null ? "circle" : m[6] != null ? "diamond" : m[5] != null || m[3] != null ? "round" : "rect";
+    if (!nodes.has(id)) nodes.set(id, { id, label: id, shape: "rect", order: nodes.size });
+    const n = nodes.get(id);
+    if (label != null) { n.label = label.replace(/^"(.*)"$/, "$1"); n.shape = shape; }
+    return id;
+  };
+  // an arrow, with its label in any of the ways Mermaid writes one
+  const EDGE = /\s*(?:--\s*([^-|>][^|>]*?)\s*-->|(?:-->|==>|-\.->|---|-\.-|===)\s*(?:\|([^|]*)\|)?)\s*/;
+  for (const line of lines) {
+    if (/^(subgraph|end|style|classDef|class|click|linkStyle|direction)\b/.test(line)) continue;
+    const parts = line.split(EDGE);  // [node, label1, label2, node, label1, label2, node, …]
+    let prev = node(parts[0]);
+    for (let k = 1; k + 2 < parts.length; k += 3) {
+      const next = node(parts[k + 2]);
+      if (prev && next) edges.push({ from: prev, to: next, label: (parts[k] || parts[k + 1] || "").trim() });
+      prev = next;
+    }
+  }
+  if (!nodes.size || nodes.size > 80) return null;
+  // layers: the longest path from where things start (an edge back into a loop doesn't count)
+  const layer = new Map([...nodes.keys()].map(k => [k, 0]));
+  const fwd = edges.filter(e => e.from !== e.to && nodes.get(e.from).order < nodes.get(e.to).order);
+  for (let pass = 0; pass < nodes.size; pass++) {
+    let moved = false;
+    for (const e of fwd) if (layer.get(e.to) < layer.get(e.from) + 1) { layer.set(e.to, layer.get(e.from) + 1); moved = true; }
+    if (!moved) break;
+  }
+  const rows = [];
+  for (const n of [...nodes.values()].sort((a, b) => a.order - b.order)) (rows[layer.get(n.id)] ||= []).push(n);
+  const H = 38, GAP = across ? 70 : 56, SEP = 26;
+  for (const n of nodes.values()) {
+    n.text = n.label.length > 34 ? n.label.slice(0, 33) + "…" : n.label;
+    n.w = Math.max(60, n.text.length * 7.4 + 28) + (n.shape === "diamond" ? 30 : 0);
+    n.h = n.shape === "diamond" ? H + 18 : H;
+  }
+  const sizes = rows.map(r => (r || []).reduce((s, n) => s + (across ? n.h : n.w) + SEP, -SEP));
+  const span = Math.max(0, ...sizes);
+  let depth = 0;
+  rows.forEach((r, li) => {
+    if (!r) return;
+    const thick = Math.max(...r.map(n => across ? n.w : n.h));
+    let at = (span - sizes[li]) / 2;
+    for (const n of r) {
+      const along = across ? n.h : n.w;
+      if (across) { n.x = depth + thick / 2; n.y = at + along / 2; } else { n.x = at + along / 2; n.y = depth + thick / 2; }
+      at += along + SEP;
+    }
+    depth += thick + GAP;
+  });
+  depth -= GAP;
+  if (dir === "BT" || dir === "RL") for (const n of nodes.values()) { if (across) n.x = depth - n.x; else n.y = depth - n.y; }
+  const pad = 8, vw = (across ? depth : span) + pad * 2, vh = (across ? span : depth) + pad * 2;
+  const leave = (n, tx, ty) => {  // where a line toward (tx, ty) crosses n's box
+    const dx = tx - n.x, dy = ty - n.y, t = Math.min(dx ? n.w / 2 / Math.abs(dx) : Infinity, dy ? n.h / 2 / Math.abs(dy) : Infinity);
+    return [n.x + dx * t + pad, n.y + dy * t + pad];
+  };
+  const f = v => v.toFixed(1), out = [];
+  for (const e of edges) {
+    const a = nodes.get(e.from), b = nodes.get(e.to);
+    if (a === b) continue;
+    const [x1, y1] = leave(a, b.x, b.y), [x2, y2] = leave(b, a.x, a.y);
+    out.push(`<line x1="${f(x1)}" y1="${f(y1)}" x2="${f(x2)}" y2="${f(y2)}" class="dg-edge" marker-end="url(#${mk})"/>`);
+    if (e.label) {
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, lw = Math.min(e.label.length, 40) * 6.6 + 10;
+      out.push(`<rect x="${f(mx - lw / 2)}" y="${f(my - 9)}" width="${f(lw)}" height="18" rx="4" class="dg-lbg"/>`
+        + `<text x="${f(mx)}" y="${f(my + 4)}" class="dg-elabel">${escapeHtml(e.label.slice(0, 40))}</text>`);
+    }
+  }
+  for (const n of nodes.values()) {
+    const x = n.x + pad, y = n.y + pad;
+    out.push((n.shape === "diamond"
+      ? `<polygon points="${f(x)},${f(y - n.h / 2)} ${f(x + n.w / 2)},${f(y)} ${f(x)},${f(y + n.h / 2)} ${f(x - n.w / 2)},${f(y)}" class="dg-node"/>`
+      : n.shape === "circle" ? `<ellipse cx="${f(x)}" cy="${f(y)}" rx="${f(n.w / 2)}" ry="${f(n.h / 2)}" class="dg-node"/>`
+      : `<rect x="${f(x - n.w / 2)}" y="${f(y - n.h / 2)}" width="${f(n.w)}" height="${n.h}" rx="${n.shape === "round" ? 16 : 6}" class="dg-node"/>`)
+      + `<text x="${f(x)}" y="${f(y + 4.5)}" class="dg-label">${escapeHtml(n.text)}</text>`);
+  }
+  return `<svg class="diagram" viewBox="0 0 ${vw.toFixed(0)} ${vh.toFixed(0)}" width="${Math.min(vw, 720).toFixed(0)}" role="img" aria-label="diagram">`
+    + `<defs><marker id="${mk}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="dg-head"/></marker></defs>`
+    + out.join("") + `</svg>`;
+}
+// `open`: while an answer streams, a fence not closed yet is code all the same.
+function renderMarkdown(src, open = false){
   const out = [];
-  for (const part of src.split(/(```[\s\S]*?```)/g)) {
+  for (const part of src.split(open ? /(```[\s\S]*?(?:```|$))/g : /(```[\s\S]*?```)/g)) {
     if (part.startsWith("```")) {
-      const m = part.match(/^```[^\n]*\n?([\s\S]*?)```$/);
-      const code = escapeHtml(m ? m[1].replace(/\n$/, "") : part.slice(3));
-      out.push(`<div class="codewrap"><button class="copy">Copy</button><pre><code>${code}</code></pre></div>`);
+      const m = part.match(/^```([^\n]*)\n?([\s\S]*?)(?:```)?$/);
+      const code = escapeHtml(m ? m[2].replace(/\n$/, "") : part.slice(3));
+      const lang = m ? (m[1].trim().match(/^[\w+#.-]{1,30}/) || [""])[0].toLowerCase() : "";
+      const svg = lang === "mermaid" && m && /```$/.test(part) && part.length > 6 ? mermaidSvg(m[2]) : null;
+      if (svg) { out.push(`<div class="diagramwrap">${svg}<details><summary>Diagram source</summary><div class="codewrap"><button class="copy">Copy</button><pre><code>${code}</code></pre></div></details></div>`); continue; }
+      out.push(`<div class="codewrap"><button class="copy">Copy</button><pre><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${code}</code></pre></div>`);
       continue;
     }
     let para = [], listStack = [];
@@ -816,7 +1100,8 @@ function renderMarkdown(src){
       }
     };
     const flushList = () => closeListsTo(-1);
-    const lines = part.split("\n");
+    const math = [], startAt = out.length;  // (4.2: math taken out first, put back as MathML)
+    const lines = takeMath(part, math).split("\n");
     for (let li = 0; li < lines.length; li++) {
       const line = lines[li].replace(/\s+$/, ""); let m;
       if (!line.trim()) { flushPara(); flushList(); continue; }
@@ -844,6 +1129,7 @@ function renderMarkdown(src){
       flushList(); para.push(line.trim());
     }
     flushPara(); flushList();
+    if (math.length) for (let k = startAt; k < out.length; k++) out[k] = putMath(out[k], math);
   }
   return out.join("");
 }
@@ -868,7 +1154,63 @@ function addBubble(role){
   $("thread").appendChild(wrap);
   return wrap;
 }
-function setContent(wrap, text, cursor){ const el = wrap.querySelector(".content"); el.innerHTML = renderMarkdown(text); el.classList.toggle("cursor", !!cursor); }
+// Where the finished blocks of a streaming answer end: after the last blank
+// line outside a code fence. renderMarkdown ends every block at a blank line,
+// so what comes before renders the same alone as in the whole (4.1).
+function stableEnd(text, from = 0){
+  let at = from, pos = from;
+  for (const part of text.slice(from).split(/(```[\s\S]*?(?:```|$))/g)) {  // (as renderMarkdown finds fences, open)
+    if (!part.startsWith("```")) {
+      const re = /\n[ \t]*\n/g; let m;
+      while ((m = re.exec(part))) at = pos + m.index + m[0].length;
+    }
+    pos += part.length;
+  }
+  return at;
+}
+// Finished code blocks, highlighted by the window's own server (4.2): offline,
+// and the code is escaped there. Cached by language and text.
+const _hlCache = new Map();
+async function highlightIn(el){
+  const todo = [...el.querySelectorAll("pre code[data-lang]:not(.hl)")];
+  if (!todo.length) return;
+  const key = c => c.dataset.lang + "\u0000" + c.textContent;
+  const ask = todo.filter(c => !_hlCache.has(key(c)));
+  if (ask.length) {
+    try {
+      const r = await fetch("/api/highlight", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blocks: ask.map(c => ({ code: c.textContent, lang: c.dataset.lang })) }) });
+      const got = r.ok ? (await r.json()).html : null;
+      if (!Array.isArray(got)) return;  // (not now: asked again next time)
+      ask.forEach((c, i) => { if (i < got.length) _hlCache.set(key(c), typeof got[i] === "string" ? got[i] : null); });
+      while (_hlCache.size > 400) _hlCache.delete(_hlCache.keys().next().value);
+    } catch { return; }
+  }
+  for (const c of todo) {
+    const html = _hlCache.get(key(c));
+    if (!_hlCache.has(key(c))) continue;
+    if (c.isConnected && html) { c.innerHTML = html; }
+    c.classList.add("hl");
+  }
+}
+// While an answer streams, its finished blocks are rendered once and kept (a
+// selection in them stays, the markdown work doesn't grow with the answer);
+// only the block being written is drawn again. Done (no cursor): drawn whole.
+function setContent(wrap, text, cursor){
+  const el = wrap.querySelector(".content");
+  el.classList.toggle("cursor", !!cursor);
+  const st = el._stream;
+  if (!cursor || !text) { el._stream = null; el.innerHTML = renderMarkdown(text); highlightIn(el); return; }
+  // (an answer only grows while it streams: one that doesn't go on from what was drawn starts over)
+  if (!st || text.length < st.len || text.slice(Math.max(0, st.cut - 16), st.cut) !== st.edge) {
+    el.innerHTML = '<div class="done"></div><div class="tail"></div>';
+    el._stream = { cut: 0, len: 0, edge: "" };
+  }
+  const s = el._stream, done = el.firstChild, tail = el.lastChild, cut = stableEnd(text, s.cut);
+  if (cut > s.cut) { done.insertAdjacentHTML("beforeend", renderMarkdown(text.slice(s.cut, cut), true)); s.cut = cut; }
+  tail.innerHTML = renderMarkdown(text.slice(s.cut), true);
+  s.len = text.length; s.edge = text.slice(Math.max(0, s.cut - 16), s.cut);
+}
 function setThinking(wrap, text, live, secs){
   const det = wrap.querySelector(".think"), lbl = det.querySelector(".tlabel");
   if (!text && !live) { det.classList.add("hidden"); return; }
@@ -877,7 +1219,47 @@ function setThinking(wrap, text, live, secs){
   lbl.textContent = live ? "Thinking" : (secs ? `Thought for ${secs}s` : "Thoughts");
   lbl.classList.toggle("shimmer", !!live);
 }
-function sysMsg(html, left){ const w = addBubble("system"); if (left) w.classList.add("left"); w.querySelector(".content").innerHTML = html; scrollDown(true); return w; }
+// 4.7: the page's one live region. Streaming text isn't read out frame by
+// frame; what is said is that an answer is ready (and how it begins), errors,
+// and the voice state as it changes.
+let _lastVoiceSaid = "", _announceT = 0;
+function announce(text){
+  const el = $("announce"); if (!el) return;
+  clearTimeout(_announceT); el.textContent = "";
+  _announceT = setTimeout(() => { el.textContent = String(text || "").slice(0, 400); }, 60);
+}
+function sysMsg(html, left){
+  const w = addBubble("system"); if (left) w.classList.add("left"); w.querySelector(".content").innerHTML = html; scrollDown(true);
+  announce(w.querySelector(".content").textContent);
+  return w;
+}
+// 4.7: an open dialog keeps the keyboard inside it, and gives focus back where it was.
+const _FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const _dialogFrom = new Map();
+function _visible(el){ return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length); }
+function _openScrim(){ return [...document.querySelectorAll(".scrim")].find(s => !s.classList.contains("hidden")); }
+new MutationObserver((muts) => {
+  for (const m of muts) {
+    const sc = m.target; if (!sc.classList?.contains("scrim")) continue;
+    const open = !sc.classList.contains("hidden");
+    if (open && !_dialogFrom.has(sc)) {
+      _dialogFrom.set(sc, document.activeElement);
+      setTimeout(() => { const f = [...sc.querySelectorAll(_FOCUSABLE)].find(_visible); (f || sc.querySelector(".modal"))?.focus(); }, 0);
+    } else if (!open && _dialogFrom.has(sc)) {
+      const back = _dialogFrom.get(sc); _dialogFrom.delete(sc);
+      if (back && back.isConnected) back.focus();
+    }
+  }
+}).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"] });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  const sc = _openScrim(); if (!sc) return;
+  const f = [...sc.querySelectorAll(_FOCUSABLE)].filter(_visible); if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (!sc.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}, true);
 function renderTool(wrap, ev){
   let tools = wrap.querySelector(".tools");
   if (!tools) { tools = document.createElement("div"); tools.className = "tools"; wrap.insertBefore(tools, wrap.querySelector(".content")); }
@@ -900,11 +1282,14 @@ function renderTool(wrap, ev){
     const oneLine = content.replace(/\s+/g, " ").trim();
     if (!oneLine) return;
     const res = document.createElement("span"); res.className = "res";
-    res.innerHTML = escapeHtml(oneLine.slice(0, 110)) + (oneLine.length > 110 ? ` <span class="more">more</span>` : "");
+    res.innerHTML = escapeHtml(oneLine.slice(0, 110)) + (oneLine.length > 110 ? ` <button class="more" aria-expanded="false">more</button>` : "");
     row.appendChild(res);
     if (oneLine.length > 110) {
       const full = document.createElement("span"); full.className = "resfull hidden"; full.textContent = content; row.appendChild(full);
-      res.addEventListener("click", () => { const h = full.classList.toggle("hidden"); res.querySelector(".more").textContent = h ? "more" : "less"; });
+      res.querySelector(".more").addEventListener("click", () => {
+        const h = full.classList.toggle("hidden"), b = res.querySelector(".more");
+        b.textContent = h ? "more" : "less"; b.setAttribute("aria-expanded", String(!h));
+      });
     }
   } else if (ev.phase === "note") {
     const row = document.createElement("div"); row.className = "tool note"; row.textContent = ev.content || ""; tools.appendChild(row);
@@ -962,7 +1347,7 @@ function showCheck(wrap, c){
   const after = wrap.querySelector("details.sources") || wrap.querySelector(".content");
   if (after) after.after(note);
 }
-function addActions(wrap, text){
+function addActions(wrap, text, idx){
   if (wrap.querySelector(".actions")) return;
   const bar = document.createElement("div"); bar.className = "actions";
   bar.innerHTML = `<button class="iconbtn a-copy" data-tip="Copy" aria-label="Copy">${icon("copy")}</button>`
@@ -973,7 +1358,8 @@ function addActions(wrap, text){
     const b = e.currentTarget; b.innerHTML = icon("check"); setTimeout(() => b.innerHTML = icon("copy"), 1200);
   });
   bar.querySelector(".a-speak").addEventListener("click", (e) => readAloud(e.currentTarget, text));
-  bar.querySelector(".a-retry").addEventListener("click", () => retryLast(wrap));
+  // (any answer: a new version of it, the old one kept — 4.3)
+  bar.querySelector(".a-retry").addEventListener("click", () => (idx != null && !agent ? regenerate(idx) : retryLast(wrap)));
   wrap.appendChild(bar);
   markLast();
 }
@@ -1219,11 +1605,31 @@ function renderAttachBar(){
 }
 $("attachBar").addEventListener("click", (e) => { const b = e.target.closest(".x"); if (!b) return; attachments.splice(+b.dataset.i, 1); renderAttachBar(); });
 function _readDataURL(file){ return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }); }
+// 4.6: a picture made no bigger than a vision model reads (its long side
+// IMAGE_SIDE): the model's context is spared, and so is the chat's store.
+// A GIF (it may move) and one already small enough stay as they are.
+const IMAGE_SIDE = 1568;
+async function _imageForChat(file){
+  const url = await _readDataURL(file);
+  if (/^data:image\/gif/.test(url)) return url;
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, IMAGE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    if (k >= 1 && file.size < 1.5e6) return url;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const png = /^data:image\/png/.test(url) && k >= 0.999, ctx = c.getContext("2d");
+    if (!png) { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height); }  // (no alpha in a JPEG: white, not black)
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const out = c.toDataURL(png ? "image/png" : "image/jpeg", 0.88);
+    return out.length < url.length ? out : url;
+  } catch { return url; }
+}
 async function addFiles(files){
   for (const file of files) {
     if (!file) continue;
     if ((file.type || "").startsWith("image/")) {
-      try { attachments.push({ kind: "image", url: await _readDataURL(file), name: file.name || "image" }); }
+      try { attachments.push({ kind: "image", url: await _imageForChat(file), name: file.name || "image" }); }
       catch { sysMsg(`⚠ couldn't read ${escapeHtml(file.name || "image")}`); }
     } else {
       try {
@@ -1277,38 +1683,193 @@ async function saveChat(){
 }
 function renderHistory(){
   $("thread").innerHTML = "";
-  for (const m of history) {
+  history.forEach((m, i) => {
     if (m.role === "user") {
-      if (m.content === KICKOFF) continue;
-      let text = "", atts = [];
-      if (typeof m.content === "string") text = m.content;
-      else if (Array.isArray(m.content)) for (const p of m.content) {
-        if (p?.type === "text") text += (text ? "\n" : "") + (p.text || "");
-        else if (p?.type === "image_url" && p.image_url) atts.push({ kind: "image", url: p.image_url.url, name: "image" });
-      }
-      renderUserBubble(addBubble("user"), text, atts);
+      if (m.content === KICKOFF) return;
+      const { text, atts } = _userParts(m);
+      const w = addBubble("user");
+      renderUserBubble(w, text, atts);
+      if (!lesson && !agent) { _userActions(w, i); _versionNav(w, i); }
     } else if (m.role === "assistant") {
       const w = addBubble("assistant");
       const txt = typeof m.content === "string" ? m.content : "";
+      if (m.reasoning) setThinking(w, m.reasoning, false, m.thinkSecs || 0);  // (4.5: as it was)
+      (m.steps || []).forEach((st, k) => {
+        if (!st || typeof st !== "object") return;
+        const r = String(st.result || ""), failed = r.startsWith("(failed)");
+        renderTool(w, { phase: "call", id: `s${k}`, name: st.name || "", arguments: st.args || {} });
+        renderTool(w, { phase: "result", id: `s${k}`, ok: !failed, content: failed ? r.slice(9) : r });
+      });
+      for (const src of m.images || []) {
+        if (typeof src !== "string" || !/^(\/api\/images\/|data:image\/)/.test(src)) continue;
+        let tools = w.querySelector(".tools");
+        if (!tools) { tools = document.createElement("div"); tools.className = "tools"; w.insertBefore(tools, w.querySelector(".content")); }
+        const el = document.createElement("img"); el.className = "genimg"; el.src = src; el.alt = "generated image"; tools.appendChild(el);
+      }
       setContent(w, txt, false);
-      if (txt) { showSources(w, m.sources); showCheck(w, m.citecheck); addActions(w, txt); }
+      if (txt) { showSources(w, m.sources); showCheck(w, m.citecheck); addActions(w, txt, i); }
+      if (!agent) _versionNav(w, i);
     }
-  }
+  });
   setFresh(history.length === 0);
   scrollDown(true);
 }
+// ── versions (4.3): edit any message, regenerate any answer, keep each way
+// the conversation went. A message with versions holds them in `vers` (each
+// the conversation from it on; the one shown is null there: it is `history`
+// itself) and `vi`, which one is shown.
+function _bare(e){ const { vers, vi, ...rest } = e; return rest; }
+function _snapshot(i){ return history.slice(i).map((e, k) => (k ? e : _bare(e))); }
+function _versionsAt(i){
+  const e = history[i];
+  return e && Array.isArray(e.vers) && e.vers.length > 1 ? { vers: e.vers.slice(), vi: e.vi | 0 } : { vers: [null], vi: 0 };
+}
+function _busy(){ return streaming || turnInFlight || voice.on || !!agent; }
+const VERSIONS_MAX = 30;  // (the oldest go first past this; the server keeps as many, trimmed in size)
+// Keep what is at i on as a version, and run a new one (`run` puts it at i).
+async function _branch(i, run){
+  const { vers, vi } = _versionsAt(i), conv = currentConvId;
+  const before = history.slice(0, i);  // (the very messages before i, their own versions with them)
+  vers[vi] = _snapshot(i);
+  try { await run(); } catch {}
+  if (currentConvId !== conv) return;  // (another chat now: nothing of this one goes into it)
+  if (history[i] && history.length > i) {
+    history = before.concat(history.slice(i));  // (the question asked again is the one it was)
+    vers.push(null);
+    while (vers.length > VERSIONS_MAX) vers.splice(vers.findIndex(v => v), 1);
+    history[i].vers = vers; history[i].vi = vers.length - 1;
+  } else {  // nothing came of it: back to what was, as it was
+    history = before.concat(vers[vi]); vers[vi] = null;
+    if (vers.length > 1 && history[i]) { history[i].vers = vers; history[i].vi = vi; }
+  }
+  renderHistory(); saveChat();
+}
+function switchVersion(i, j){
+  if (_busy()) return;
+  const { vers, vi } = _versionsAt(i);
+  if (j === vi || j < 0 || j >= vers.length || !vers[j]) return;
+  vers[vi] = _snapshot(i);
+  const pick = vers[j].map(e => ({ ...e })); vers[j] = null;
+  history = history.slice(0, i).concat(pick);
+  history[i].vers = vers; history[i].vi = j;
+  renderHistory(); saveChat();
+}
+async function regenerate(i){
+  if (_busy() || history[i]?.role !== "assistant" || history[i - 1]?.role !== "user") return;
+  const user = history[i - 1];
+  await _branch(i, async () => {
+    history = history.slice(0, i); renderHistory();  // (its question still shown)
+    history.pop();                                     // streamTurn puts it back
+    await streamTurn(user.content, "", [], { silentUser: true, noSave: true, regen: true });
+  });
+}
+function _userParts(m){
+  let text = "", atts = [];
+  if (typeof m.content === "string") text = m.content;
+  else if (Array.isArray(m.content)) for (const p of m.content) {
+    if (p?.type === "text") text += (text ? "\n" : "") + (p.text || "");
+    else if (p?.type === "image_url" && p.image_url) atts.push({ kind: "image", url: p.image_url.url, name: "image" });
+  }
+  return { text, atts };
+}
+function editUser(wrap, i){
+  if (_busy() || history[i]?.role !== "user" || wrap.querySelector(".editbox")) return;
+  const m = history[i], { text, atts } = _userParts(m);
+  const box = document.createElement("div"); box.className = "editbox";
+  const ta = document.createElement("textarea"); ta.value = text; ta.rows = Math.min(12, text.split("\n").length + 1);
+  ta.setAttribute("aria-label", "Edit your message");
+  const row = document.createElement("div"); row.className = "editrow";
+  const cancel = document.createElement("button"); cancel.className = "pbtn"; cancel.textContent = "Cancel";
+  const save = document.createElement("button"); save.className = "pbtn on"; save.textContent = "Send";
+  row.append(cancel, save); box.append(ta, row);
+  const bubble = wrap.querySelector(".bubble"); bubble.classList.add("hidden"); wrap.querySelector(".actions")?.classList.add("hidden");
+  bubble.after(box); ta.focus();
+  const close = () => { box.remove(); bubble.classList.remove("hidden"); wrap.querySelector(".actions")?.classList.remove("hidden"); };
+  box._close = close;
+  cancel.addEventListener("click", close);
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); save.click(); }
+  });
+  save.addEventListener("click", async () => {
+    if (_busy() || history[i] !== m) { close(); return; }  // (something else ran meanwhile)
+    const nt = ta.value.trim(); if (!nt || nt === text.trim()) { close(); return; }
+    let first = true;
+    let content = typeof m.content === "string" ? nt
+      : m.content.map(p => p?.type === "text" ? (first ? (first = false, { ...p, text: nt }) : null) : p).filter(Boolean);
+    if (Array.isArray(content) && first) content = [{ type: "text", text: nt }, ...content];  // (an image alone: now asked about)
+    await _branch(i, async () => {
+      history = history.slice(0, i); renderHistory();
+      await streamTurn(content, nt, atts, { noSave: true });
+    });
+  });
+}
+function _versionNav(wrap, i){
+  const e = history[i]; if (!e || !Array.isArray(e.vers) || e.vers.length < 2) return;
+  const n = e.vers.length, vi = e.vi | 0;
+  const nav = document.createElement("span"); nav.className = "vernav";
+  nav.innerHTML = `<button class="iconbtn" aria-label="Previous version" ${vi ? "" : "disabled"}>‹</button>`
+    + `<span>${vi + 1}/${n}</span><button class="iconbtn" aria-label="Next version" ${vi < n - 1 ? "" : "disabled"}>›</button>`;
+  const [prev, next] = nav.querySelectorAll("button");
+  prev.addEventListener("click", () => switchVersion(i, vi - 1));
+  next.addEventListener("click", () => switchVersion(i, vi + 1));
+  (wrap.querySelector(".actions") || wrap).prepend(nav);
+}
+function _userActions(wrap, i){
+  const bar = document.createElement("div"); bar.className = "actions";
+  bar.innerHTML = `<button class="iconbtn a-edit" data-tip="Edit" aria-label="Edit">${icon("pencil")}</button>`;
+  bar.querySelector(".a-edit").addEventListener("click", () => editUser(wrap, i));
+  wrap.appendChild(bar);
+}
 let recentsCache = [];
+let recentsSeq = 0;
+let recentsLater = false;
 async function refreshRecents(){
-  try { recentsCache = (await (await fetch("/api/chats")).json()).chats || []; } catch { return; }
+  if (document.querySelector("#recents .rinput")) { recentsLater = true; return; }  // (not under a rename being typed)
+  const q = ($("chatSearch")?.value || "").trim(), seq = ++recentsSeq;
+  let list;
+  try { list = (await (await fetch("/api/chats" + (q ? "?q=" + encodeURIComponent(q) : ""))).json()).chats || []; } catch { return; }
+  if (seq !== recentsSeq) return;  // (a newer search has answered, or will)
+  if (!q) recentsCache = list;
   const el = $("recents"); el.innerHTML = "";
-  if (!recentsCache.length) { el.innerHTML = `<div class="recentsEmpty">Your chats will show up here.</div>`; return; }
-  for (const ch of recentsCache) {
+  if (!list.length) { el.innerHTML = `<div class="recentsEmpty">${q ? "No chat has that." : "Your chats will show up here."}</div>`; return; }
+  for (const ch of list) {
     const row = document.createElement("div"); row.className = "recent" + (ch.id === currentConvId ? " active" : "");
-    row.innerHTML = `<button class="rt" title="${escapeHtml(ch.title || "Untitled")}">${escapeHtml(ch.title || "Untitled")}</button><button class="iconbtn rx" aria-label="Delete chat" data-tip="Delete">${icon("trash")}</button>`;
+    const t = escapeHtml(ch.title || "Untitled");
+    row.innerHTML = `<button class="rt" title="${t}">${t}${ch.match ? `<span class="rmatch">${escapeHtml(ch.match)}</span>` : ""}</button>`
+      + `<button class="iconbtn rr" aria-label="Rename chat" data-tip="Rename">${icon("pencil")}</button>`
+      + `<button class="iconbtn re" aria-label="Export chat" data-tip="Export (Markdown)">${icon("doc")}</button>`
+      + `<button class="iconbtn rx" aria-label="Delete chat" data-tip="Delete">${icon("trash")}</button>`;
     row.querySelector(".rt").addEventListener("click", () => loadChat(ch.id));
+    row.querySelector(".rr").addEventListener("click", (e) => { e.stopPropagation(); renameChat(row, ch); });
+    row.querySelector(".re").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const a = document.createElement("a"); a.href = `/api/chats/${encodeURIComponent(ch.id)}/export?format=md`;
+      a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+    });
     row.querySelector(".rx").addEventListener("click", (e) => { e.stopPropagation(); deleteChat(ch.id); });
     el.appendChild(row);
   }
+}
+function renameChat(row, ch){  // (4.4)
+  const rt = row.querySelector(".rt"); if (row.querySelector("input")) return;
+  const inp = document.createElement("input"); inp.className = "rinput"; inp.value = ch.title || ""; inp.maxLength = 120;
+  inp.setAttribute("aria-label", "New name");
+  rt.classList.add("hidden"); rt.after(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = async (keep) => {
+    if (done) return; done = true;
+    const t = inp.value.trim();
+    if (keep && t) {  // (the name kept as it is is a choice too: it stays from now on)
+      try {
+        const r = await fetch(`/api/chats/${encodeURIComponent(ch.id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: t }) });
+        if (r.ok && ch.id === currentConvId) $("topTitle").textContent = (await r.json()).title || t;
+      } catch {}
+    }
+    inp.remove(); recentsLater = false; refreshRecents();
+  };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } if (e.key === "Escape") { e.preventDefault(); finish(false); } });
+  inp.addEventListener("blur", () => finish(true));
 }
 async function loadChat(id){
   await leaveConversation();
@@ -1560,10 +2121,7 @@ async function retryLast(wrap){
   const all = [...document.querySelectorAll("#thread .msg.assistant")];
   if (all[all.length - 1] !== wrap) return;            // only the latest answer can be retried
   if (history[history.length - 1]?.role !== "assistant") return;
-  history.pop();
-  const user = history.pop(); if (!user) return;
-  wrap.remove();
-  await streamTurn(user.content, "", [], { silentUser: true });
+  await regenerate(history.length - 1);  // (the answer it replaces stays, as a version)
 }
 
 // Core turn: push the user message, stream the assistant reply, render +
@@ -1577,10 +2135,15 @@ async function streamTurn(userContent, displayText, atts, opts){
   finally { turnInFlight = false; }
 }
 async function _streamTurn(userContent, displayText, atts, opts){
+  for (const box of document.querySelectorAll(".editbox")) box._close?.();  // (an edit can't land mid-turn: 4.3)
   if (!currentConvId) currentConvId = _uuid();
   const convId0 = currentConvId;
   history.push({ role: "user", content: userContent });
-  if (!opts.silentUser) { renderUserBubble(addBubble("user"), displayText, atts); scrollDown(true); }
+  if (!opts.silentUser) {
+    const uw = addBubble("user"); renderUserBubble(uw, displayText, atts);
+    if (!lesson && !agent) _userActions(uw, history.length - 1);  // (4.3)
+    scrollDown(true);
+  }
   const wrap = addBubble("assistant");
   let answer = "", reasoning = "", gotContent = false, err = null, aborted = false;
   const t0 = performance.now(); let thinkSecs = 0;
@@ -1588,7 +2151,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // The window's server holds the history to the model's context (in tokens)
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
-  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const held = [];
+  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const held = []; const images = [];
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
   if (approveNext.length) { req.approve_tools = approveNext; approveNext = []; }  // allowed once (3.12)
@@ -1616,6 +2179,10 @@ async function _streamTurn(userContent, displayText, atts, opts){
           const ct = obj.client_tool;
           if (ct.phase === "result" && Array.isArray(ct.sources)) for (const s of ct.sources) if (s && !seenN.has(s.n)) { seenN.add(s.n); sources.push(s); }
           if (ct.phase === "result" && ct.held && ct.name && !held.includes(ct.name)) held.push(ct.name);  // 3.12
+          if (ct.phase === "result") {  // a picture a tool made: kept with the answer (4.5)
+            const im = String(ct.content || "").match(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/);
+            if (im && images.length < 20) images.push(im[0]);
+          }
           renderTool(wrap, ct); scrollDown(); return false;
         }
         if (obj.hearth_citations || obj.hearth_research) {
@@ -1662,6 +2229,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
     history.pop();
     setContent(wrap, "", false);
     wrap.querySelector(".content").innerHTML = `<span class="errline">⚠ ${escapeHtml(err)}</span>`;
+    announce("Error: " + err);
     return { answer: null, aborted: false, error: err };
   }
   setContent(wrap, answer, false);
@@ -1671,17 +2239,20 @@ async function _streamTurn(userContent, displayText, atts, opts){
     if (steps) entry.steps = steps;
     if (sources.length) entry.sources = sources;
     if (citecheck) entry.citecheck = citecheck;
+    if (reasoning.trim()) { entry.reasoning = reasoning; entry.thinkSecs = thinkSecs; }  // (4.5)
+    if (images.length) entry.images = images;
     if (researchInfo) {
       const ri = researchInfo, n = document.createElement("div"); n.className = "citecheck";
       n.textContent = `Research: ${ri.looked_into} of ${ri.sub_questions} angles looked into, ${Math.round(ri.seconds / 60)} min` +
         (ri.dropped_findings ? `; ${ri.dropped_findings} finding(s) dropped (quotation not in its page)` : "");
       (wrap.querySelector(".content") || wrap).after(n);
     }
-    history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); addActions(wrap, answer);
+    history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); addActions(wrap, answer, history.length - 1);
+    announce("Answer ready. " + plainText(answer).replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 300));
     if (held.length) showHeld(wrap, held);
-    if (lesson) captureCorrections(answer);
+    if (lesson && !opts.regen) captureCorrections(answer);  // (a regenerated reply's were filed the first time)
   } else wrap.remove();              // interrupted before any words — keep the user's turn, drop the empty reply
-  saveChat();
+  if (!opts.noSave) saveChat();      // (a new version is saved by _branch, with the versions on it)
   return { answer, aborted };
 }
 function setSending(on){
@@ -1923,7 +2494,7 @@ function veStopAudio(){
 // ── speech text: what to say, and in which voice ─────────────────────────────
 function speakable(s){
   return s
-    .replace(/```[\s\S]*?```/g, " ").replace(/`([^`]+)`/g, "$1")
+    .replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/`([^`]+)`/g, "$1")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^\s{0,3}#{1,6}\s+/gm, "").replace(/^\s*>\s?/gm, "")
     .replace(/^\s*[-*+]\s+/gm, "").replace(/^\s*\d+[.)]\s+/gm, "")
@@ -2033,6 +2604,7 @@ function setPhase(p, sub){
   voice.phase = p;
   const label = { starting: "Starting…", listening: "Listening", hearing: "Listening", transcribing: "Got it", thinking: "Thinking", speaking: "Speaking", muted: "Mic is muted", hold: "Hold Space or press the orb to talk" }[p] || "";
   $("vstate").textContent = label;
+  if (label !== _lastVoiceSaid) { _lastVoiceSaid = label; announce(label); }
   $("vstate").classList.toggle("shimmer", p === "thinking" || p === "transcribing");
   $("vsub").textContent = sub != null ? sub : ({
     listening: prefs.turn === "hold" ? "" : "Go ahead — I'll answer when you pause",
@@ -2672,6 +3244,8 @@ $("input").addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
+let _searchT = 0;
+$("chatSearch").addEventListener("input", () => { clearTimeout(_searchT); _searchT = setTimeout(refreshRecents, 220); });
 $("sendbtn").addEventListener("click", send);
 $("model").addEventListener("change", (e) => { model = e.target.value; });
 $("think").addEventListener("click", () => {

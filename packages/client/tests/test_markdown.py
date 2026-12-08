@@ -137,3 +137,74 @@ def test_every_inline_script_is_in_the_csp():
     for body in re.findall(r"<script(?![^>]*\bsrc)[^>]*>(.*?)</script>", page + "<script type=\"module\">x()</script>", re.S):
         h = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
         assert f"'sha256-{h}'" in csp
+
+
+def test_a_streaming_answer_s_finished_blocks_render_as_in_the_whole():
+    """4.1: blocks before stableEnd are drawn once, alone; that must be what the
+    whole answer would draw."""
+    js = re.findall(r"<script(?![^>]*src)[^>]*>(.*?)</script>", PAGE.read_text(encoding="utf-8"), re.S)[0]
+    i = js.index("function normBraces(")
+    s = js.index("function stableEnd(")
+    texts = [
+        "# Title\n\nFirst para with **bold**.\n\n- a\n- b\n  - c\n\n1. one\n2. two\n\nEnd.",
+        "Intro\n\n```py\nx = 1\n\ny = 2\n```\n\nAfter the code.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nTail",
+        "> quote\n\nText [1] and `code`\n\n```\nunclosed fence\n\nstill code",
+        "see ```inline\n\nstill fenced``` then\n\n* item\n\n  \n\nlast",
+        "Math $x^2$ and\n\n$$\\frac{a}{b}$$\n\n- item $$E=mc^2$$\n- two\n\na stray `tick\n\nthen $y$ and \\(z\\)",
+        "$$\\begin{aligned}a\\\\\n\nb\\end{aligned}$$ and \\[0\\] here\n\n\\[x+1\\]\n\nend",
+    ]
+    code = ('function icon(){ return "<svg></svg>"; }\n' + js[i:js.index("function setFresh(", i)]
+            + js[s:js.index("// Finished code blocks", s)]
+            + "const out = [];\n"
+            + f"for (const t of {json.dumps(texts)}) for (let k = 1; k <= t.length; k++) {{\n"
+            + "  const p = t.slice(0, k), c = stableEnd(p);\n"
+            + "  const whole = renderMarkdown(t, true), parts = renderMarkdown(t.slice(0, c), true) + renderMarkdown(t.slice(c), true);\n"
+            + "  if (whole !== parts) out.push([k, c]);\n}\n"
+            + "console.log(JSON.stringify(out));")
+    r = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == []
+
+
+MATH_TAGS = {"math", "mrow", "mi", "mn", "mo", "mfrac", "msqrt", "mroot", "msup", "msub", "msubsup", "mover",
+             "mtext", "mtable", "mtr", "mtd"}
+SVG_TAGS = {"svg", "defs", "marker", "path", "line", "rect", "text", "polygon", "ellipse", "details", "summary",
+            "button"}
+
+
+def test_math_and_diagrams_are_drawn_from_escaped_text_only():
+    """4.2: TeX becomes MathML, a Mermaid flowchart an SVG; neither can carry markup."""
+    out = _render([
+        "Area $\\pi r^2$, prices $5 and $10, and $$\\frac{a}{b}\\sum_{i=1}^n x_i$$",
+        "\\(<img src=x onerror=alert(1)>\\) and $\\text{</math><script>alert(1)</script>}$",
+        "```mermaid\ngraph LR\n  A[\"<img src=x onerror=alert(1)>\"] -->|\"<b>x</b>\"| B{ok}\n```",
+        "```mermaid\nsequenceDiagram\n  A->>B: hi\n```",
+    ])
+    assert "<mfrac>" in out[0] and "<msubsup>" in out[0] and "$5 and $10" in out[0]
+    assert "<svg" in out[2] and "&lt;img" in out[2] and "<svg" not in out[3] and 'data-lang="mermaid"' in out[3]
+    for html in out:
+        for tag, attrs in _tags(html):
+            assert tag in ALLOWED | MATH_TAGS | SVG_TAGS, (tag, html)
+            assert not any(a.startswith("on") for a in attrs), (attrs, html)
+
+
+def test_code_is_highlighted_by_the_window_itself():
+    from fastapi.testclient import TestClient
+    from hearth_client import config as cfgmod
+    from hearth_client.app import create_app
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    got = c.post("/api/highlight", json={"blocks": [{"code": "x = '<b>'", "lang": "python"},
+                                                    {"code": "x", "lang": "no-such"}, "junk"]}).json()["html"]
+    assert 'class="hl-' in got[0] and "&lt;b&gt;" in got[0] and "<b>" not in got[0] and got[1:] == [None, None]
+    assert c.post("/api/highlight", content=b"{").status_code == 400
+
+
+def test_math_is_not_found_in_brackets_money_or_links_and_stays_in_its_block():
+    out = _render(["array\\[0\\] and f(x)", "- E: $$E=mc^2$$\n- two", "see https://a.com/?q=$\\mathrm{x}$ now",
+                   "$$a &= b \\\\ c &= d$$", "$$\\begin{array}{cc} 1 & 2 \\end{array}$$", "$\\constructor$"])
+    assert "<math" not in out[0]
+    assert out[1].count("<ul>") == 1 and 'display="block"' in out[1]
+    assert "<math" not in re.findall(r'href="([^"]*)"', out[2])[0] and "mathvariant" not in out[2].split(">")[0]
+    assert out[3].count("<mtr>") == 2 and ">d<" in out[3]
+    assert ">c<" not in out[4] and out[4].count("<mtd>") == 2
+    assert "native code" not in out[5]
