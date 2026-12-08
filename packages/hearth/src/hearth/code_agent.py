@@ -48,7 +48,7 @@ import httpx
 
 from . import config as cfgmod
 from . import paths
-from . import checkpoints, hooks, permissions, procs, sandbox, toolloop, webtools
+from . import checkpoints, hooks, permissions, procs, sandbox, taint, toolloop, webtools
 from .term import ask
 
 _BOLD, _DIM, _YEL, _CYAN, _RST = "\033[1m", "\033[2m", "\033[33m", "\033[36m", "\033[0m"
@@ -377,6 +377,8 @@ class CodeAgent:
             self.tools = [t for t in self.tools if t["function"]["name"] not in off]
         self.messages: list[dict] = [{"role": "system", "content": self._system() + _project_context(self.root)}]
         self._always: set[str] = set()  # what was answered with "always", this session
+        self._taint = taint.Taint()     # what this session has read that it can't trust (3.12)
+        self._is_helper = False
         self._seen: dict[str, tuple[int, str]] = {}  # file → (mtime, hash) as the model last read or wrote it
         self.tasks: list[dict] = []
         self.checkpoints: list[tuple[str, int]] = []  # (commit, len(messages) before that prompt), for /undo
@@ -581,6 +583,7 @@ class CodeAgent:
 
     def add_context(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})
+        self._tainted().user_said(text)
 
     # ── what the person sees and is asked: the terminal here, events in the engine's agent core ──
     def _out(self, kind: str, text: str = "", **data) -> None:
@@ -939,7 +942,12 @@ class CodeAgent:
         if args.get("background") and sum(j["p"].poll() is None for j in self.jobs.values()) >= _JOBS_MAX:
             return f"ERROR: {_JOBS_MAX} jobs are running already: stop one first (job stop)"
         confined = sandbox.active() and not args.get("unsandboxed")
-        if not confined and sandbox.active():  # out of the sandbox: asked each time, whatever "always" said
+        if not confined and self._tainted().tainted and (
+                sandbox.active() or not permissions.read_only(cmd, self.root)):  # (3.12: it could carry data out)
+            if self._is_helper or self.rules.decide("run", cmd)[0] == "deny" or not self._taint_ask(
+                    f"run {'OUTSIDE the sandbox' if sandbox.active() else 'with no sandbox'}: {cmd}"):
+                return self._denied()
+        elif not confined and sandbox.active():  # out of the sandbox: asked each time, whatever "always" said
             if not self._outside(cmd):
                 return self._denied()
         elif not self._approve(f"run: {cmd}", always=f"run {cmd}", always_is="this command", action="run", target=cmd):
@@ -1143,6 +1151,21 @@ class CodeAgent:
             except OSError:
                 pass
 
+    def _tainted(self) -> "taint.Taint":
+        return self._taint
+
+    def _trusted_always(self) -> set[str]:
+        return self._always
+
+    def _taint_ask(self, what: str) -> bool:
+        """After untrusted content was read (3.12): asked every time, whatever
+        the mode, "always" or a rule said; with nobody to ask, no."""
+        why = f" — this session has read untrusted content ({', '.join(self._tainted().reasons)}), so this is asked each time"
+        if self.unattended:
+            self._out("note", f"(held: {what}{why}; nobody is here to ask)")
+            return False
+        return self._prompt(what + why, "", None).strip().lower() in ("y", "yes")
+
     def _outside(self, cmd: str) -> bool:
         """A command to run outside the sandbox: the rules first (a deny refuses), then
         the user, every time. Bypass mode lets it go, and says so; with nobody to ask, no."""
@@ -1179,12 +1202,25 @@ class CodeAgent:
                 host = ""
             args = {**args, "url": url}
             hostname = urlsplit(url).hostname or ""
+            # a URL put together after reading the web (3.12), to a host the user hasn't OK'd for good
+            if not self._tainted().fetch_allowed(url) and f"fetch {host}" not in self._trusted_always() and not (
+                    hostname and self.rules.decide("fetch", hostname)[0] == "allow"):
+                if (hostname and self.rules.decide("fetch", hostname)[0] == "deny") or not self._taint_ask(
+                        f"fetch {url} (not in any result or in your messages)"):
+                    return self._denied()
+                out = asyncio.run(webtools.dispatch(name, args, self.search_cfg, self._sources))
+                self._tainted().mark("web pages", out, args)
+                return out
             ok = self._approve(f"fetch {url}", always=f"fetch {host}" if host else "", always_is=f"from {_plain(host)}",
                                action="fetch" if hostname else "", target=hostname)
         else:
             ok = self._approve(f"search the web: {args.get('query', '')}", always="search", always_is="search",
                                action="search", target=str(args.get("query", "")))
-        return asyncio.run(webtools.dispatch(name, args, self.search_cfg, self._sources)) if ok else self._denied()
+        if not ok:
+            return self._denied()
+        out = asyncio.run(webtools.dispatch(name, args, self.search_cfg, self._sources))
+        self._tainted().mark("web pages" if name == "web_fetch" else "search results", out, args)
+        return out
 
     def _exec_tool(self, name: str, args: dict) -> str:
         handlers = {
@@ -1745,6 +1781,7 @@ class CodeAgent:
         content = ([{"type": "text", "text": user_text}]
                    + [{"type": "image_url", "image_url": {"url": u}} for u in images]) if images else user_text
         self.messages.append({"role": "user", "content": content})
+        self._tainted().user_said(taint._text(content))
         req, pending = self.messages[-1], []
         self._request = req
         self._sources = webtools.Sources.from_messages(self.messages)  # numbered on from earlier ones (3.2)
@@ -2351,6 +2388,17 @@ class Helper(CodeAgent):
 
     def _outside(self, cmd: str) -> bool:
         return False  # a helper's commands stay in the sandbox
+
+    _is_helper = True  # (its commands stay in the sandbox, tainted or not)
+
+    def _tainted(self) -> "taint.Taint":
+        return self.parent._tainted()  # what a helper reads taints the session it works for
+
+    def _taint_ask(self, what: str) -> bool:
+        return self.parent._taint_ask(f"{self.name}: {what}")
+
+    def _trusted_always(self) -> set[str]:
+        return self.parent._trusted_always()
 
     def _hook(self, event: str, data: dict, tool: str = "") -> "hooks.Result":
         if event in ("PreToolUse", "PostToolUse"):  # the person's checks on each step hold for helpers too

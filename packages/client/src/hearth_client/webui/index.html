@@ -1542,6 +1542,18 @@ async function send(){
   await streamTurn(userContent, text, atts);
   $("input").focus();
 }
+let approveNext = [];  // tools the user allowed for the next turn, after a hold (3.12)
+function showHeld(wrap, names){
+  const n = document.createElement("div"); n.className = "citecheck";
+  n.append(`Held: ${names.join(", ")} can change things, and this chat has read web pages or tool output that may be steering it. `);
+  const b = document.createElement("button"); b.className = "pbtn"; b.textContent = "Allow once and retry";
+  b.addEventListener("click", async () => {
+    if (streaming || voice.on || agent) return;  // (no retry now: nothing is left allowed for later)
+    approveNext = names.slice(); n.remove();
+    try { await retryLast(wrap); } finally { approveNext = []; }
+  });
+  n.append(b); (wrap.querySelector(".content") || wrap).after(n);
+}
 async function retryLast(wrap){
   if (streaming || voice.on) return;
   if (agent) { sysMsg("Retry isn't in Code mode: <code>/undo</code>, then ask again."); return; }
@@ -1576,9 +1588,10 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // The window's server holds the history to the model's context (in tokens)
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
-  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null;
+  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null; const held = [];
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
+  if (approveNext.length) { req.approve_tools = approveNext; approveNext = []; }  // allowed once (3.12)
   if (researchMode) { req.research = researchMode === "heavy" ? "heavy" : true; req.web_search = true; }
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
@@ -1602,6 +1615,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
         if (obj.client_tool) {
           const ct = obj.client_tool;
           if (ct.phase === "result" && Array.isArray(ct.sources)) for (const s of ct.sources) if (s && !seenN.has(s.n)) { seenN.add(s.n); sources.push(s); }
+          if (ct.phase === "result" && ct.held && ct.name && !held.includes(ct.name)) held.push(ct.name);  // 3.12
           renderTool(wrap, ct); scrollDown(); return false;
         }
         if (obj.hearth_citations || obj.hearth_research) {
@@ -1664,6 +1678,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
       (wrap.querySelector(".content") || wrap).after(n);
     }
     history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); addActions(wrap, answer);
+    if (held.length) showHeld(wrap, held);
     if (lesson) captureCorrections(answer);
   } else wrap.remove();              // interrupted before any words — keep the user's turn, drop the empty reply
   saveChat();

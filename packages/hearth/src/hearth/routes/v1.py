@@ -27,6 +27,7 @@ from starlette.background import BackgroundTask
 from .. import (catalog, citecheck, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, rerank, speech_text, toolloop, tts,
                webtools)
 from .. import research as researcher
+from .. import taint as taintmod
 from ..config import ROLE_NAMES, Config
 from ..provision import WHISPER_SIZE, whisper_model, whisper_present
 
@@ -150,6 +151,7 @@ async def chat_completions(request: Request):
     # True gets the engine's web tools (see SearchConfig).
     want_search = payload.pop("web_search", None) is True
     research = payload.pop("research", None)  # 3.10: True, or "heavy"
+    was_tainted = payload.pop("hearth_tainted", False) is True  # 3.12: the window knows of reads its trimmed history lost
     research = ("heavy" if research == "heavy" else "normal") if research else None
     known = payload.pop("hearth_sources", None)  # a client's numbers so far (its own tool rounds between ours)
     known = known if isinstance(known, list) else None
@@ -219,10 +221,19 @@ async def chat_completions(request: Request):
 
     fetched: dict = {}  # pages a round fetched side by side, waiting to be formatted (3.8)
 
+    taint = taintmod.Taint.from_messages(payload.get("messages") or [])  # what it has read (3.12)
+    if was_tainted:
+        taint.flag("earlier in this chat")
     async def _run(name: str, args: dict) -> str:
-        return await webtools.dispatch(name, args, scfg, sources, fetched)
+        if name == "web_fetch" and not taint.fetch_allowed(str(args.get("url", ""))):  # (3.12)
+            return taint.refusal(str(args.get("url", "")))
+        out = await webtools.dispatch(name, args, scfg, sources, fetched)
+        taint.mark("web pages and search results", out, args)
+        return out
 
     async def _prefetch(name: str, args: dict) -> None:
+        if name == "web_fetch" and not taint.fetch_allowed(str(args.get("url", ""))):
+            return  # (not even early: what is refused never goes out)
         await webtools.prefetch(name, args, scfg, fetched)
     _run.prefetch = _prefetch
     _run.settle = fetched.clear
