@@ -168,3 +168,15 @@ def clean_sources(sources) -> list[dict] | None:
            for s in sources if isinstance(s, dict) and isinstance(s.get("n"), int) and not isinstance(s.get("n"), bool)
            and isinstance(s.get("url"), str) and re.match(r"https?://", s["url"], re.I)]
     return out[:50] or None
+
+
+def clean_check(check) -> dict | None:
+    """An answer's quote check as it is kept (3.9)."""
+    if not isinstance(check, dict) or not isinstance(check.get("checked"), int):
+        return None
+    raw = check.get("unverified") if isinstance(check.get("unverified"), list) else []
+    bad = [{"quote": str(u.get("quote") or "")[:300],
+            "cited": [n for n in (u.get("cited") if isinstance(u.get("cited"), list) else []) if isinstance(n, int)][:10]}
+           for u in raw[:20] if isinstance(u, dict)]
+    verified = check.get("verified") if isinstance(check.get("verified"), int) else 0
+    return {"checked": check["checked"], "verified": verified, "unverified": bad}

@@ -24,8 +24,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from .. import (catalog, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, rerank, speech_text, toolloop, tts,
+from .. import (catalog, citecheck, comfy_supervisor, kokoro_tts, ollama_supervisor, paths, rerank, speech_text, toolloop, tts,
                webtools)
+from .. import research as researcher
 from ..config import ROLE_NAMES, Config
 from ..provision import WHISPER_SIZE, whisper_model, whisper_present
 
@@ -148,6 +149,8 @@ async def chat_completions(request: Request):
     # `web_search` is likewise a hearth extension: only a request that says
     # True gets the engine's web tools (see SearchConfig).
     want_search = payload.pop("web_search", None) is True
+    research = payload.pop("research", None)  # 3.10: True, or "heavy"
+    research = ("heavy" if research == "heavy" else "normal") if research else None
     known = payload.pop("hearth_sources", None)  # a client's numbers so far (its own tool rounds between ours)
     known = known if isinstance(known, list) else None
 
@@ -176,7 +179,7 @@ async def chat_completions(request: Request):
         # A presence penalty (Qwen's no-thinking 1.5) keeps prose from repeating
         # itself, and works against copying text exactly: what a tool call does
         # (the coding agent's edit_file old_string, a path, a figure).
-        if payload.get("tools") and "presence_penalty" in base:
+        if (payload.get("tools") or want_search or research) and "presence_penalty" in base:
             base["presence_penalty"] = 0.0
         if base:
             payload["_options"] = base
@@ -210,6 +213,10 @@ async def chat_completions(request: Request):
     # numbered across the conversation: what earlier turns and rounds found keeps its number (3.2)
     sources = webtools.Sources.from_messages(payload.get("messages") or [], known)
 
+    def _checked(answer: str) -> dict | None:  # its quotes, against what their sources said (3.9)
+        got = citecheck.check(answer, sources.texts, sources.read)
+        return {"hearth_citations": got} if got else None
+
     fetched: dict = {}  # pages a round fetched side by side, waiting to be formatted (3.8)
 
     async def _run(name: str, args: dict) -> str:
@@ -220,8 +227,30 @@ async def chat_completions(request: Request):
     _run.prefetch = _prefetch
     _run.settle = fetched.clear
 
-    _dispatch = toolloop.budgeted(_run, int((ctx or ollama_supervisor.effective_default_context())
-                                            * _CHARS_PER_TOKEN * _TOOL_TOTAL_SHARE))
+    _held = toolloop.budgeted(_run, int((ctx or ollama_supervisor.effective_default_context())
+                                        * _CHARS_PER_TOKEN * _TOOL_TOTAL_SHARE))
+
+    async def _dispatch(name: str, args: dict) -> str:
+        out = await _held(name, args)
+        sources.take(out)  # what each source said, as the model got it (cut to the budget: 3.9)
+        return out
+    for attr in ("prefetch", "settle"):
+        if getattr(_held, attr, None):
+            setattr(_dispatch, attr, getattr(_held, attr))
+
+    def _helper_tools():
+        """A research helper's tools: the same sources, a budget of its own (3.10)."""
+        own = toolloop.budgeted(_run, int((ctx or ollama_supervisor.effective_default_context())
+                                          * _CHARS_PER_TOKEN * _TOOL_TOTAL_SHARE))
+
+        async def run(name: str, args: dict) -> str:
+            out = await own(name, args)
+            sources.take(out)
+            return out
+        for attr in ("prefetch", "settle"):
+            if getattr(own, attr, None):
+                setattr(run, attr, getattr(own, attr))
+        return run
 
     if payload.get("stream"):
         def stream_fn(body: dict):
@@ -230,11 +259,18 @@ async def chat_completions(request: Request):
 
         async def gen():
             try:
-                source = (
-                    toolloop.stream_with_tools(
-                        stream_fn, payload, webtools.TOOL_NAMES, _dispatch,
-                        scfg.max_tool_rounds, scfg.progress)
-                    if search_on else stream_fn(payload))
+                if research and search_on:
+                    source = researcher.run(
+                        payload.get("messages") or [], {k: v for k, v in payload.items() if k != "tools"},
+                        mode=research, stream_fn=stream_fn, dispatch=_helper_tools, sources=sources,
+                        tool_specs=webtools.tool_specs(scfg), progress=scfg.progress,
+                        excerpt_chars=max(6000, scfg.fetch_max_chars))
+                else:
+                    source = (
+                        toolloop.stream_with_tools(
+                            stream_fn, payload, webtools.TOOL_NAMES, _dispatch,
+                            scfg.max_tool_rounds, scfg.progress, after=_checked)
+                        if search_on else stream_fn(payload))
                 async for chunk in source:
                     yield chunk
             except Exception as e:  # surface as a final SSE error frame

@@ -601,7 +601,42 @@ def page_limit(asked: int, cfg) -> int:
     return min(asked, cfg.fetch_max_chars) if asked > 0 else cfg.fetch_max_chars
 
 
-async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
+EXCERPT = 1500  # what one excerpt around a found phrase holds (3.9: ≥1,500 characters)
+
+
+def window(text: str, max_chars: int, offset: int = 0, find: str = "") -> dict:
+    """Which part of a page goes back (3.9): from `offset`, or, with `find`,
+    excerpts of EXCERPT characters around each place the phrase is (case and
+    spacing ignored), as many as fit. A long page's later sections can then be
+    read, not only its first max_chars."""
+    total = len(text)
+    out = {"total_chars": total}
+    if find.strip():
+        words = [re.escape(w) for w in find.split()]
+        spots = [m.start() for m in re.finditer(r"\s+".join(words), text, re.I)] if words else []
+        if not spots:
+            return {**out, "text": f"(\"{find}\" is not in this page's {total:,} characters)", "truncated": False,
+                    "found": 0}
+        parts, used, last_end, cut = [], 0, -1, False
+        for at in spots:
+            if at < last_end:  # inside the excerpt before: shown already
+                continue
+            start = max(0, last_end, at - EXCERPT // 3)  # (not back over what was shown)
+            end = min(total, start + EXCERPT)
+            if used + (end - start) > max_chars and parts:
+                cut = True  # the rest didn't fit
+                break
+            parts.append(f"[… from character {start:,} …]\n{text[start:end]}")
+            used += end - start
+            last_end = end
+        return {**out, "text": "\n\n".join(parts), "truncated": cut, "found": len(spots)}
+    offset = max(0, min(offset, total))
+    piece = text[offset: offset + max(1, max_chars)]
+    return {**out, "text": (f"[… from character {offset:,} …]\n" if offset else "") + piece,
+            "truncated": offset + len(piece) < total, "next_offset": offset + len(piece)}
+
+
+async def fetch(url: str, cfg, max_chars: int = 0, offset: int = 0, find: str = "") -> dict:
     """GET an http(s) URL and return its readable text.
 
     Redirects are followed manually so *every* hop is re-validated: a public URL
@@ -652,7 +687,7 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
         if not text.strip():
             return {"error": f"{str(r.url)} is a PDF with no text in it (scanned pages?): it couldn't be read"}
         return {"status": r.status_code, "url": str(r.url), "content_type": "application/pdf", "title": title,
-                "text": text[: max(1, max_chars)], "truncated": len(text) > max_chars}
+                **window(text, max_chars, offset, find)}
     if not _is_text(ctype, r.content[:4096]):
         # A PDF, an image, an archive: its bytes read as text are noise that fills
         # the context and that the model then "summarises". Said, not passed on.
@@ -665,7 +700,7 @@ async def fetch(url: str, cfg, max_chars: int = 0) -> dict:
     else:
         text = r.text.strip()
     return {"status": r.status_code, "url": str(r.url), "content_type": ctype, "title": title,
-            "text": text[: max(1, max_chars)], "truncated": len(text) > max_chars}
+            **window(text, max_chars, offset, find)}
 
 
 _BODY_MAX = 30_000_000  # what a fetch reads at most (a page, a PDF)

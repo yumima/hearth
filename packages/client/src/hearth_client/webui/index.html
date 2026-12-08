@@ -164,6 +164,8 @@
     line-height: 1.5; vertical-align: super; text-align: center; text-decoration: none; background: var(--chip, rgba(127,127,127,.18)); color: inherit; }
   a.cite:hover { background: var(--accent, #c96); color: #fff; }
   details.sources { margin: 8px 0 4px; font-size: .9em; }
+  .citecheck { margin: 4px 0; font-size: .85em; opacity: .7; }
+  .citecheck.bad { opacity: 1; color: var(--warn, #b45309); }
   details.sources summary { cursor: pointer; opacity: .75; }
   details.sources ol { margin: 6px 0 0; padding-left: 1.6em; }
   details.sources li { margin: 2px 0; overflow-wrap: anywhere; }
@@ -460,6 +462,7 @@
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L4 14h7l-1 7 9-11h-7z"/></symbol>
   <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
   <symbol id="i-cards" viewBox="0 0 24 24"><rect x="3" y="6" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12"/></symbol>
   <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 3-2 4-3 5.5S14 18 12 19.5 7 20 7 17"/><path d="M10 9a2 2 0 1 1 4 0c0 1.5-2 2-2 3.5"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
@@ -521,6 +524,7 @@
           <button class="iconbtn" id="attach" data-tip="Attach files" aria-label="Attach files"><svg class="ico"><use href="#i-clip"/></svg></button>
           <select id="model" class="pillsel" aria-label="Model"></select>
           <button class="pbtn" id="think" aria-pressed="false" data-tip="Reason before answering (slower)"><svg class="ico"><use href="#i-bulb"/></svg>Think</button>
+          <button class="pbtn" id="research" aria-pressed="false" data-tip="Research: plan, search several angles, check every quotation, then write (minutes)"><svg class="ico"><use href="#i-globe"/></svg>Research</button>
           <span class="grow"></span>
           <button class="iconbtn" id="dictbtn" data-tip="Dictate" aria-label="Dictate"><svg class="ico"><use href="#i-mic"/></svg></button>
           <button id="voicebtn" data-tip="Voice conversation" aria-label="Start voice conversation"><svg class="ico"><use href="#i-wave"/></svg></button>
@@ -594,6 +598,7 @@ applyTheme();
 // ── chat state ───────────────────────────────────────────────────────────────
 let history = [];
 let model = null;
+let researchMode = false;  // 3.10: false → "normal" → "heavy" → false
 let deepThink = false;      // fast lane by default; "Think" goes low → medium → high → off
 const THINK_LEVELS = [false, "low", "medium", "high"];
 let controller = null;
@@ -944,6 +949,19 @@ function showSources(wrap, sources){
   }
   content.after(det);
 }
+// Quotes checked against their sources (3.9): said when one isn't there.
+function showCheck(wrap, c){
+  if (!c || !c.checked) return;
+  const note = document.createElement("div"); note.className = "citecheck";
+  const bad = Array.isArray(c.unverified) ? c.unverified : [];
+  note.textContent = bad.length
+    ? `⚠ ${bad.length} of ${c.checked} quoted passages weren't found in the source cited: ` +
+      bad.map(u => `“${String(u.quote).slice(0, 80)}” [${(u.cited || []).join("][")}]`).join("; ")
+    : `✓ ${c.checked} quoted passage${c.checked > 1 ? "s" : ""} found in the sources cited`;
+  if (bad.length) note.classList.add("bad");
+  const after = wrap.querySelector("details.sources") || wrap.querySelector(".content");
+  if (after) after.after(note);
+}
 function addActions(wrap, text){
   if (wrap.querySelector(".actions")) return;
   const bar = document.createElement("div"); bar.className = "actions";
@@ -1273,7 +1291,7 @@ function renderHistory(){
       const w = addBubble("assistant");
       const txt = typeof m.content === "string" ? m.content : "";
       setContent(w, txt, false);
-      if (txt) { showSources(w, m.sources); addActions(w, txt); }
+      if (txt) { showSources(w, m.sources); showCheck(w, m.citecheck); addActions(w, txt); }
     }
   }
   setFresh(history.length === 0);
@@ -1558,9 +1576,10 @@ async function _streamTurn(userContent, displayText, atts, opts){
   // The window's server holds the history to the model's context (in tokens)
   // and says when it left earlier messages out (hearth_note below).
   const msgs = history.map(m => (m.steps ? { role: m.role, content: m.content, steps: m.steps } : { role: m.role, content: m.content }));  // (sources stay here: the page's)
-  let steps = null; const sources = []; const seenN = new Set();
+  let steps = null; const sources = []; const seenN = new Set(); let citecheck = null; let researchInfo = null;
   if (lesson) msgs.unshift({ role: "system", content: tutorPrompt(lesson) });
   const req = { model, messages: msgs, stream: true, think: deepThink || false };
+  if (researchMode) { req.research = researchMode === "heavy" ? "heavy" : true; req.web_search = true; }
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
   let raf = 0;
@@ -1584,6 +1603,11 @@ async function _streamTurn(userContent, displayText, atts, opts){
           const ct = obj.client_tool;
           if (ct.phase === "result" && Array.isArray(ct.sources)) for (const s of ct.sources) if (s && !seenN.has(s.n)) { seenN.add(s.n); sources.push(s); }
           renderTool(wrap, ct); scrollDown(); return false;
+        }
+        if (obj.hearth_citations || obj.hearth_research) {
+          if (obj.hearth_citations) citecheck = obj.hearth_citations;
+          if (obj.hearth_research) researchInfo = obj.hearth_research;
+          return false;
         }
         if (obj.hearth_history) { if (Array.isArray(obj.hearth_history.steps)) steps = obj.hearth_history.steps; return false; }
         if (obj.hearth_note) {
@@ -1632,7 +1656,14 @@ async function _streamTurn(userContent, displayText, atts, opts){
     const entry = { role: "assistant", content: answer };
     if (steps) entry.steps = steps;
     if (sources.length) entry.sources = sources;
-    history.push(entry); showSources(wrap, sources); addActions(wrap, answer);
+    if (citecheck) entry.citecheck = citecheck;
+    if (researchInfo) {
+      const ri = researchInfo, n = document.createElement("div"); n.className = "citecheck";
+      n.textContent = `Research: ${ri.looked_into} of ${ri.sub_questions} angles looked into, ${Math.round(ri.seconds / 60)} min` +
+        (ri.dropped_findings ? `; ${ri.dropped_findings} finding(s) dropped (quotation not in its page)` : "");
+      (wrap.querySelector(".content") || wrap).after(n);
+    }
+    history.push(entry); showSources(wrap, sources); showCheck(wrap, citecheck); addActions(wrap, answer);
     if (lesson) captureCorrections(answer);
   } else wrap.remove();              // interrupted before any words — keep the user's turn, drop the empty reply
   saveChat();
@@ -2634,6 +2665,14 @@ $("think").addEventListener("click", () => {
   $("think").classList.toggle("on", on); $("think").setAttribute("aria-pressed", String(on));
   $("think").lastChild.textContent = on ? `Think · ${deepThink}` : "Think";
   $("think").dataset.tip = on ? `Reasoning: ${deepThink} (click for the next level)` : "Reason before answering (slower; click again for more)";
+});
+$("research").addEventListener("click", () => {
+  researchMode = { false: "normal", normal: "heavy", heavy: false }[String(researchMode)];
+  const on = !!researchMode;
+  $("research").classList.toggle("on", on); $("research").setAttribute("aria-pressed", String(on));
+  $("research").lastChild.textContent = on ? (researchMode === "heavy" ? "Research · heavy" : "Research") : "Research";
+  $("research").dataset.tip = on ? (researchMode === "heavy" ? "Heavy research: more angles, up to 25 minutes"
+    : "Research: up to 8 minutes (click again for heavy)") : "Research: plan, search several angles, check every quotation, then write (minutes)";
 });
 $("agentMode").addEventListener("change", async (e) => { try { await setAgentMode(e.target.value); } catch (err) { sysMsg(`⚠ ${escapeHtml(String(err.message || err))}`); renderAgentBar(); } });
 $("agentUndo").addEventListener("click", () => handleSlash("/undo"));
