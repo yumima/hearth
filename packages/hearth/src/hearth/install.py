@@ -377,9 +377,9 @@ def link_programs(version: str, client: bool) -> None:
                     try:
                         link.rename(bin_dir / f"{exe(name)}.{n}.old")
                         break
-                    except PermissionError:
+                    except PermissionError as e:
                         if not wait:
-                            raise
+                            raise Problem(f"{link} is in use{_holders(link)}: {e}") from e
                         time.sleep(wait)
         else:
             tmp.symlink_to(os.path.relpath(target, bin_dir))
@@ -443,6 +443,20 @@ def _own_processes() -> list:
 def _running() -> bool:
     cfg = cfgmod.load(create=False)
     return background.gateway_identity(cfg) is not None and procs.listening_on(cfg.bind_port) in {p.pid for p in _own_processes()}
+
+
+def _holders(f: Path) -> str:
+    """Which processes run f or have it open (for a file that cannot be moved)."""
+    import psutil
+    out = []
+    for p in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
+        try:
+            if p.info["exe"] and os.path.samefile(p.info["exe"], f) or \
+                    any(os.path.normcase(o.path) == os.path.normcase(str(f)) for o in p.open_files()):
+                out.append(f"{p.info['pid']} {' '.join((p.info['cmdline'] or [])[:4])}")
+        except (psutil.Error, OSError):
+            continue
+    return f" (by: {'; '.join(out)})" if out else " (by no process seen)"
 
 
 def _stop_everything() -> None:
