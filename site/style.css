@@ -42,3 +42,9 @@ th{font-size:14px;color:var(--dim);font-weight:600}
 .cmd[data-state=copied] .i-done{display:block}
 .cmd[data-state=copied] .cmd-copy{color:var(--accent)}
 .cmd-said:empty{display:none}
+/* one row: the projects | this page's name | its links (two rows on a narrow screen) */
+header.top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px 20px;padding:10px 16px;min-height:53px;border-bottom:1px solid var(--line)}
+header.top nav.projects{padding:0;border:0;justify-self:start}
+header.top .brand{grid-column:2;justify-self:center}
+header.top nav.links{grid-column:3;justify-self:end;justify-content:flex-end}
+@media (max-width:760px){header.top{grid-template-columns:auto 1fr}header.top nav.projects{grid-column:1/-1}header.top .brand{grid-column:1;justify-self:start}header.top nav.links{grid-column:2}}
