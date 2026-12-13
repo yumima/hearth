@@ -10,35 +10,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-08)
+## Today's commits (2026-12-12)
 
 Latest first.
 
-- [`b24e3d6`](https://github.com/yumima/hearth/commit/b24e3d6) 0.4.0 is out (R.1, R.2)
-- [`04ae305`](https://github.com/yumima/hearth/commit/04ae305) Windows update: let go of the launcher before moving it aside
-- [`444ca04`](https://github.com/yumima/hearth/commit/444ca04) Windows: the window's tests by platform; a launcher in use says by whom
-- [`f4000b0`](https://github.com/yumima/hearth/commit/f4000b0) Windows: MCP servers stopped by their tree; review fixes; tests by platform
-- [`dd59d25`](https://github.com/yumima/hearth/commit/dd59d25) CI on every platform: the interpreter's links, macOS's sandbox as it is
-- [`0ef4ca4`](https://github.com/yumima/hearth/commit/0ef4ca4) Windows and Python 3.11 again
-- [`d37d959`](https://github.com/yumima/hearth/commit/d37d959) uv.lock: the window needs pygments too (4.2)
-- [`b324408`](https://github.com/yumima/hearth/commit/b324408) uv.lock: hearth needs pygments (4.18)
-- [`d3fcbdd`](https://github.com/yumima/hearth/commit/d3fcbdd) hearth 0.4.0
-- [`6c6760d`](https://github.com/yumima/hearth/commit/6c6760d) browser helper; uninstall removes the new stores; release notes draft (5.15, R.1)
-- [`5327746`](https://github.com/yumima/hearth/commit/5327746) camera, screen and video; remote access for paired devices (5.5, 5.14)
-- [`db1fb20`](https://github.com/yumima/hearth/commit/db1fb20) artifacts and canvas; MCP pinning, deferred tools and skills; scheduled tasks (5.3, 5.8, 5.9)
-- [`9d5adc6`](https://github.com/yumima/hearth/commit/9d5adc6) code interpreter and its files; no cloud providers unasked; per-client tokens (5.4, 4.17, 5.6, 5.13)
-- [`712ff11`](https://github.com/yumima/hearth/commit/712ff11) memory: the built-in server starts enabled (5.2)
-- [`d36d41f`](https://github.com/yumima/hearth/commit/d36d41f) terminal rendering, input, status and commands; pins and styles; MCP in hearth code; memory (4.16, 4.18-4.22, 5.1, 5.2)
-- [`0150bd1`](https://github.com/yumima/hearth/commit/0150bd1) power profile, backups and export, composer controls (4.14, 4.15)
-- [`85998f1`](https://github.com/yumima/hearth/commit/85998f1) voice, approvals, projects, GPU leases, pushed status (4.8-4.13)
-- [`7c6209d`](https://github.com/yumima/hearth/commit/7c6209d) window: streaming render, highlighting, versions, search, kept turns, images, a11y (4.1-4.7)
-- [`6a83347`](https://github.com/yumima/hearth/commit/6a83347) runtime: capability flags and a llama-server backend (3.13)
-- [`b1aa795`](https://github.com/yumima/hearth/commit/b1aa795) security: per-session taint tracking, the trifecta held by construction (3.12)
-- [`eb80d20`](https://github.com/yumima/hearth/commit/eb80d20) knowledge: contextual notes on chunks; embedder families (3.11)
-- [`b1cad1c`](https://github.com/yumima/hearth/commit/b1cad1c) research: quotes checked against their sources; research mode (3.9, 3.10)
-- [`94cffb8`](https://github.com/yumima/hearth/commit/94cffb8) tools: a round's IO side by side; the window loop on the core's rules (3.8)
-- [`b6d0fa7`](https://github.com/yumima/hearth/commit/b6d0fa7) knowledge: hybrid retrieval, a CPU reranker endpoint, auto-retrieval, projects (3.5-3.7)
-- [`1141795`](https://github.com/yumima/hearth/commit/1141795) search: merged and deduplicated across providers; readable pages and PDFs (3.3, 3.4)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
