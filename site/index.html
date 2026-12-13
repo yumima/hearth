@@ -23,14 +23,15 @@
   <h1>Local AI engine</h1>
   <p class="lead">Open-weight models (e.g. Qwen) on Ollama, fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.</p>
 
-  <p class="dim">Version @VERSION@ · @DATE@ · Clones + Downloads: <span id="count" data-clones="@CLONES@" data-unique="@UNIQUE@" data-built="@DOWNLOADS@">@TOTAL@</span> (unique: <span id="count-unique">@UNIQUE_TOTAL@</span>)</p>
+  <p class="dim">Version @VERSION@ · @DATE@ · Clones (total: <span id="clones">@CLONES@</span>, unique: <span id="clones-unique">@UNIQUE@</span>), Downloads (total: <span id="count" data-clones="@CLONES@" data-unique="@UNIQUE@" data-built="@DOWNLOADS@">@DOWNLOADS@</span>)</p>
   <script>
   (function () {
-    // All clones (kept by yumima/site from GitHub's owner-only traffic, as of the build) and downloads. Counts only rise: the page's own, the last shown in the past day, GitHub's current.
+    // Clones (kept by yumima/site from GitHub's owner-only traffic, as of the build) and downloads, apart; GitHub counts downloads only in total. Counts only rise: the page's own, the last shown in the past day, GitHub's current.
     var el = document.getElementById("count"), key = "hearth-downloads", shown = +el.dataset.built, clones = +el.dataset.clones, unique = +el.dataset.unique;
     function render() {
-      el.textContent = (clones + shown).toLocaleString("en");
-      document.getElementById("count-unique").textContent = (unique + shown).toLocaleString("en");
+      el.textContent = shown.toLocaleString("en");
+      document.getElementById("clones").textContent = clones.toLocaleString("en");
+      document.getElementById("clones-unique").textContent = unique.toLocaleString("en");
     }
     function refresh() {
       fetch("https://api.github.com/repos/yumima/hearth/releases?per_page=100")
