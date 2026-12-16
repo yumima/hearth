@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`bcf6ce2`](https://github.com/yumima/hearth/commit/bcf6ce2) speech: say names right, read a colon or a dash as a comma
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 

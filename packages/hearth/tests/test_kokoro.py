@@ -304,3 +304,12 @@ def test_closing_engine_stops_synthesis_at_the_next_sentence():
     with pytest.raises(kokoro_tts.KokoroError):
         eng._synth_blocking(text, "af_heart", 1.0, threading.Event())
     assert len(calls) == 1
+
+
+def test_synth_threads_half_the_cpus():
+    # one thread per CPU ran Kokoro below real time under load (0.64-0.67x vs 2.55x)
+    from hearth.kokoro_tts import synth_threads
+    assert synth_threads(16) == 8
+    assert synth_threads(32) == 16
+    assert synth_threads(8) == 4
+    assert synth_threads(1) == 1

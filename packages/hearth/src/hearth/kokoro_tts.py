@@ -9,7 +9,8 @@ provisions both). When either is missing, callers fall back to Piper.
 One model instance serves every voice (a voice is a 256-float style vector,
 not a separate model), loaded on first use and unloaded after IDLE_SECS so an
 unused engine doesn't hold ~350 MB of RAM. Synthesis runs in a worker thread,
-serialized on a lock: onnxruntime already uses every core for one utterance.
+serialized on a lock: onnxruntime spreads one utterance over half the cores
+(synth_threads).
 """
 
 from __future__ import annotations
@@ -69,6 +70,21 @@ PAUSE_PARAGRAPH_S = 0.5
 # topic changes, and a newsreader takes the longest breath there.
 PAUSE_SECTION_S = 0.8
 SILENCE_THRESHOLD = 0.004  # |sample| below this at a piece's edges is trimmed
+
+
+def synth_threads(cpus: int | None = None) -> int:
+    """Threads for one synthesis: half the logical CPUs — the
+    reranker's rule (rerank.py), since speech and the desktop share them.
+
+    onnxruntime's default is one thread per logical CPU, and each operator
+    waits for its slowest thread. With other work on the machine one of them
+    is always late: on a Core Ultra 9 285H (6 performance, 8 efficient, 2
+    low-power cores) under load, Kokoro ran at 0.64-0.67x real time with the
+    default and 2.55-2.60x with 8 threads (2026-12-16, same text, three
+    interleaved rounds). Below real time, a reading runs out of audio at every
+    clip seam: the long pauses between bullets."""
+    n = cpus if cpus is not None else (os.cpu_count() or 2)
+    return max(1, n // 2)
 
 
 # How a piece ends: mid-paragraph, at a line break, or at a blank line.
@@ -196,9 +212,15 @@ class KokoroEngine:
             try:
                 # The import is inside: find_spec can succeed for a package
                 # whose import then fails (no onnxruntime wheel, numpy ABI).
+                import onnxruntime as rt
                 from kokoro_onnx import Kokoro
 
-                model = Kokoro(str(d / MODEL_FILE), str(d / VOICES_FILE))
+                opts = rt.SessionOptions()
+                opts.intra_op_num_threads = synth_threads()
+                # kokoro_onnx's own choice: CPU unless ONNX_PROVIDER names another
+                providers = [os.getenv("ONNX_PROVIDER") or "CPUExecutionProvider"]
+                session = rt.InferenceSession(str(d / MODEL_FILE), opts, providers=providers)
+                model = Kokoro.from_session(session, str(d / VOICES_FILE))
                 voices = sorted(model.get_voices())
             except Exception as e:  # broken install, corrupt download, …
                 raise KokoroError(f"kokoro failed to load: {e}") from e
