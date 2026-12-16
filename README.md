@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`24073cd`](https://github.com/yumima/hearth/commit/24073cd) kokoro: half the CPUs for one synthesis, not onnxruntime's one per CPU
 - [`bcf6ce2`](https://github.com/yumima/hearth/commit/bcf6ce2) speech: say names right, read a colon or a dash as a comma
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)

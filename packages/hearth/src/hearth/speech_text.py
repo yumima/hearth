@@ -110,9 +110,16 @@ _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augu
 # (each checked against its en-us and en-gb phonemes). espeak reads letters by
 # English rules: "Xi" Jinping came out "Zai", Li "Lie", Xiaomi "Zai-oh-mee",
 # BYD "Bide". Case-sensitive whole words; a phrase where the word alone is
-# English ("He", "Yi"). Not against a hyphen: "Li-ion" is lithium. Huang,
-# Nvidia, Tencent and the like are already right.
-_RESPELL = [(re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"), said) for name, said in [
+# English ("He", "Yi"). Huang, Nvidia, Tencent and the like are already right.
+#
+# A word is whole when no letter or digit touches it: a hyphen, a dash, a
+# slash or an apostrophe ends it, so "Trump-Xi", "Xi-led" and "Xi's" are all
+# Xi. (Not against a hyphen, the old rule, left "Trump-Xi" as "Trump-Zai".) A
+# hyphenated word that is NOT the name is an entry of its own, and the longer
+# entry wins: "Li-ion" is lithium. "Li" alone keeps the old guard against a
+# following hyphen: Li-Ion, Li-polymer, Li-S are battery chemistry.
+_RESPELL: dict[str, str] = dict([
+    ("Li-ion", "lithium-ion"), ("Li-Ion", "lithium-ion"),
     ("He Lifeng", "Huh Lee-fung"), ("Wang Yi", "Wahng Yee"),
     ("Xi", "Shee"), ("Li", "Lee"), ("Qiang", "Chee-ahng"), ("Lifeng", "Lee-fung"), ("Liu", "Lee-oh"),
     ("Wang", "Wahng"), ("Zhang", "Jahng"), ("Zhou", "Joe"), ("Zhao", "Jow"), ("Xu", "Shoo"),
@@ -124,7 +131,62 @@ _RESPELL = [(re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"), said) f
     ("Ueda", "Oo-eh-dah"), ("Takaichi", "Tah-kah-ee-chee"), ("Nikkei", "Nee-kay"),
     ("Lagarde", "La-gard"), ("Macron", "Mah-krohn"), ("Bessent", "Bessint"), ("Bezos", "Bay-zohs"),
     ("Amodei", "Ah-mo-day"),
-]]
+])
+
+# A built-in entry that must not match when this follows it.
+_GUARD = {"Li": r"(?!-[^\W_])"}
+
+# The owner's own entries, read from <hearth data>/pronunciations.txt — one
+# "Word = how it is said" per line; '#' at a line's start or after a space
+# begins a comment ("C# = see sharp" is an entry) — so a name can be fixed at
+# once, without a release. Re-read when the file changes; an entry there
+# overrides the built-in one for the same word.
+PRONUNCIATIONS_FILE = "pronunciations.txt"
+_RE_COMMENT = re.compile(r"(?:^|\s)#.*")
+_lexicon: tuple[object, dict[str, str], re.Pattern | None] = (None, {}, None)
+
+
+def pronunciations_path():
+    from hearth.paths import data_dir
+
+    return data_dir() / PRONUNCIATIONS_FILE
+
+
+def user_pronunciations(path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()  # Notepad writes a BOM
+    except (OSError, UnicodeDecodeError):
+        return out
+    for line in lines:
+        line = _RE_COMMENT.sub("", line)
+        word, eq, said = line.partition("=")
+        if eq and word.strip() and said.strip():
+            out[word.strip()] = said.strip()
+    return out
+
+
+def _respellings() -> tuple[dict[str, str], re.Pattern | None]:
+    """The table and its matcher, as one snapshot: normalize runs on more than
+    one thread (Piper on the event loop, Kokoro in its worker)."""
+    global _lexicon
+    path = pronunciations_path()
+    try:
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    lex = _lexicon
+    if lex[0] != stamp or lex[2] is None:
+        user = user_pronunciations(path) if stamp else {}
+        table = {**_RESPELL, **user}
+        # one pass, longest first: "Li-ion" before "Li", "He Lifeng" before
+        # "Lifeng"; a respelling is never matched again
+        words = sorted(table, key=len, reverse=True)
+        alts = "|".join(re.escape(w) + ("" if w in user else _GUARD.get(w, "")) for w in words)
+        rx = re.compile(r"(?<![^\W_])(?:" + alts + r")(?![^\W_])") if words else None
+        lex = _lexicon = (stamp, table, rx)
+    return lex[1], lex[2]
 
 # A colon inside a line ("Overall read: Mixed") or a dash between words
 # ("Mixed — equities", "Trump - who") is read as a comma. espeak gives a colon
@@ -159,9 +221,8 @@ def smooth_punctuation(text: str) -> str:
 
 
 def respell(text: str) -> str:
-    for rx, said in _RESPELL:
-        text = rx.sub(said, text)
-    return text
+    table, rx = _respellings()
+    return rx.sub(lambda m: table[m.group(0)], text) if rx else text
 
 
 _ABBREV = [
