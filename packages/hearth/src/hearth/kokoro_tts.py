@@ -52,7 +52,9 @@ class KokoroError(Exception):
     pass
 
 
-_SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+")
+# Not ':' — a colon inside a line is read as a comma (speech_text), and a
+# piece synthesised on its own ends on a falling, sentence-final pitch.
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
 
 # Pause after a piece, by how it ends — Kokoro is synthesised a piece at a
 # time and the pieces used to be butted together with no gap at all, which is

@@ -142,6 +142,13 @@ def test_route_keeps_a_chunks_trailing_break(monkeypatch):
     assert seen == ["Fed holds rates.\n\n", "Defense.\n", "Brent rose."]
 
 
+def test_a_colon_does_not_split_a_piece():
+    # a piece synthesised alone ends on a sentence-final pitch: "Overall read."
+    # (a short label merges with what follows anyway: the case is a long lead-in)
+    text = "word " * 40 + "as follows: " + "x " * 20 + "end."
+    assert kokoro_tts.split_sentences(text) == [" ".join(text.split())]
+
+
 def test_split_pieces_never_merges_across_a_line_break():
     # "DEFENSE" ran into its first bullet when lines were flattened: a line is
     # its own piece however short, and a blank line marks a section.

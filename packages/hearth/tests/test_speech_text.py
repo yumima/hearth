@@ -3,7 +3,7 @@ espeak (Kokoro's phonemizer) reads a decimal point as a pause and splits a
 number at its thousands comma — "130,000" came out as "one hundred thirty,
 zero zero zero"."""
 
-from hearth.speech_text import int_words, normalize, number_words, year_words
+from hearth.speech_text import int_words, normalize, number_words, respell, smooth_punctuation, year_words
 
 
 def test_thousands_are_one_number():
@@ -61,3 +61,57 @@ def test_words():
     assert year_words(2005) == "two thousand five"
     assert year_words(1905) == "nineteen oh five"
     assert year_words(2000) == "two thousand"
+
+
+def test_names_respelled_as_said():
+    # espeak read "Xi" Jinping as "Zai", Li as "Lie", BYD as "Bide"
+    assert normalize("Xi Jinping met Li Qiang") == "Shee Jinping met Lee Chee-ahng"
+    assert normalize("Xi's talks") == "Shee's talks"
+    assert normalize("BYD and CATL rose") == "B Y D and See Eh Tee El rose"
+    assert respell("He Lifeng and Wang Yi") == "Huh Lee-fung and Wahng Yee"
+    # whole words, case as written: an English word or a numeral is untouched
+    assert respell("He said XI is eleven; Lithium, Wangs, Xian") == "He said XI is eleven; Lithium, Wangs, Xian"
+
+
+def test_names_respelled_are_phonemized_as_intended():
+    # the respellings are only as good as what espeak makes of them
+    tok = __import__("pytest").importorskip("kokoro_onnx.tokenizer").Tokenizer()
+    for lang in ("en-us", "en-gb"):
+        assert tok.phonemize(respell("Xi"), lang=lang) == "ʃˈiː"
+        assert tok.phonemize(respell("Li"), lang=lang) == "lˈiː"
+        assert tok.phonemize(respell("CATL"), lang=lang) == "sˈiː ˈeɪ tˈiː ˌɛl"
+        assert "ˈaɪ" not in tok.phonemize(respell("Xiaomi Qiang Liu Xiamen"), lang=lang)
+
+
+def test_label_colon_and_dashes_read_as_commas():
+    # "Overall read:" was read as its own sentence: falling pitch, long stop
+    assert normalize("Overall read: Mixed — equities rose") == "Overall read, Mixed, equities rose"
+    assert smooth_punctuation("Trump - who disputed it -- said") == "Trump, who disputed it, said"
+    assert smooth_punctuation("Putin—who disputed") == "Putin, who disputed"
+    assert smooth_punctuation("Mixed, — rates") == "Mixed, rates"
+    # kept: a colon ending the line, a time, a hyphenated word, a number range
+    assert normalize("Top stories:") == "Top stories:"
+    assert smooth_punctuation("at 10:30, one-on-one, 2–3") == "at 10:30, one-on-one, 2–3"
+    assert normalize("up 2–3%") == "up two to three percent"
+    # after a bracket or a quote too
+    assert normalize("Apple (AAPL): shares rose") == "Apple (AAPL), shares rose"
+    assert normalize('"Fed": rates') == '"Fed", rates'
+    # a bullet's dash at the start of a line is not between anything (Piper
+    # normalizes the whole text, indents included)
+    assert normalize("Notes:\n  - first item\n  - second") == "Notes:\n - first item\n - second"
+
+
+def test_a_spaced_range_keeps_its_to():
+    # the dash rule would make "2023 – 2024" two items
+    assert normalize("rose 2023 – 2024") == "rose twenty twenty-three to twenty twenty-four"
+    assert normalize("$5 - $6 range") == "five dollars to six dollars range"
+    assert normalize("10 – 12 seats") == "ten to twelve seats"
+    assert normalize("Monday - Friday") == "Monday to Friday"
+    # left as they were: a fiscal span, a form name, an unspaced pair
+    assert normalize("the 10-K") == "the ten-K"
+    assert normalize("pages 3-4") == "pages three-four"
+
+
+def test_respelling_skips_hyphenated_words():
+    assert normalize("Li-ion batteries") == "Li-ion batteries"
+    assert normalize("Xi-led talks") == "Xi-led talks"
