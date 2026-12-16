@@ -81,6 +81,36 @@ def test_names_respelled_are_phonemized_as_intended():
         assert tok.phonemize(respell("Li"), lang=lang) == "lˈiː"
         assert tok.phonemize(respell("CATL"), lang=lang) == "sˈiː ˈeɪ tˈiː ˌɛl"
         assert "ˈaɪ" not in tok.phonemize(respell("Xiaomi Qiang Liu Xiamen"), lang=lang)
+        # joined by a hyphen it came out "Trump-Zai"
+        assert "ʃˈiː" in tok.phonemize(normalize("the Trump-Xi summit"), lang=lang)
+
+
+def test_a_hyphen_or_dash_ends_the_name():
+    assert respell("Trump-Xi talks, a Xi-led push, Biden/Xi, Trump–Xi") == \
+        "Trump-Shee talks, a Shee-led push, Biden/Shee, Trump–Shee"
+    # a hyphenated word that is not the name is its own entry, and wins
+    assert respell("Li-ion cells; Li said") == "lithium-ion cells; Lee said"
+    assert respell("Li-Ion, Li-ions, Li-polymer, Li-S cells") == "lithium-ion, Li-ions, Li-polymer, Li-S cells"
+    # one pass: a respelling is not respelled again ("Lee-fung" holds no name)
+    assert respell("He Lifeng") == "Huh Lee-fung"
+
+
+def test_owner_pronunciations_file(tmp_path):
+    from hearth import speech_text
+
+    f = speech_text.pronunciations_path()  # conftest: a fresh folder per test
+    assert respell("Ma Huateng and Xi") == "Ma Huateng and Shee"
+    f.write_text("# names the voice gets wrong\nHuateng = Hwah-tung\nXi = See  # override\nbroken line\n= x\n",
+                 encoding="utf-8")
+    assert respell("Ma Huateng and Trump-Xi") == "Ma Hwah-tung and Trump-See"
+    # read again when it changes, and gone when it is
+    f.write_text("Huateng = Hwah-tung-tung\n", encoding="utf-8")
+    assert respell("Huateng, Xi") == "Hwah-tung-tung, Shee"
+    # Notepad's byte-order mark; '#' inside a word is not a comment
+    f.write_text("\ufeffHuateng = Hwah\nC# = see sharp # a language\n", encoding="utf-8")
+    assert respell("Huateng in C#") == "Hwah in see sharp"
+    f.unlink()
+    assert respell("Huateng, Xi") == "Huateng, Shee"
 
 
 def test_label_colon_and_dashes_read_as_commas():
@@ -112,6 +142,7 @@ def test_a_spaced_range_keeps_its_to():
     assert normalize("pages 3-4") == "pages three-four"
 
 
-def test_respelling_skips_hyphenated_words():
-    assert normalize("Li-ion batteries") == "Li-ion batteries"
-    assert normalize("Xi-led talks") == "Xi-led talks"
+def test_hyphenated_words_respelled_as_said():
+    # "Xi-led" is led by Xi; "Li-ion" is lithium, not the name
+    assert normalize("Li-ion batteries") == "lithium-ion batteries"
+    assert normalize("Xi-led talks") == "Shee-led talks"
