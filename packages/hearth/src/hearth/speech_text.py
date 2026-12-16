@@ -106,6 +106,64 @@ _RE_ISO_DATE = re.compile(r"\b(?P<y>(?:19|20)\d{2})-(?P<m>0[1-9]|1[0-2])-(?P<d>0
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
            "November", "December"]
 
+# Names espeak says wrong, respelled the way the phonemizer then says right
+# (each checked against its en-us and en-gb phonemes). espeak reads letters by
+# English rules: "Xi" Jinping came out "Zai", Li "Lie", Xiaomi "Zai-oh-mee",
+# BYD "Bide". Case-sensitive whole words; a phrase where the word alone is
+# English ("He", "Yi"). Not against a hyphen: "Li-ion" is lithium. Huang,
+# Nvidia, Tencent and the like are already right.
+_RESPELL = [(re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"), said) for name, said in [
+    ("He Lifeng", "Huh Lee-fung"), ("Wang Yi", "Wahng Yee"),
+    ("Xi", "Shee"), ("Li", "Lee"), ("Qiang", "Chee-ahng"), ("Lifeng", "Lee-fung"), ("Liu", "Lee-oh"),
+    ("Wang", "Wahng"), ("Zhang", "Jahng"), ("Zhou", "Joe"), ("Zhao", "Jow"), ("Xu", "Shoo"),
+    ("Xinhua", "Shin-wah"), ("Xinjiang", "Shin-jee-ahng"), ("Xiamen", "Shee-ah-men"),
+    ("Shenzhen", "Shen-jen"), ("Hangzhou", "Hahng-joe"), ("Hang Seng", "Hahng Seng"),
+    ("Huawei", "Wah-way"), ("Xiaomi", "Shao-mee"), ("Baidu", "Bye-doo"), ("Meituan", "May-twahn"),
+    ("Pinduoduo", "Pin-dwo-dwo"), ("Geely", "Jee-lee"), ("Moutai", "Mao-tie"),
+    ("BYD", "B Y D"), ("CATL", "See Eh Tee El"),
+    ("Ueda", "Oo-eh-dah"), ("Takaichi", "Tah-kah-ee-chee"), ("Nikkei", "Nee-kay"),
+    ("Lagarde", "La-gard"), ("Macron", "Mah-krohn"), ("Bessent", "Bessint"), ("Bezos", "Bay-zohs"),
+    ("Amodei", "Ah-mo-day"),
+]]
+
+# A colon inside a line ("Overall read: Mixed") or a dash between words
+# ("Mixed — equities", "Trump - who") is read as a comma. espeak gives a colon
+# a sentence's falling pitch and a long stop, so a label read as its own
+# sentence: "Overall read." (pause) "Mixed". A colon ending its line, a time
+# (10:30) and a hyphen in a word (one-on-one) are left alone; a range keeps
+# its "to" ("2023 – 2024", "$5 - $6", "Monday - Friday"); a bullet's dash at
+# the start of a line is not between anything.
+_RE_COLON = re.compile(r"(?<=[^\W\d_]|[)\]\"'’”]):[ \t]+(?=\S)")
+_RE_DASH = re.compile(r"(?<=\S)[ \t]+(?:—|–|--?)[ \t]+(?=\S)|(?<=[^\W\d_])—(?=[^\W\d_])")
+_DAYS = r"(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day"
+_RE_RANGE = re.compile(r"(?P<a>[$£€¥]?\d[\d,.]*%?|" + _DAYS + r")[ \t]*(?:–|—|-)[ \t]*"
+                       r"(?P<b>[$£€¥]?\d[\d,.]*|" + _DAYS + r")(?![\w-])")
+
+
+def ranges(text: str) -> str:
+    """"2023 – 2024", "$5 - $6", "Monday - Friday" → "… to …", before the
+    numbers become words and before a spaced dash is read as a comma. Only
+    with spaces or across days: "2025-26" and "10-K" are not touched, and an
+    unspaced numeric range ("2–3%") is the number rules' own."""
+    def to(m):
+        if "–" not in m.group(0) and not re.search(r"\s", m.group(0)) and not re.match(_DAYS, m["a"]):
+            return m.group(0)
+        return f"{m['a']} to {m['b']}"
+    return _RE_RANGE.sub(to, text)
+
+
+def smooth_punctuation(text: str) -> str:
+    t = _RE_COLON.sub(", ", text)
+    t = _RE_DASH.sub(", ", t)
+    return re.sub(r",(?:\s*,)+", ",", t)
+
+
+def respell(text: str) -> str:
+    for rx, said in _RESPELL:
+        text = rx.sub(said, text)
+    return text
+
+
 _ABBREV = [
     (re.compile(r"\bYoY\b", re.I), "year on year"),
     (re.compile(r"\bQoQ\b", re.I), "quarter on quarter"),
@@ -146,7 +204,7 @@ def _ordinal(n: int, british: bool) -> str:
 
 def normalize(text: str, british: bool = False) -> str:
     """Speakable text. Order matters: money and percentages before bare numbers."""
-    t = text
+    t = ranges(respell(text))
 
     def iso_date(m):
         day, month, year = _ordinal(int(m["d"]), british), _MONTHS[int(m["m"]) - 1], year_words(int(m["y"]), british)
@@ -194,4 +252,6 @@ def normalize(text: str, british: bool = False) -> str:
                                   if int(m["m"]) else " o'clock"), t)
     t = _RE_SIGNED.sub(lambda m: ("plus " if m["sign"] == "+" else "minus ") + number_words(m["num"], british), t)
     t = _RE_NUM.sub(lambda m: number_words(m["num"], british), t)
+    # last: a number range ("2–3%") has become words by now
+    t = smooth_punctuation(t)
     return re.sub(r"[ \t]{2,}", " ", t)
