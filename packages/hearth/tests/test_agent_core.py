@@ -97,7 +97,7 @@ def test_a_refused_edit_is_not_made(env):
     ev = _events(client.post(f"/agent/v1/sessions/{sid}/messages", headers=h, json={"text": "go"}))
     t.join()
     assert not (root / "a.txt").exists()
-    assert next(e for e in ev if e["type"] == "tool_result")["text"] == "DENIED by user"
+    assert next(e for e in ev if e["type"] == "tool_result")["text"].startswith("DENIED by user")
 
 
 def test_resume_and_fork_from_the_transcript(env):

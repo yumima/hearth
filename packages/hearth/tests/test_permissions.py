@@ -45,6 +45,11 @@ def test_rules_match(rule, action, target, hit):
     ("cat .*/x", False), ("cat '[.][.]/x'", True), ("diff --from-file=/etc/passwd x", False),
     ("grep -f/etc/x y", False), ("git branch --unset-upstream", False), ("git diff --ext-diff", False),
     ("git log --textconv", False), ("head -n 5 a", True), ("tail -20 a", True), ("grep -A3 foo a", True),
+    # plain pipes of read-only commands, and operators only when quoted (as Claude Code allows)
+    ('grep -n "voice\\|kokoro" src/a.py | head -50', True), ("git log --oneline | head -5", True),
+    ("grep -c x a | wc -l", True), ("grep 'a;b|c>d' a", True), ("cat a | sh", False), ("cat a || rm a", False),
+    ("cat a && rm a", False), ("cat a | head > out", False), ("cat a |", False), ('grep "$(id)" a', False),
+    ("grep `id` a", False), ("cat a | cat ../secret", False), ("cat a &", False), ("ls\nrm x", False),
 ])
 def test_read_only_commands(tmp_path, cmd, ok):
     assert permissions.read_only(cmd, tmp_path) is ok
