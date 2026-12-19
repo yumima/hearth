@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`a6e9897`](https://github.com/yumima/hearth/commit/a6e9897) client: a click on the icon always answers; a busy port is named at once
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 

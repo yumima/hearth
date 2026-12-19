@@ -189,24 +189,29 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def _bind(host: str, extra: list[str], port: int) -> list:
     """Bind host:port (and each extra address) now; raise OSError naming the
-    address, and the program holding the port when that is knowable."""
+    address, and the program holding the port when that is knowable. A name
+    ("localhost") is every address it stands for, as uvicorn bound it."""
     import errno
     import socket
     sockets = []
     try:
         for a in [host, *extra]:
-            s = socket.socket(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM)
-            sockets.append(s)
-            if os.name != "nt":  # (on Windows SO_REUSEADDR would let us take a port in use)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind((a, port))
-            except OSError as e:
-                if e.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-                    raise OSError(e.errno, f"port {port} on {a} is already in use{_port_holder(port)}: "
-                                  f"stop that, or give hearth another `port` "
-                                  f"(hearth client config edit)") from e
-                raise OSError(e.errno, f"can't listen on {a}:{port}: {e.strerror or e}") from e
+            infos = socket.getaddrinfo(a, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+            for fam, addr in dict.fromkeys((i[0], i[4]) for i in infos):
+                s = socket.socket(fam, socket.SOCK_STREAM)
+                sockets.append(s)
+                if os.name != "nt":  # (on Windows SO_REUSEADDR would let us take a port in use)
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if fam == socket.AF_INET6:  # (so ::1 and 127.0.0.1 don't collide)
+                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                try:
+                    s.bind(addr)
+                except OSError as e:
+                    if e.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+                        raise OSError(e.errno, f"port {port} on {a} is already in use{_port_holder(port)}: "
+                                      f"stop that, or give hearth another `port` "
+                                      f"(hearth client config edit)") from e
+                    raise OSError(e.errno, f"can't listen on {a}:{port}: {e.strerror or e}") from e
     except OSError:
         for s in sockets:
             s.close()
@@ -251,9 +256,11 @@ def _ensure_server(cfg: cfgmod.Config) -> str | None:
             detached = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
         else:
             detached = {"start_new_session": True}
+        # Unbuffered, so the log is in the order things happened and its last
+        # line is the reason a failed start gives.
         proc = subprocess.Popen([sys.executable, "-m", "hearth_client", "serve"], **detached,
                                 stdin=subprocess.DEVNULL, stdout=log or subprocess.DEVNULL,
-                                stderr=subprocess.STDOUT)
+                                stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
     finally:
         if log is not None:
             log.close()  # child inherited the fd; parent doesn't need its copy
@@ -263,7 +270,9 @@ def _ensure_server(cfg: cfgmod.Config) -> str | None:
     while time.monotonic() < deadline:
         if _server_up(cfg):
             return None
-        if proc.poll() is not None:
+        # Ours has exited: it failed, unless another hearth server (a second click,
+        # a restart) holds the port and is still starting — then wait for that one.
+        if proc.poll() is not None and _read_pid() is None:
             return _last_line(lp, start) or f"the client's server stopped (exit {proc.returncode})"
         time.sleep(0.2)
     return f"the client's server didn't answer on {cfg.host}:{cfg.port} within 45 s"
