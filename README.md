@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`1c49b79`](https://github.com/yumima/hearth/commit/1c49b79) client: review fixes — long tools and transcripts aren't cut short; a turn says when its tools are still starting
 - [`b45d52a`](https://github.com/yumima/hearth/commit/b45d52a) window: a failed turn gives the message back with the reason and Retry; nothing fails quietly
 - [`c17b7e7`](https://github.com/yumima/hearth/commit/c17b7e7) window: numbered lists keep counting across blank lines; h4–h6, rules and strikethrough
 - [`19eab58`](https://github.com/yumima/hearth/commit/19eab58) client: a settings file it can't read is said, and never saved over; the CLI's changes stay
