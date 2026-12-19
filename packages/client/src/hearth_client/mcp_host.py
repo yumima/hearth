@@ -32,7 +32,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 _CONNECT_TIMEOUT = 20.0  # per-server cap on connect+initialize+list_tools
-_CALL_TIMEOUT = 300.0    # one tool call: a hung server must not hang the turn
+# One tool call's limit is its server's `call_timeout` (config.yaml): a hung server must not hang the turn.
 
 
 # ── pins (5.8): each server's tools as first seen; a changed one asks until accepted ──
@@ -82,6 +82,7 @@ class ServerConfig:
     auto_approve: list[str] = field(default_factory=list)   # globs over tool names
     deny: list[str] = field(default_factory=list)           # globs: never run, never asked (4.9)
     ask: list[str] = field(default_factory=list)            # globs: always asked, whatever else matches
+    call_timeout: float = 600.0  # s for one tool call; a tool that indexes a big folder may need more
 
 
 def exact(name: str) -> str:
@@ -267,13 +268,15 @@ class MCPHost:
             why = self.errors.get(t.server)
             return {"ok": False, "server": t.server, "tool": t.name,
                     "content": f"server '{t.server}' is not connected" + (f" ({why})" if why else "")}
+        limit = float(getattr(self._servers.get(t.server), "call_timeout", 600.0) or 600.0)
         try:
-            result = await asyncio.wait_for(session.call_tool(t.name, arguments or {}), timeout=_CALL_TIMEOUT)
+            result = await asyncio.wait_for(session.call_tool(t.name, arguments or {}), timeout=limit)
             return {"ok": not result.isError, "server": t.server, "tool": t.name,
                     "content": _result_text(result)}
         except asyncio.TimeoutError:
             return {"ok": False, "server": t.server, "tool": t.name,
-                    "content": f"tool error: '{t.name}' on server '{t.server}' did not answer within {_CALL_TIMEOUT:.0f} s"}
+                    "content": f"tool error: '{t.name}' on server '{t.server}' did not answer within {limit:.0f} s "
+                               f"(raise `call_timeout` for '{t.server}' in config.yaml if it needs longer)"}
         except Exception as e:
             if _gone(e):  # the server has ended: said in Settings, not "tool error" on every call
                 self._sessions.pop(t.server, None)

@@ -636,6 +636,7 @@
     </div>
     <footer>
       <div class="ebanner hidden" id="engineBanner"></div>
+      <div class="ebanner hidden" id="healthBanner"></div>
       <div class="composer" id="composer">
         <div id="palette" class="palette hidden"></div>
         <div id="attachBar" class="attachbar hidden"></div>
@@ -3511,17 +3512,18 @@ function voiceWarm(){
     .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`); await r.arrayBuffer(); voiceOk("tts"); })
     .catch(e => { if (voice.on) voiceError(`Voice output unavailable: ${e.message || e} — replies are shown as text.`, "tts"); });
 }
-// No audio from the mic for 2 s (a suspended audio context, a stalled device):
-// wake the context once; still nothing → say so and stop.
+// No audio from the mic for 3 s (a suspended audio context, a stalled device, a
+// headset switching profile): wake the context, up to 3 times; still nothing
+// after ~12 s → say so and stop.
 function voiceWatch(){
   clearInterval(voice.watch);
-  let woke = false;
+  let woke = 0;
   VE.lastChunk = performance.now();
   voice.watch = setInterval(() => {
     if (!voice.on) { clearInterval(voice.watch); return; }
-    if (performance.now() - VE.lastChunk < 2000) { woke = false; return; }
-    if (!woke && VE.ctx) { woke = true; VE.lastChunk = performance.now(); VE.ctx.resume().catch(() => {}); return; }
-    voiceMicLost("no sound has come from the microphone for 2 seconds");
+    if (performance.now() - VE.lastChunk < 3000) { woke = 0; return; }
+    if (woke < 3 && VE.ctx) { woke++; VE.lastChunk = performance.now(); VE.ctx.resume().catch(() => {}); return; }
+    voiceMicLost("no sound has come from the microphone for about 12 seconds");
   }, 500);
 }
 async function startVoice(){
@@ -4219,6 +4221,8 @@ async function renderSettings(){
     try {
       const [s, t] = await Promise.all([fetch("/api/servers").then(r => r.json()), fetch("/api/tools").then(r => r.json())]);
       let html = `<p class="muted">MCP servers give the model tools. Each tool runs on its own (Allow), asks you each time in the chat (Ask), or never runs (Never). Tools that change things always ask once a chat has read web pages or tool output.</p>`;
+      if (s.error) html += `<p>⚠ ${escapeHtml(s.error)}</p>`;
+      if (s.starting) html += `<p class="muted">The tool servers are still starting; their tools appear here when they're ready.</p>`;
       html += (s.servers || []).length ? s.servers.map(x => `<div class="setrow"><div class="lbl"><div class="t">${escapeHtml(x.name)}</div><div class="s">${escapeHtml(x.command)} ${escapeHtml((x.args || []).join(" "))}${(s.errors || {})[x.name] ? ` · ⚠ ${escapeHtml(s.errors[x.name])}` : ""}</div></div><button class="sw${x.enabled ? " on" : ""}" role="switch" aria-checked="${x.enabled}" data-s="${escapeHtml(x.name)}" data-on="${x.enabled}" aria-label="${escapeHtml(x.name)}"></button></div>`).join("")
         : `<div class="muted">No MCP servers configured — add them in config.yaml (<code>hearth client config edit</code>).</div>`;
       const pol = (x) => `<select class="polsel" data-tool="${escapeHtml(x.name)}" aria-label="${escapeHtml(x.name)}: when it runs">` +
@@ -4378,6 +4382,20 @@ function watchStatus(){
   };
 }
 loadConfig().then(() => { refreshStatus(); watchStatus(); });
+// What the window's server found wrong with itself (an unreadable settings file,
+// backups failing), said where it is seen, not only in its log.
+async function checkHealth(){
+  let msg = "";
+  try {
+    const h = await (await fetch("/api/health", { cache: "no-store" })).json();
+    if (h.config_error) msg = `Your settings file couldn't be read, so the defaults are in use and nothing will be saved until it's fixed: ${h.config_error}`;
+    else if (h.backup_error) msg = `Backups are failing: ${h.backup_error}`;
+  } catch { return; }  // (the window server being down is engineBanner's)
+  const b = $("healthBanner"), was = b.textContent;
+  b.textContent = msg; b.classList.toggle("hidden", !msg);
+  if (msg && msg !== was) announce(msg);
+}
+checkHealth(); setInterval(checkHealth, 60000);
 refreshRecents(); refreshDue();
 </script>
 </body>

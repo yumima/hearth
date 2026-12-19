@@ -143,6 +143,13 @@ def test_this_versions_server_is_reused(monkeypatch):
     assert cli._ensure_server(_cfg()) is None
 
 
+def test_a_newer_server_is_kept(monkeypatch):
+    monkeypatch.setattr(cli, "_server_version", lambda cfg, timeout=0.5: "99.0.0")
+    monkeypatch.setattr(cli, "cmd_stop", lambda a: pytest.fail("a newer server was replaced by an older one"))
+    assert cli._ensure_server(_cfg()) is None
+    assert cli._newer("0.4.10", "0.4.9") and not cli._newer("0.4.0", "0.4.1")
+
+
 def test_an_old_server_that_will_not_stop_is_named(monkeypatch):
     monkeypatch.setattr(cli, "_server_version", lambda cfg, timeout=0.5: "0.0.1")
     monkeypatch.setattr(cli, "cmd_stop", lambda a: 1)
@@ -215,10 +222,23 @@ def _host_with(session) -> mcp_host.MCPHost:
     return h
 
 
-async def test_a_hung_tool_times_out(monkeypatch):
-    monkeypatch.setattr(mcp_host, "_CALL_TIMEOUT", 0.1)
-    res = await _host_with(_Session()).call("s__t", {})
-    assert res["ok"] is False and "did not answer within" in res["content"]
+async def test_a_hung_tool_times_out_at_its_servers_limit():
+    h = _host_with(_Session())
+    h._servers["s"] = mcp_host.ServerConfig(command="x", call_timeout=0.1)
+    res = await h.call("s__t", {})
+    assert res["ok"] is False and "did not answer within" in res["content"] and "call_timeout" in res["content"]
+
+
+def test_a_servers_call_timeout_is_kept_in_the_settings_file(tmp_path, monkeypatch):
+    from hearth_client import config as cfgmod
+    p = tmp_path / "config.yaml"
+    p.write_text("mcp_servers:\n  rag:\n    command: x\n    call_timeout: 1800\n  web:\n    command: y\n")
+    monkeypatch.setattr(cfgmod, "config_path", lambda: p)
+    cfg = cfgmod.load()
+    assert cfg.mcp_servers["rag"].call_timeout == 1800 and cfg.mcp_servers["web"].call_timeout == 600
+    cfgmod.save(cfg)
+    text = p.read_text()
+    assert "call_timeout: 1800" in text and text.count("call_timeout") == 1
 
 
 async def test_a_dead_server_is_said_in_its_errors():

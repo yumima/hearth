@@ -216,6 +216,7 @@ def _parse(cfg: Config, data: dict) -> Config:
                 auto_approve=_globs(v.get("auto_approve")),
                 deny=_globs(v.get("deny")),
                 ask=_globs(v.get("ask")),
+                **({"call_timeout": float(v["call_timeout"])} if v.get("call_timeout") else {}),
             )
         _upgrade_seeds(out)
         cfg.mcp_servers = out
@@ -316,7 +317,8 @@ def save(cfg: Config) -> Path:
             n: {"command": s.command, "args": s.args, "env": s.env,
                 "enabled": s.enabled, "auto_approve": s.auto_approve,
                 **({"deny": s.deny} if getattr(s, "deny", None) else {}),
-                **({"ask": s.ask} if getattr(s, "ask", None) else {})}
+                **({"ask": s.ask} if getattr(s, "ask", None) else {}),
+                **({"call_timeout": s.call_timeout} if getattr(s, "call_timeout", 600.0) != 600.0 else {})}
             for n, s in cfg.mcp_servers.items()
         }
     # may hold provider API keys → owner-only, from the first byte (mkstemp: 0600);
