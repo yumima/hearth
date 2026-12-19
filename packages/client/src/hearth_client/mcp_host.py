@@ -32,6 +32,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 _CONNECT_TIMEOUT = 20.0  # per-server cap on connect+initialize+list_tools
+_CALL_TIMEOUT = 300.0    # one tool call: a hung server must not hang the turn
 
 
 # ── pins (5.8): each server's tools as first seen; a changed one asks until accepted ──
@@ -263,14 +264,32 @@ class MCPHost:
                                 f"Add it to that server's auto_approve list to allow it.")}
         session = self._sessions.get(t.server)
         if session is None:
+            why = self.errors.get(t.server)
             return {"ok": False, "server": t.server, "tool": t.name,
-                    "content": f"server '{t.server}' is not connected"}
+                    "content": f"server '{t.server}' is not connected" + (f" ({why})" if why else "")}
         try:
-            result = await session.call_tool(t.name, arguments or {})
+            result = await asyncio.wait_for(session.call_tool(t.name, arguments or {}), timeout=_CALL_TIMEOUT)
             return {"ok": not result.isError, "server": t.server, "tool": t.name,
                     "content": _result_text(result)}
+        except asyncio.TimeoutError:
+            return {"ok": False, "server": t.server, "tool": t.name,
+                    "content": f"tool error: '{t.name}' on server '{t.server}' did not answer within {_CALL_TIMEOUT:.0f} s"}
         except Exception as e:
-            return {"ok": False, "server": t.server, "tool": t.name, "content": f"tool error: {e}"}
+            if _gone(e):  # the server has ended: said in Settings, not "tool error" on every call
+                self._sessions.pop(t.server, None)
+                self.errors[t.server] = f"stopped: {str(e) or type(e).__name__} (switch it off and on to start it again)"
+            return {"ok": False, "server": t.server, "tool": t.name, "content": f"tool error: {str(e) or type(e).__name__}"}
+
+
+def _gone(e: BaseException) -> bool:
+    """Is this the server's connection ending (the process died), not a tool's own failure?"""
+    import anyio
+    from mcp.shared.exceptions import McpError
+    from mcp.types import CONNECTION_CLOSED
+    if isinstance(e, McpError):
+        return getattr(e.error, "code", None) == CONNECTION_CLOSED
+    return isinstance(e, (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream,
+                          BrokenPipeError, ConnectionError))
 
 
 def _result_text(result) -> str:

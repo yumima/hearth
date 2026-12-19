@@ -59,7 +59,7 @@ def test_a_turn_streams_through(monkeypatch, tmp_path):
     assert [e["type"] for e in events] == ["text", "done"]
 
 
-@pytest.mark.parametrize("path", ["../admin/shutdown", "sessions/0123456789abcdef/fork", "sessions/zz",
+@pytest.mark.parametrize("path", ["../admin/shutdown", "sessions/0123456789abcdef/jobs", "sessions/zz",
                                   "approvals/../../x", "jobs"])
 def test_only_the_pages_paths(monkeypatch, tmp_path, path):
     c, seen = _client(monkeypatch, tmp_path)
@@ -70,12 +70,23 @@ def test_only_the_pages_paths(monkeypatch, tmp_path, path):
 def test_approvals_mode_and_undo_go_through(monkeypatch, tmp_path):
     c, seen = _client(monkeypatch, tmp_path)
     for path in ("approvals/0123456789ab", "sessions/0123456789abcdef/settings", "sessions/0123456789abcdef/undo",
-                 "sessions/0123456789abcdef/interrupt", "sessions/0123456789abcdef/compact"):
+                 "sessions/0123456789abcdef/interrupt", "sessions/0123456789abcdef/compact",
+                 "sessions/0123456789abcdef/fork"):
         assert c.post(f"/api/agent/{path}", json={"answer": "y"}).status_code == 200
     assert [r.url.path for r in seen] == ["/agent/v1/approvals/0123456789ab", "/agent/v1/sessions/0123456789abcdef/settings",
                                           "/agent/v1/sessions/0123456789abcdef/undo",
                                           "/agent/v1/sessions/0123456789abcdef/interrupt",
-                                          "/agent/v1/sessions/0123456789abcdef/compact"]
+                                          "/agent/v1/sessions/0123456789abcdef/compact",
+                                          "/agent/v1/sessions/0123456789abcdef/fork"]
+
+
+def test_a_session_is_deleted_but_not_all_of_them(monkeypatch, tmp_path):
+    c, seen = _client(monkeypatch, tmp_path)
+    assert c.delete("/api/agent/sessions/0123456789abcdef").status_code == 200
+    assert [(r.method, r.url.path) for r in seen] == [("DELETE", "/agent/v1/sessions/0123456789abcdef")]
+    assert c.delete("/api/agent/sessions").status_code == 405
+    assert c.delete("/api/agent/sessions/0123456789abcdef/undo").status_code == 405
+    assert len(seen) == 1
 
 
 def test_not_for_a_backend_other_than_the_local_engine(monkeypatch, tmp_path):

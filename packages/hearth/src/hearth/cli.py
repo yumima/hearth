@@ -121,6 +121,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     # -P: the folder it runs in is no place to import from.
     ok, message = background.start(cfg, [sys.executable, "-P", "-m", "hearth", "serve", *extra], service)
     print(f"[hearth] {message}", file=sys.stdout if ok else sys.stderr)
+    if not ok:
+        args.why = message  # (for the window's launcher, which may have no terminal to show it)
     return 0 if ok else 1
 
 
@@ -2352,7 +2354,9 @@ def cmd_client(args: argparse.Namespace) -> int:
     if rest[:1] not in (["install"], ["uninstall"]):
         # A chat window without an engine is of no use; the other commands do not need one.
         start = build_parser().parse_args(["start"])
-        return client.open_window((lambda: cmd_start(start)) if rest in ([], ["open"]) else None, rest)
+        def engine() -> str | None:  # None once it is up, else why not
+            return None if cmd_start(start) == 0 else (getattr(start, "why", "") or "it did not start")
+        return client.open_window(engine if rest in ([], ["open"]) else None, rest)
     p = argparse.ArgumentParser(prog=f"hearth client {rest[0]}")
     if rest[0] == "install":
         p.description = "Build the chat window, if it is not as it should be, and add it to the app menu."

@@ -62,8 +62,9 @@ def _host_only(value: str) -> str:
     return value.rsplit(":", 1)[0] if ":" in value else value
 
 
-# The agent paths the window's page may reach through /api/agent (not delete-all, not other engines' paths).
-_AGENT_PATHS = re.compile(r"^(sessions|sessions/[0-9a-f]{16}(/(messages|interrupt|settings|undo|compact|context))?"
+# The agent paths the window's page may reach through /api/agent (a session: its own DELETE too; not
+# delete-all, not other engines' paths).
+_AGENT_PATHS = re.compile(r"^(sessions|sessions/[0-9a-f]{16}(/(messages|interrupt|settings|undo|compact|context|fork))?"
                           r"|approvals/[0-9a-f]{12})$")
 
 
@@ -134,6 +135,21 @@ async def _reload(app: FastAPI) -> int | None:
     fut = asyncio.get_running_loop().create_future()
     await rq.put(fut)
     return await fut
+
+
+class _BadBody(Exception):
+    """A request body that isn't a JSON object: answered 400 with the reason."""
+
+
+async def _json_body(request: Request) -> dict:
+    """The request's JSON object, or _BadBody (→ 400), never a 500 on what was sent."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise _BadBody("the body isn't JSON") from None
+    if not isinstance(body, dict):
+        raise _BadBody("the body isn't a JSON object")
+    return body
 
 
 def _web_servers(cfg) -> set[str]:
@@ -488,20 +504,33 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         # long-lived task (anyio task-group contexts can't cross tasks). So a
         # runner task owns them: it starts the host, then services reload/stop
         # requests off a queue. Endpoints trigger reloads via _reload().
-        ready = asyncio.Event()
         reload_q: asyncio.Queue = asyncio.Queue()
         app.state.reload = reload_q
 
-        async def runner():
+        async def build():
+            """The host from the config, started; a failure is logged and kept
+            (app.state.host_error: Settings and /api/tools show it), not swallowed."""
             h = None
             try:
                 h = _build_host(app.state.cfg)
                 if h is not None:
                     await h.start()
-            except Exception:  # initial start failed — reload can retry later
+                app.state.host_error = ""
+            except Exception as e:  # noqa: BLE001 (a toggle in Settings tries again)
+                log.exception("the MCP servers did not start")
+                app.state.host_error = f"the tool servers did not start: {str(e) or type(e).__name__}"
                 h = None
+            return h
+
+        async def runner():
+            # Served at once: the window opens while the servers start (a first
+            # npx download can take a minute); their tools come when they are up.
+            app.state.mcp_starting = True
+            try:
+                h = await build()
+            finally:
+                app.state.mcp_starting = False
             app.state.host = h
-            ready.set()  # ALWAYS — never deadlock startup on a bad/slow server
             while True:
                 item = await reload_q.get()
                 app.state.host = None
@@ -509,23 +538,12 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                     await h.stop()
                 if item is _STOP:
                     return
-                try:
-                    h = _build_host(app.state.cfg)
-                    if h is not None:
-                        await h.start()
-                except Exception:
-                    h = None
+                h = await build()
                 app.state.host = h
                 if not item.done():
                     item.set_result(len(h.openai_tools()) if h else 0)
 
         task = asyncio.create_task(runner())
-        # Don't accept requests until the host is up — but never block forever
-        # (per-server timeouts bound start(); this is a final backstop).
-        try:
-            await asyncio.wait_for(ready.wait(), timeout=60.0)
-        except asyncio.TimeoutError:
-            pass
         backups = asyncio.create_task(_backups())  # (4.14: a backup a day)
         try:
             yield
@@ -545,14 +563,35 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                     made = await asyncio.to_thread(backup.make, backup.backups_dir())
                     await asyncio.to_thread(backup.prune)
                     log.info("backup made: %s", made)
-            except Exception as e:  # noqa: BLE001 (a failed backup is logged, and tried again later)
+                app.state.backup_error = ""
+            except Exception as e:  # noqa: BLE001 (a failed backup is logged, shown in health, and tried again later)
                 log.warning("backup failed: %s", e)
+                app.state.backup_error = (f"the daily backup failed at {time.strftime('%Y-%m-%d %H:%M')}: "
+                                          f"{str(e) or type(e).__name__}")
             await asyncio.sleep(3600)
 
     app = FastAPI(title="hearth client", version=__version__, lifespan=lifespan)
     app.add_middleware(_LocalGuard)
+
+    @app.exception_handler(_BadBody)
+    async def _bad_body(request: Request, e: _BadBody) -> JSONResponse:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    @app.exception_handler(cfgmod.ConfigError)
+    async def _config_unreadable(request: Request, e: cfgmod.ConfigError) -> JSONResponse:
+        return JSONResponse({"error": str(e)}, status_code=409)
+
+    async def _change(change) -> None:
+        """One setting changed: written over config.yaml as it is now (what the
+        CLI changed since this server started stays), then made live here."""
+        await asyncio.to_thread(cfgmod.update, change, app.state.cfg)
+        change(app.state.cfg)
+
     app.state.cfg = cfg
     app.state.host = None
+    app.state.host_error = ""     # why the MCP servers did not start, if they didn't
+    app.state.mcp_starting = False
+    app.state.backup_error = ""   # the last daily backup's failure, until one works
     app.state.remote_nets = ()
     app.state.remote_hosts = None  # (5.14) cmd_serve: the overlay addresses it listens on, when remote access is on
     app.state.shutdown = None  # cmd_serve sets it
@@ -604,7 +643,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     async def health() -> dict:
         h = app.state.host
         n = len(h.openai_tools()) if h else 0
-        return {"ok": True, "app": "hearth-client", "version": __version__, "tools": n}
+        return {"ok": True, "app": "hearth-client", "version": __version__, "tools": n,
+                "config_error": app.state.cfg.load_error, "backup_error": app.state.backup_error}
 
     @app.get("/api/config")
     async def api_config() -> dict:
@@ -617,12 +657,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     @app.get("/api/tools")
     async def api_tools() -> dict:
         h = app.state.host
-        if h is None:
-            return {"tools": [], "errors": {}}
-        return {
-            "tools": h.tools_info(),
-            "errors": h.errors,
-        }
+        return {"tools": h.tools_info() if h else [], "errors": h.errors if h else {},
+                "starting": app.state.mcp_starting, "error": app.state.host_error}
 
     @app.post("/api/approvals/{aid}")
     async def api_approval(aid: str, request: Request) -> JSONResponse:
@@ -659,8 +695,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         if sc is None:
             return JSONResponse({"error": "no such server"}, status_code=404)
         from .mcp_host import set_policy
-        set_policy(sc, t.name, pol)
-        await asyncio.to_thread(cfgmod.save, app.state.cfg)
+
+        def change(c: cfgmod.Config) -> None:
+            if (s := c.mcp_servers.get(t.server)) is not None:
+                set_policy(s, t.name, pol)
+        await _change(change)
         now = h.policy(name)
         return JSONResponse({"ok": True, "tool": name, "policy": now,
                              **({"note": "a pattern in config.yaml still decides this tool"} if now != pol else {})})
@@ -696,8 +735,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             return JSONResponse({"error": "instructions is text"}, status_code=400)
         if len(text) > 8000:
             return JSONResponse({"error": "8000 characters at most"}, status_code=400)
-        app.state.cfg.instructions = text.strip()
-        await asyncio.to_thread(cfgmod.save, app.state.cfg)
+        await _change(lambda c: setattr(c, "instructions", text.strip()))
         return JSONResponse({"ok": True, "instructions": app.state.cfg.instructions})
 
     @app.get("/api/memory")
@@ -723,8 +761,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             await asyncio.to_thread(memory.write, body["text"])
         if "enabled" in body:
             if body["enabled"] != app.state.cfg.memory:
-                app.state.cfg.memory = body["enabled"]
-                await asyncio.to_thread(cfgmod.save, app.state.cfg)
+                await _change(lambda c: setattr(c, "memory", body["enabled"]))
                 await _reload(app)  # (its tools come or go)
         return JSONResponse({"ok": True, "enabled": app.state.cfg.memory, "text": await asyncio.to_thread(memory.read)})
 
@@ -757,7 +794,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         return {"servers": [{"name": n, "enabled": s.enabled, "command": s.command,
                              "args": s.args, "auto_approve": s.auto_approve, "web": n in web}
                             for n, s in c.mcp_servers.items()],
-                "errors": h.errors if h else {}}
+                "errors": h.errors if h else {},
+                "starting": app.state.mcp_starting, "error": app.state.host_error}
 
     @app.post("/api/mcp/{name}/{action}")
     async def api_mcp(name: str, action: str, request: Request) -> JSONResponse:
@@ -775,8 +813,10 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             return JSONResponse({"ok": True, "server": name, "accepted": n})
         if action not in ("enable", "disable"):
             return JSONResponse({"error": "action must be enable, disable or accept-changes"}, status_code=400)
-        c.mcp_servers[name].enabled = (action == "enable")
-        cfgmod.save(c)                       # persist across restarts
+        def change(c: cfgmod.Config) -> None:
+            if name in c.mcp_servers:
+                c.mcp_servers[name].enabled = (action == "enable")
+        await _change(change)                # persist across restarts
         tools = await _reload(app)           # apply live
         h = app.state.host
         return JSONResponse({"ok": True, "server": name, "enabled": c.mcp_servers[name].enabled,
@@ -788,8 +828,10 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         c = app.state.cfg
         if name not in c.providers:
             return JSONResponse({"error": f"no such provider '{name}'"}, status_code=404)
-        c.provider = name                    # the chat loop reads active() per request → live
-        cfgmod.save(c)
+        def change(c: cfgmod.Config) -> None:
+            if name in c.providers:
+                c.provider = name
+        await _change(change)                # the chat loop reads active() per request → live
         return JSONResponse({"ok": True, "provider": name, "backend": c.active().base_url})
 
     @app.get("/api/voices")
@@ -811,11 +853,13 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.put("/api/voice")
     async def api_set_voice(request: Request) -> JSONResponse:
-        body = await request.json()
+        body = await _json_body(request)
         voice = str(body.get("voice") or "").strip()
-        app.state.cfg.tts_voice = voice      # /api/speak reads them per request → live
-        app.state.cfg.tts_model = str(body.get("model") or "").strip() if voice else ""
-        cfgmod.save(app.state.cfg)
+        model = str(body.get("model") or "").strip() if voice else ""
+
+        def change(c: cfgmod.Config) -> None:  # /api/speak reads them per request → live
+            c.tts_voice, c.tts_model = voice, model
+        await _change(change)
         return JSONResponse({"ok": True, "voice": voice})
 
     # 4.13: one watcher of the engine for every open page: the models and
@@ -1035,7 +1079,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.put("/api/chats/{cid}")
     async def put_chat(cid: str, request: Request) -> JSONResponse:
-        body = await request.json()
+        body = await _json_body(request)
         title = (body.get("title") or "Untitled")[:120]
         messages = body.get("messages") or []
         if not isinstance(messages, list):
@@ -1123,9 +1167,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.post("/api/projects")
     async def create_project(request: Request) -> JSONResponse:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "a JSON object, please"}, status_code=400)
+        body = await _json_body(request)
         folders, refused = projects.clean_folders(body.get("folders"))
         p = await _pdb(projects.create, str(body.get("name") or ""), str(body.get("instructions") or ""), folders)
         return JSONResponse({**p, "refused": refused})
@@ -1141,9 +1183,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.put("/api/projects/{pid}")
     async def put_project(pid: str, request: Request) -> JSONResponse:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "a JSON object, please"}, status_code=400)
+        body = await _json_body(request)
         folders, refused = projects.clean_folders(body["folders"]) if "folders" in body else (None, [])
         p = await _pdb(projects.update, pid, body.get("name"), body.get("instructions"), folders)
         if not p:
@@ -1377,7 +1417,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.put("/api/tutor/{lang}/profile")
     async def tutor_put_profile(lang: str, request: Request) -> JSONResponse:
-        body = await request.json()
+        body = await _json_body(request)
         fields = {k: body[k] for k in ("goals", "level") if k in body}
         return JSONResponse(await _tdb(tutor.update_profile_fields, lang, fields))
 
@@ -1391,7 +1431,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.post("/api/tutor/{lang}/items")
     async def tutor_add_item(lang: str, request: Request) -> JSONResponse:
-        item = await _tdb(tutor.add_item, lang, await request.json())
+        item = await _tdb(tutor.add_item, lang, await _json_body(request))
         if not item:
             return JSONResponse({"error": "missing 'text'"}, status_code=400)
         return JSONResponse(item)
@@ -1404,7 +1444,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     @app.post("/api/tutor/{lang}/review")
     async def tutor_review(lang: str, request: Request) -> JSONResponse:
         """Grade one spaced-repetition item: passed → next box, failed → box 0."""
-        body = await request.json()
+        body = await _json_body(request)
         try:
             iid = int(body.get("id"))
         except (TypeError, ValueError):
@@ -1417,7 +1457,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     @app.post("/api/tutor/{lang}/drill")
     async def tutor_drill(lang: str, request: Request) -> JSONResponse:
         """Log a finished flashcard / pronunciation drill as a lesson."""
-        body = await request.json()
+        body = await _json_body(request)
         await _tdb(tutor.record_drill, lang, str(body.get("mode") or "review"),
                    int(body.get("reviewed") or 0), int(body.get("passed") or 0))
         return JSONResponse({"ok": True})
@@ -1427,7 +1467,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         """End-of-lesson: the model EXTRACTS what happened (vocabulary,
         corrections, topics, level, summary); tutor.merge_assessment folds it
         into the store deterministically. Runs off the live loop."""
-        body = await request.json()
+        body = await _json_body(request)
         messages = body.get("messages") or []
         if not isinstance(messages, list) or sum(
                 1 for m in messages if isinstance(m, dict) and m.get("role") == "user") < 2:
@@ -1616,6 +1656,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             return JSONResponse({"error": "not an agent path"}, 404)
         if path.endswith("/messages") and request.method != "POST":
             return JSONResponse({"error": "POST only"}, 405)
+        if request.method == "DELETE" and not re.fullmatch(r"sessions/[0-9a-f]{16}", path):
+            return JSONResponse({"error": "only a session is deleted"}, 405)
         origin = _agent_origin()
         if origin is None or not await _hearth_at(origin):
             return JSONResponse({"error": "Code mode needs the local hearth engine as the backend"}, 400)
@@ -1653,7 +1695,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
     @app.post("/api/chat")
     async def api_chat(request: Request) -> StreamingResponse:
-        body = await request.json()
+        body = await _json_body(request)
         prov = app.state.cfg.active()
         host = app.state.host
         messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
@@ -1912,10 +1954,17 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                                 app.state.approvals.pop(aid, None)
                             h = app.state.host  # (a reload may have come while it waited)
                             if decision in ("once", "always") and h is not None:
-                                if decision == "always" and ask[1] and t and (sc := app.state.cfg.mcp_servers.get(t.server)):
+                                if decision == "always" and ask[1] and t and app.state.cfg.mcp_servers.get(t.server):
                                     from .mcp_host import set_policy
-                                    set_policy(sc, t.name, "allow")
-                                    await asyncio.to_thread(cfgmod.save, app.state.cfg)
+
+                                    def change(c: cfgmod.Config, t=t) -> None:
+                                        if (s := c.mcp_servers.get(t.server)) is not None:
+                                            set_policy(s, t.name, "allow")
+                                    try:
+                                        await _change(change)
+                                    except cfgmod.ConfigError as e:  # (this once it runs; the reason is shown)
+                                        log.warning("%s", e)
+                                        yield _tool_frame("note", "", "", {"content": f"not kept as always: {e}"})
                                 res = await h.call(name, args, user_approved=True)
                             else:
                                 res = {"ok": False, "denied": True, "content": (
