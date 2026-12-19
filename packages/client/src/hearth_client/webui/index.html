@@ -135,6 +135,8 @@
   :is(.content, .said) p { margin: 0 0 12px; }
   :is(.content, .said) h1,:is(.content, .said) h2,:is(.content, .said) h3 { margin: 18px 0 8px; line-height: 1.3; }
   :is(.content, .said) h1 { font-size: 1.35em; } :is(.content, .said) h2 { font-size: 1.18em; } :is(.content, .said) h3 { font-size: 1.04em; }
+  :is(.content, .said) :is(h4, h5, h6) { margin: 14px 0 6px; font-size: 1em; line-height: 1.3; } :is(.content, .said) :is(h5, h6) { color: var(--text-dim); }
+  :is(.content, .said) hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
   :is(.content, .said) ul,:is(.content, .said) ol { margin: 0 0 12px; padding-left: 24px; } :is(.content, .said) li { margin: 3px 0; }
   :is(.content, .said) blockquote { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--border-strong); color: var(--text-dim); }
   :is(.content, .said) a { color: var(--accent); }
@@ -909,7 +911,7 @@ function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;"
 function inlineMd(s){
   const made = [];
   const keep = html => `\u0000${made.push(html) - 1}\u0000`;
-  const emph = t => t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  const emph = t => t.replace(/~~([^~\n]+)~~/g, "<del>$1</del>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   // Code spans first, as placeholders, so the rest runs over the whole line: **`x`** is bold code.
   let part = s.replace(/\u0000/g, "").replace(/`[^`]+`/g, c => keep(`<code class="inline">${c.slice(1, -1)}</code>`));
   part = normBraces(part).replace(/\{\{([^{}\u0000]+?)\}\}/g, (_, t) => keep(`<span class="tl" data-say="${t}" title="Click to hear it">${t}</span>`));
@@ -1240,7 +1242,7 @@ function renderMarkdown(src, open = false){
     const closeListsTo = (indent) => {
       while (listStack.length && listStack[listStack.length - 1].indent > indent) {
         const lvl = listStack.pop();
-        const html = `<${lvl.tag}>${lvl.items.join("")}</${lvl.tag}>`;
+        const html = `<${lvl.tag}${lvl.start > 1 ? ` start="${lvl.start}"` : ""}>${lvl.items.join("")}</${lvl.tag}>`;
         if (listStack.length) {
           const parent = listStack[listStack.length - 1];
           parent.items[parent.items.length - 1] = parent.items[parent.items.length - 1].replace(/<\/li>$/, html + "</li>");
@@ -1261,7 +1263,8 @@ function renderMarkdown(src, open = false){
         for (; j < lines.length; j++) { if (!lines[j].trim() || !/\|/.test(lines[j])) break; rows.push(_tableCells(lines[j])); }
         out.push(_renderTable(header, align, rows)); li = j - 1; continue;
       }
-      if ((m = line.match(/^(#{1,3})\s+(.*)$/))) { flushPara(); flushList(); const h = m[1].length; out.push(`<h${h}>${inlineMd(escapeHtml(m[2]))}</h${h}>`); continue; }
+      if (/^ {0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushList(); out.push("<hr>"); continue; }
+      if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { flushPara(); flushList(); const h = m[1].length; out.push(`<h${h}>${inlineMd(escapeHtml(m[2]))}</h${h}>`); continue; }
       if ((m = line.match(/^>\s?(.*)$/))) { flushPara(); flushList(); out.push(`<blockquote>${inlineMd(escapeHtml(m[1]))}</blockquote>`); continue; }
       let lm;
       if ((lm = line.match(/^(\s*)([-*+])\s+(.*)$/)) || (lm = line.match(/^(\s*)(\d+[.)])\s+(.*)$/))) {
@@ -1269,8 +1272,9 @@ function renderMarkdown(src, open = false){
         const indent = lm[1].replace(/\t/g, "    ").length, tag = /\d/.test(lm[2]) ? "ol" : "ul";
         closeListsTo(indent);
         let top = listStack[listStack.length - 1];
-        if (!top || indent > top.indent) { top = { tag, indent, items: [] }; listStack.push(top); }
-        else if (top.tag !== tag) { closeListsTo(indent - 1); top = { tag, indent, items: [] }; listStack.push(top); }
+        const start = tag === "ol" ? parseInt(lm[2], 10) : 1;  // (a list a blank line split goes on counting from its own number)
+        if (!top || indent > top.indent) { top = { tag, indent, items: [], start }; listStack.push(top); }
+        else if (top.tag !== tag) { closeListsTo(indent - 1); top = { tag, indent, items: [], start }; listStack.push(top); }
         top.items.push(`<li>${inlineMd(escapeHtml(lm[3]))}</li>`);
         continue;
       }
