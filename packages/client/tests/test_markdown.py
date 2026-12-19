@@ -224,3 +224,10 @@ def test_a_document_fenced_with_four_holds_code_fenced_with_three():
     assert out[0].count('class="artcard"') == 1 and "after" in out[0] and "make" not in out[0].split("artcard")[0]
     assert "<pre><code" not in out[0]  # (the inner block stays inside the document, not in the chat)
     assert 'data-lang="js"' in out[1] and "<p>text</p>" in out[1]
+
+
+def test_bold_around_inline_code():
+    """Models write **`name`**: the bold wraps the code (it showed as literal ** marks)."""
+    out = _render(["**`mean`**: fixed, and `a*b` and `**` stay code"])[0]
+    assert "<strong><code class=\"inline\">mean</code></strong>:" in out
+    assert "<code class=\"inline\">a*b</code>" in out and "<code class=\"inline\">**</code>" in out

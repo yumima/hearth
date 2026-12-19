@@ -215,17 +215,30 @@ def _git_config_risky(root: Path) -> bool:
 
 
 def read_only(cmd: str, root: Path) -> bool:
-    """A command that only looks, at things in the project: a known program, known options, no shell
-    operators or unquoted globs, no path leaving the project."""
+    """A command that only looks, at things in the project: known programs with known options,
+    joined by plain pipes at most (`grep -n x f | head`), no other shell operators, no expansion,
+    no unquoted globs, no path leaving the project."""
     root = Path(root)
-    if _OPERATORS.search(cmd) or _unquoted_glob(cmd):
+    if any(c in cmd for c in "$`\n") or _unquoted_glob(cmd):  # ($ and ` expand even inside "…")
         return False
     try:
-        words = shlex.split(cmd)
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
     except ValueError:
         return False
-    if not words:
-        return False
+    segments: list[list[str]] = [[]]
+    for t in tokens:
+        if t == "|":
+            segments.append([])
+        elif t and all(c in "();<>|&" for c in t):  # ; && || > < & ( ): not only looking
+            return False
+        else:
+            segments[-1].append(t)
+    return all(words and _read_only_words(words, root) for words in segments)
+
+
+def _read_only_words(words: list[str], root: Path) -> bool:
     prog, rest = words[0], words[1:]
     if any(_outside(w, root) for w in rest):
         return False

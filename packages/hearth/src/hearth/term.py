@@ -115,10 +115,11 @@ def ask(prompt: str, keep: bool = False) -> str:
     turn (`keep`) stays in the history, not a y/n."""
     global _typeahead
     with _watch_paused():
-        lead = prompt[:len(prompt) - len(prompt.lstrip("\n"))]
-        sys.stdout.write(lead)
+        # Readline draws only a one-line prompt right: what comes before the prompt's
+        # last line (a multi-line command to approve) is written out first, as it is.
+        lead, nl, rest = prompt.rpartition("\n")
+        sys.stdout.write(lead + nl)
         sys.stdout.flush()
-        rest = prompt[len(lead):]
         rl = _rl if sys.stdin.isatty() else None
         before = rl.get_current_history_length() if rl else 0
         if rl and keep and _typeahead:  # (what was typed while an answer streamed, put back: at a turn, never a y/n)

@@ -130,17 +130,17 @@
   .msg.system { font-size: 13px; color: var(--text-dim); text-align: center; }
   .msg.system code { font-size: 12px; }
   .msg.system.left { text-align: left; }
-  .content { word-wrap: break-word; }
-  .content > *:first-child { margin-top: 0; } .content > *:last-child { margin-bottom: 0; }
-  .content p { margin: 0 0 12px; }
-  .content h1,.content h2,.content h3 { margin: 18px 0 8px; line-height: 1.3; }
-  .content h1 { font-size: 1.35em; } .content h2 { font-size: 1.18em; } .content h3 { font-size: 1.04em; }
-  .content ul,.content ol { margin: 0 0 12px; padding-left: 24px; } .content li { margin: 3px 0; }
-  .content blockquote { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--border-strong); color: var(--text-dim); }
-  .content a { color: var(--accent); }
-  .content table.md { border-collapse: collapse; margin: 0 0 14px; font-size: .94em; display: block; overflow-x: auto; max-width: 100%; }
-  .content table.md th, .content table.md td { border: 1px solid var(--border); padding: 6px 11px; text-align: left; vertical-align: top; }
-  .content table.md th { background: var(--bg-elev); font-weight: 650; }
+  :is(.content, .said) { word-wrap: break-word; }
+  :is(.content, .said) > *:first-child { margin-top: 0; } :is(.content, .said) > *:last-child { margin-bottom: 0; }
+  :is(.content, .said) p { margin: 0 0 12px; }
+  :is(.content, .said) h1,:is(.content, .said) h2,:is(.content, .said) h3 { margin: 18px 0 8px; line-height: 1.3; }
+  :is(.content, .said) h1 { font-size: 1.35em; } :is(.content, .said) h2 { font-size: 1.18em; } :is(.content, .said) h3 { font-size: 1.04em; }
+  :is(.content, .said) ul,:is(.content, .said) ol { margin: 0 0 12px; padding-left: 24px; } :is(.content, .said) li { margin: 3px 0; }
+  :is(.content, .said) blockquote { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--border-strong); color: var(--text-dim); }
+  :is(.content, .said) a { color: var(--accent); }
+  :is(.content, .said) table.md { border-collapse: collapse; margin: 0 0 14px; font-size: .94em; display: block; overflow-x: auto; max-width: 100%; }
+  :is(.content, .said) table.md th, :is(.content, .said) table.md td { border: 1px solid var(--border); padding: 6px 11px; text-align: left; vertical-align: top; }
+  :is(.content, .said) table.md th { background: var(--bg-elev); font-weight: 650; }
   code.inline { background: var(--code-bg); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; font-size: .88em;
     font-family: "SFMono-Regular", "JetBrains Mono", Consolas, monospace; }
   .codewrap { position: relative; margin: 0 0 14px; }
@@ -465,7 +465,7 @@
     .learn { padding: 8px 16px 40px; }
   }
   @media (prefers-reduced-motion: reduce) { * { animation-duration: .001s !important; transition: none !important; } }
-.content > .done, .content > .tail { display: contents; }
+:is(.content, .said) > .done, :is(.content, .said) > .tail { display: contents; }
   /* 4.2: code highlighted by the window's own server (Pygments' short classes) */
   pre code [class^="hl-k"] { color: var(--hl-kw); }
   pre code [class^="hl-s"], pre code .hl-dl, pre code .hl-sa { color: var(--hl-str); }
@@ -474,8 +474,8 @@
   pre code .hl-nf, pre code .hl-fm, pre code .hl-nd { color: var(--hl-fn); }
   pre code .hl-nc, pre code .hl-kt, pre code .hl-nb, pre code .hl-bp, pre code .hl-nn { color: var(--hl-type); }
   pre code .hl-err { color: inherit; background: none; }
-  .content > .done > :first-child, .content > .done:empty + .tail > :first-child { margin-top: 0; }
-  .content > .tail > :last-child, .content > .done:has(+ .tail:empty) > :last-child { margin-bottom: 0; }
+  :is(.content, .said) > .done > :first-child, :is(.content, .said) > .done:empty + .tail > :first-child { margin-top: 0; }
+  :is(.content, .said) > .tail > :last-child, :is(.content, .said) > .done:has(+ .tail:empty) > :last-child { margin-bottom: 0; }
   .diagramwrap { margin: 10px 0; } .diagramwrap svg { max-width: 100%; height: auto; display: block; }
   .diagramwrap details summary { font-size: 12px; color: var(--text-faint); cursor: pointer; }
   .dg-node { fill: var(--bg-elev); stroke: var(--border-strong); stroke-width: 1.2; }
@@ -910,19 +910,18 @@ function inlineMd(s){
   const made = [];
   const keep = html => `\u0000${made.push(html) - 1}\u0000`;
   const emph = t => t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  const out = s.replace(/\u0000/g, "").split(/(`[^`]+`)/g).map((part, i) => {
-    if (i % 2) return keep(`<code class="inline">${part.slice(1, -1)}</code>`);
-    part = normBraces(part).replace(/\{\{([^{}\u0000]+?)\}\}/g, (_, t) => keep(`<span class="tl" data-say="${t}" title="Click to hear it">${t}</span>`));
-    // A link is one piece, its text included: no link inside it, no bold across its edge.
-    part = part.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s\u0000]+)\)/g, (_, t, u) => keep(`<a href="${u}" target="_blank" rel="noopener">${emph(t)}</a>`));
-    // A bare URL ends before markdown and the punctuation that ends a sentence.
-    part = part.replace(/(^|[\s(])(https?:\/\/[^\s<)*\u0000]+)/g, (_, pre, u) => {
-      const tail = u.match(/(?:[.,;:!?]|&#39;|&quot;)*$/)[0];   // quotes arrive escaped
-      u = u.slice(0, u.length - tail.length);
-      return pre + keep(`<a href="${u}" target="_blank" rel="noopener">${u}</a>`) + tail;
-    });
-    return emph(part);
-  }).join("");
+  // Code spans first, as placeholders, so the rest runs over the whole line: **`x`** is bold code.
+  let part = s.replace(/\u0000/g, "").replace(/`[^`]+`/g, c => keep(`<code class="inline">${c.slice(1, -1)}</code>`));
+  part = normBraces(part).replace(/\{\{([^{}\u0000]+?)\}\}/g, (_, t) => keep(`<span class="tl" data-say="${t}" title="Click to hear it">${t}</span>`));
+  // A link is one piece, its text included: no link inside it, no bold across its edge.
+  part = part.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s\u0000]+)\)/g, (_, t, u) => keep(`<a href="${u}" target="_blank" rel="noopener">${emph(t)}</a>`));
+  // A bare URL ends before markdown and the punctuation that ends a sentence.
+  part = part.replace(/(^|[\s(])(https?:\/\/[^\s<)*\u0000]+)/g, (_, pre, u) => {
+    const tail = u.match(/(?:[.,;:!?]|&#39;|&quot;)*$/)[0];   // quotes arrive escaped
+    u = u.slice(0, u.length - tail.length);
+    return pre + keep(`<a href="${u}" target="_blank" rel="noopener">${u}</a>`) + tail;
+  });
+  const out = emph(part);
   let html = out;
   while (html.includes("\u0000")) html = html.replace(/\u0000(\d+)\u0000/g, (_, n) => made[+n]);
   return html;
@@ -1816,7 +1815,7 @@ async function updatePalette(){
         .map(c => ({ value: c.name, label: "/" + c.name + (c.hint ? " " + c.hint : ""), desc: c.description + " (yours)", custom: true }))]);
   }
   const c = COMMANDS.find(x => x.name === cmd);
-  if (!c || !c.arg) return hidePalette();
+  if (!c || !_PICK_CMDS.has(cmd)) return hidePalette();
   if (_argCache.cmd !== cmd) {
     const items = await _argValues(cmd);
     if (palSeq !== seq) return;
@@ -1848,7 +1847,8 @@ function acceptPalette(){
   $("input").value = "/" + cmd + " " + it.value; hidePalette(); send();
 }
 palEl().addEventListener("mousedown", (e) => { const row = e.target.closest(".pitem"); if (!row) return; e.preventDefault(); palActive = +row.dataset.i; acceptPalette(); });
-const _ARG_CMDS = new Set(["enable", "disable", "provider", "model"]);
+const _PICK_CMDS = new Set(["enable", "disable", "provider", "model"]);  // (their arguments have a list to pick from)
+const _ARG_CMDS = new Set(COMMANDS.filter(c => c.arg).map(c => c.name));  // /code <folder>, /mode plan … are commands too
 function looksLikeCommand(text){
   const m = text.match(/^\/(\w[\w-]*)(?:\s+(.*))?$/);
   if (!m) return false;
@@ -2544,9 +2544,22 @@ async function _codeTurn(text, images, atts){
   let answer = "", reasoning = "", gotContent = false, err = null, aborted = false, raf = 0;
   setContent(wrap, "", true); scrollDown(true);
   setSending(true); controller = new AbortController();
-  const paint = () => { raf = 0; if (!gotContent) setThinking(wrap, reasoning, true); setContent(wrap, answer, true); scrollDown(); };
+  // What it said before a step goes above that step, as Claude Code shows it: the text so far
+  // (answer from `cut`) is put among the steps when a step comes, and the answer goes on below.
+  let cut = 0;
+  const paint = () => { raf = 0; if (!gotContent) setThinking(wrap, reasoning, true); setContent(wrap, answer.slice(cut), true); scrollDown(); };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  const sayFirst = () => {
+    const said = answer.slice(cut).trim(); cut = answer.length;
+    if (!said) return;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    let tools = wrap.querySelector(".tools");
+    if (!tools) { tools = document.createElement("div"); tools.className = "tools"; wrap.insertBefore(tools, wrap.querySelector(".content")); }
+    const el = document.createElement("div"); el.className = "said"; el.innerHTML = renderMarkdown(said); highlightIn(el);
+    tools.appendChild(el); setContent(wrap, "", true);
+  };
   const handle = (e) => {
+    if (e.type === "tool" || e.type === "approval") sayFirst();
     switch (e.type) {
       case "text": gotContent = true; answer += e.text || ""; schedule(); break;
       case "text_end": if (answer && !answer.endsWith("\n\n")) answer += "\n\n"; break;
@@ -2597,13 +2610,14 @@ async function _codeTurn(text, images, atts){
   if (!err && !aborted && !finished) err = "the turn ended before it finished (the engine may have restarted) — what it did so far stays; /undo takes it back";
   if (currentConvId !== convId0) return;
   setThinking(wrap, reasoning, false, 0); wrap.querySelector(".think").open = false;
+  const tail = answer.slice(cut).trim();  // (before the trim: cut counts in the untrimmed text)
   answer = answer.trim();
   if (err) {
     history.pop(); setContent(wrap, "", false);
     wrap.querySelector(".content").innerHTML = `<span class="errline">⚠ ${escapeHtml(err)}</span>`;
     return;
   }
-  setContent(wrap, answer || (aborted ? "_(stopped)_" : ""), false);
+  setContent(wrap, tail || (aborted ? "_(stopped)_" : ""), false);
   if (answer) { history.push({ role: "assistant", content: answer }); addActions(wrap, answer); wrap.querySelector(".a-retry")?.remove(); }
   // a plan approved in the engine changes the mode there
   try { const s = await agentApi("GET", "sessions/" + sid); if (agent && agent.sid === sid && s.mode) { agent.mode = s.mode; renderAgentBar(); } } catch {}
@@ -3982,7 +3996,7 @@ $("input").addEventListener("keydown", (e) => {
   if (palOpen()) {
     if (e.key === "ArrowDown") { e.preventDefault(); palActive = Math.min(palActive + 1, palItems.length - 1); renderActive(); return; }
     if (e.key === "ArrowUp")   { e.preventDefault(); palActive = Math.max(palActive - 1, 0); renderActive(); return; }
-    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); acceptPalette(); return; }
+    if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && palItems.length) { e.preventDefault(); acceptPalette(); return; }
     if (e.key === "Escape")    { e.preventDefault(); e.stopPropagation(); hidePalette(); return; }
   }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }

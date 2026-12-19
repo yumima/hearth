@@ -676,9 +676,15 @@ class CodeAgent:
         if p is not None and self.unattended and runs_by_itself(p):
             return (f"DENIED: {self._rel(p)} runs things by itself (git, editor, CI, environment or agent "
                     "settings); it isn't changed without someone to ask")
-        return "DENIED by user"
+        # Said plainly, so a "no" isn't taken for a failure to work around (the same command
+        # again outside the sandbox, or reworded), as Claude Code takes it.
+        return ("DENIED by user: the person said no to this. Don't try it another way (reworded, "
+                "unsandboxed, or by another tool); go on without it, or stop and say what you needed it for.")
 
     def _walk(self, base: Path):
+        if base.is_file():  # a path to one file is that file (os.walk yields nothing for it)
+            yield base
+            return
         for dp, dns, fns in os.walk(base):
             dns[:] = [d for d in dns if d not in _SKIP_DIRS and not d.startswith(".")]
             for f in fns:
@@ -1328,6 +1334,9 @@ class CodeAgent:
                         self._edited = False  # it ran the tests itself, after its last change, and they passed
                 except Exception:  # noqa: BLE001 - never at the cost of the command's own result
                     pass
+            elif name == "run_shell" and self._edited and out.startswith("DENIED by user") and \
+                    _TEST_RUNNER.search(str(args.get("command", ""))):
+                self._edited = False  # the person said no to running tests: not asked again at the end
             # what a file, a search or a command says is someone else's text: data
             if name in ("read_file", "grep", "run_shell") and not out.startswith(("ERROR", "DENIED")):
                 return webtools.fence(out, f"{name} {args.get('path') or args.get('pattern') or args.get('command') or ''}")
@@ -2154,6 +2163,11 @@ def _could_not_run(out: str) -> bool:
 
 
 _NOT_A_RUN = re.compile(r"(^|\s)(--version|-V|--help|-h|--collect-only|--co|--no-run|-list|--list|--dry-run)(\s|$)")
+
+
+# Any run of a test runner, some tests or all (a "no" to it is a no to the verifier's run too).
+_TEST_RUNNER = re.compile(r"\b(pytest|unittest|tox|nox|ctest|rspec|phpunit|jest|vitest)\b|"
+                          r"\b(npm|yarn|pnpm)\s+(run\s+)?test\b|\b(cargo|go|mvn)\s+test\b|\bmake\s+(check|test)\b")
 
 
 def _runs_tests(cmd: str, verify: str) -> bool:
