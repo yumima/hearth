@@ -1,0 +1,59 @@
+{
+ "suite": "latency",
+ "suite_version": "1",
+ "kind": "lower",
+ "started": "2026-12-19T13:11:35-08:00",
+ "seconds": 7.7,
+ "env": {
+  "commit": "50f140b",
+  "dirty": true,
+  "role": "fast_chat",
+  "hearth": {
+   "engine": "hearth/0.4.1",
+   "name": "hearth",
+   "version": "0.4.1",
+   "contract": "0.4"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "prefill-s-per-1k-tok",
+   "passed": null,
+   "value": 1.089,
+   "seconds": 7.6,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "noise check",
+ "score": 1.089
+}
