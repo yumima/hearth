@@ -44,7 +44,7 @@ def _tags(html: str) -> list[tuple[str, dict]]:
     return p.tags
 
 
-ALLOWED = {"p", "strong", "em", "a", "span", "code", "pre", "ul", "ol", "li", "h1", "h2", "h3",
+ALLOWED = {"p", "strong", "em", "del", "a", "span", "code", "pre", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6",
            "blockquote", "table", "thead", "tbody", "tr", "th", "td", "div", "svg", "hr", "br"}
 ATTRS = {"href", "target", "rel", "class", "data-say", "title", "style", "data-lang", "start"}
 
@@ -84,6 +84,21 @@ def test_ordinary_markdown_still_renders():
     assert '<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener">site</a>' in html
     assert '<a href="https://example.org/x" target="_blank" rel="noopener">https://example.org/x</a>' in html
     assert '<span class="tl" data-say="bonjour" title="Click to hear it">bonjour</span>' in html
+
+
+def test_a_numbered_list_split_by_blank_lines_or_code_keeps_counting():
+    html = _render(["1. one\n\n2. two\n\n```\nx\n```\n\n3. three\n4. four\n\n1. again"])[0]
+    assert html.startswith("<ol><li>one</li></ol>"), html
+    assert '<ol start="2"><li>two</li></ol>' in html
+    assert '<ol start="3"><li>three</li><li>four</li></ol>' in html
+    assert html.endswith("<ol><li>again</li></ol>"), html
+
+
+def test_small_headings_rules_and_strikethrough():
+    html = _render(["#### four\n\n###### six\n\nabove\n\n---\n\n* * *\n\n~~old~~ new\n\n- item\n\n#######  seven"])[0]
+    assert "<h4>four</h4>" in html and "<h6>six</h6>" in html
+    assert html.count("<hr>") == 2 and "<del>old</del> new" in html
+    assert "<li>item</li>" in html and "<h7" not in html
 
 
 def test_bold_link_and_phrase_inside_link_text():
