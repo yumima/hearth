@@ -10,12 +10,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-16)
+## Today's commits (2026-12-19)
 
 Latest first.
 
-- [`24073cd`](https://github.com/yumima/hearth/commit/24073cd) kokoro: half the CPUs for one synthesis, not onnxruntime's one per CPU
-- [`bcf6ce2`](https://github.com/yumima/hearth/commit/bcf6ce2) speech: say names right, read a colon or a dash as a comma
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
