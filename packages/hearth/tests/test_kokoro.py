@@ -59,6 +59,19 @@ def test_kokoro_voice_without_model_uses_kokoro(engines):
     assert r.headers["X-Hearth-TTS-Engine"] == "kokoro"
 
 
+def test_no_model_and_no_voice_is_the_engines_default(engines, monkeypatch):
+    """What /audio/voices names as the default: Kokoro where it is installed."""
+    monkeypatch.setattr(kokoro_tts, "installed", lambda: True)
+    assert _client().post("/v1/audio/speech", json={"input": "hi"}).headers["X-Hearth-TTS-Engine"] == "kokoro"
+    monkeypatch.setattr(kokoro_tts, "installed", lambda: False)
+    assert _client().post("/v1/audio/speech", json={"input": "hi"}).headers["X-Hearth-TTS-Engine"] == "piper"
+
+
+def test_a_piper_voice_without_model_stays_piper(engines):
+    r = _client().post("/v1/audio/speech", json={"voice": "en_US-amy-medium", "input": "hi"})
+    assert r.headers["X-Hearth-TTS-Engine"] == "piper"
+
+
 def test_model_piper_stays_piper(engines):
     r = _client().post("/v1/audio/speech", json={"model": "piper", "input": "hi"})
     assert r.content == b"RIFFpiper"

@@ -243,6 +243,42 @@ _TEXT_EXTS = {
 }
 
 
+# Voice calls to the engine: how long each may take, all told. A final
+# transcript the person is waiting on gets an answer (text or a reason) within
+# TRANSCRIBE_S, not minutes under a "Got it" shimmer; speech is one sentence.
+TRANSCRIBE_S, PARTIAL_S, SPEAK_S = 25.0, 15.0, 60.0
+
+
+class _Gone(Exception):
+    """The browser hung up (barge-in, a stopped read-aloud)."""
+
+
+async def _upstream(request, coro, timeout: float):
+    """Await the engine call `coro`, cancelled when the browser hangs up or after
+    `timeout` seconds (raises _Gone / TimeoutError). Starlette doesn't cancel a
+    handler whose client left, so without this an interrupted reply's queued
+    sentences are still synthesised, and the next reply waits behind them."""
+    task = asyncio.ensure_future(coro)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=min(0.2, max(0.0, deadline - loop.time())))
+            if done:
+                return task.result()
+            if await request.is_disconnected():
+                raise _Gone()
+            if loop.time() >= deadline:
+                raise TimeoutError()
+    finally:
+        if not task.done():
+            task.cancel()  # (closes the engine connection: the engine stops too)
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+
 class _ExtractError(Exception):
     pass
 
@@ -1441,8 +1477,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                              "truncated": truncated, "text": text[:_MAX_DOC_CHARS]})
 
     @app.post("/api/transcribe")
-    async def api_transcribe(file: UploadFile = File(...), language: str = Form(""),
-                             partial: str = Form("")) -> JSONResponse:
+    async def api_transcribe(request: Request, file: UploadFile = File(...), language: str = Form(""),
+                             partial: str = Form("")) -> Response:
         """Speech-to-text: proxy recorded audio to the backend's OpenAI-style
         /audio/transcriptions (hearth's faster-whisper route) and return the text.
         Optional `language` (e.g. 'it') sharpens accuracy for language practice."""
@@ -1456,15 +1492,11 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             form["language"] = language.strip()
         if partial == "1":  # (4.8: the words so far, while the user still speaks)
             form["partial"] = "1"
-        try:
-            r = await _http().post(f"{prov.base_url}/audio/transcriptions",
-                                    files=files, data=form, headers=prov.headers(),
-                                    timeout=15.0 if partial == "1" else 180.0)
-        except httpx.HTTPError as e:
-            return JSONResponse({"error": f"STT backend unreachable: {e}"}, status_code=502)
-        if r.status_code != 200:
-            return JSONResponse({"error": r.text[:300] or "transcription failed"},
-                                status_code=r.status_code)
+        limit = PARTIAL_S if partial == "1" else TRANSCRIBE_S
+        r = await _voice_call(request, "/audio/transcriptions", limit, "speech recognition",
+                              files=files, data=form)
+        if not isinstance(r, httpx.Response):
+            return r
         try:
             got = r.json()
             got = got if isinstance(got, dict) else {"text": str(got or "")}
@@ -1475,38 +1507,36 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     @app.post("/api/speak")
     async def api_speak(request: Request):
         """Text-to-speech: proxy to the backend's OpenAI-style /audio/speech
-        (hearth's Piper route, or a cloud TTS) and return the audio bytes."""
+        (hearth's Kokoro or Piper, or a cloud TTS) and return the audio bytes."""
         body = await request.json()
         text = (body.get("text") or "").strip()
         if not text:
             return JSONResponse({"error": "missing 'text'"}, status_code=400)
-        prov = app.state.cfg.active()
-        cfg = app.state.cfg
-        voice = body.get("voice") or cfg.tts_voice
-        req = {"input": text[:4000]}
-        if voice:
-            req["voice"] = voice
-        # The model is which engine speaks: hearth's Kokoro only when it is
-        # named. Named here for the chosen voice, and for the one hearth has as
-        # its default; a lesson's native voice (Piper) is asked for by "tts-1",
-        # which every OpenAI-shaped backend takes.
-        if not prov.may_be_hearth():
-            req["model"] = "tts-1"
-        elif voice and voice == body.get("voice") and body.get("model"):
-            req["model"] = str(body["model"])  # a preview
-        elif voice == cfg.tts_voice and voice:
-            req["model"] = cfg.tts_model or "tts-1"
-        else:
-            req["model"] = "tts-1" if voice else "kokoro"  # without Kokoro, hearth answers with Piper
-        try:
-            r = await _http().post(f"{prov.base_url}/audio/speech", json=req,
-                                   headers=prov.headers(), timeout=120.0)
-        except httpx.HTTPError as e:
-            return JSONResponse({"error": f"TTS backend unreachable: {e}"}, status_code=502)
-        if r.status_code != 200:
-            return JSONResponse({"error": r.text[:300] or "TTS failed"}, status_code=r.status_code)
+        r = await _voice_call(request, "/audio/speech", SPEAK_S, "speech",
+                              json=_speech_request(app.state.cfg, body, text))
+        if not isinstance(r, httpx.Response):
+            return r
         return Response(content=r.content,
-                        media_type=r.headers.get("content-type", "audio/wav"))
+                        media_type=r.headers.get("content-type", "audio/wav"),
+                        headers={k: v for k, v in r.headers.items() if k.lower() == "x-hearth-tts-engine"})
+
+    async def _voice_call(request: Request, path: str, limit: float, what: str, **kw):
+        """POST a voice request to the engine: its response, or the reply for the
+        page when it failed, took longer than `limit`, or the page hung up."""
+        prov = app.state.cfg.active()
+        try:
+            r = await _upstream(request, _http().post(f"{prov.base_url}{path}", headers=prov.headers(),
+                                                      timeout=limit + 5, **kw), limit)
+        except _Gone:
+            return Response(status_code=499)  # nobody is waiting; the engine was told to stop
+        except TimeoutError:
+            return JSONResponse({"error": f"{what} took longer than {limit:.0f} s — the engine may be busy "
+                                          "or still loading its model"}, status_code=504)
+        except httpx.HTTPError as e:
+            return JSONResponse({"error": f"{what} backend unreachable: {e}"}, status_code=502)
+        if r.status_code != 200:
+            return JSONResponse({"error": r.text[:300] or f"{what} failed"}, status_code=r.status_code)
+        return r
 
     async def _context_for(prov, model: str) -> int | None:
         """The context, in tokens, the engine loads `model` (a role or a model
@@ -1628,7 +1658,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         host = app.state.host
         messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
         base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools",
-                                                           "user_instructions", "tools_off", "style", "style_text", "chat_id")}  # (approve_tools: pre-4.9 pages; ignored)
+                                                           "user_instructions", "tools_off", "style", "style_text", "chat_id", "spoken")}  # (approve_tools: pre-4.9 pages; ignored)
         # 3.12: a chat that has read untrusted content (tool output, earlier or now)
         # holds MCP actions with side effects until the user allows them by name
         def _untrusted(name: str) -> bool:  # what brings others' words in: the web, reads (not the user's own index)
@@ -1685,6 +1715,8 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if app.state.cfg.memory:  # (5.2) what it remembers about the person
                 messages = await asyncio.to_thread(memory.with_memory, messages)
         messages = projects.with_instructions(messages, project)  # (3.7)
+        if body.get("spoken") is True:  # a voice turn: heard, so short and plain
+            messages = prompts.with_spoken(messages)
         ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
         budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
         used = sum(prompts.message_tokens(m) for m in messages)  # (4.15: the whole of it, before it's fitted)
@@ -1920,6 +1952,25 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
 
 
 # ── backend streaming (isolated so tests can fake the backend) ────────────────
+
+
+def _speech_request(cfg: cfgmod.Config, body: dict, text: str) -> dict:
+    """The engine request for /api/speak. Which engine speaks is the engine's
+    to decide from the voice id's shape (hearth's /audio/speech: 'bf_isabella'
+    is Kokoro, 'it_IT-paola-medium' is Piper); a model is named only when one
+    was chosen with the voice, for a preview, or for a backend that isn't
+    hearth (OpenAI-shaped servers require one)."""
+    voice = body.get("voice") or cfg.tts_voice
+    req = {"input": text[:4000]}
+    if voice:
+        req["voice"] = voice
+    if not cfg.active().may_be_hearth():
+        req["model"] = "tts-1"
+    elif body.get("voice") and body.get("model"):
+        req["model"] = str(body["model"])  # a preview
+    elif voice == cfg.tts_voice and voice and cfg.tts_model:
+        req["model"] = cfg.tts_model
+    return req
 
 
 def _voice_list(voices) -> list[dict]:
