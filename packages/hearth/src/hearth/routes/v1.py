@@ -511,13 +511,19 @@ async def _unless_disconnected(request: Request, coro):
 
 def _wants_kokoro(payload: dict) -> bool:
     """`model: "kokoro"`, or a Kokoro-shaped voice id ('af_heart') with no
-    model named. `model: "piper"` (and any OpenAI model name) keeps Piper."""
+    model named, or neither named where Kokoro is installed (the default
+    /audio/voices names). `model: "piper"` (and any OpenAI model name) keeps
+    Piper. The one place the engine for a voice is chosen: clients send the
+    voice and leave the model out."""
     model = str(payload.get("model") or "").lower()
     if model == "kokoro":
         return True
     if model:
         return False
-    return kokoro_tts.engine.is_voice_id(payload.get("voice"))
+    voice = payload.get("voice")
+    if voice is None or voice == "":
+        return kokoro_tts.installed()
+    return kokoro_tts.engine.is_voice_id(voice)
 
 
 @router.post("/audio/speech")
@@ -675,8 +681,10 @@ async def audio_transcriptions(request: Request):
     tmp.write(data)
     tmp.close()
 
+    gone = threading.Event()  # the caller hung up: stop at the next segment
+
     def _run() -> str | None:
-        if partial and _finals_waiting[0]:
+        if (partial and _finals_waiting[0]) or gone.is_set():
             return None
         model = _get_whisper(size)  # may download the model on first call (outside the lock)
         if partial:
@@ -689,6 +697,8 @@ async def audio_transcriptions(request: Request):
             finally:
                 _finals_waiting[0] -= 1
         try:
+            if gone.is_set():  # (it hung up while waiting for the model)
+                return None
             # vad_filter strips non-speech (whisper hallucinates repeated phantom text
             # on silence/noise); condition_on_previous_text=False stops repeat loops.
             segments, _info = model.transcribe(
@@ -696,7 +706,7 @@ async def audio_transcriptions(request: Request):
                 vad_filter=True, condition_on_previous_text=False, without_timestamps=True)
             out = []
             for seg in segments:  # (decoded as they're taken)
-                if partial and _finals_waiting[0]:  # a final is waiting: this partial is dropped
+                if (partial and _finals_waiting[0]) or gone.is_set():  # a final is waiting: this partial is dropped
                     return None
                 out.append(seg.text)
             return "".join(out).strip()
@@ -705,7 +715,12 @@ async def audio_transcriptions(request: Request):
 
     try:
         loop = asyncio.get_running_loop()
-        text = await loop.run_in_executor(None, _run)
+        # An abandoned transcript (barge-in, an eager one the user talked over)
+        # must not hold the model while the next one waits.
+        text = await _unless_disconnected(request, loop.run_in_executor(None, _run))
+    except _ClientGone:
+        gone.set()
+        return Response(status_code=499)
     except Exception as e:
         _whisper_cache.pop(size, None)  # don't keep a broken model cached
         return _err(502, f"transcription failed: {e}", "backend_error")

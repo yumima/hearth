@@ -255,15 +255,15 @@ def _spoken(monkeypatch, cfg, **body) -> dict:
 
 
 def test_the_chosen_voice_is_asked_for_with_its_engine(monkeypatch):
-    """hearth's Kokoro speaks only when it is named: with another model named, a
-    Kokoro voice came out as the default Piper one."""
+    """The engine for a voice is the engine's choice, from the voice id; a model
+    is named only when one was chosen with the voice, or for a preview."""
     cfg = cfgmod.Config(tts_voice="bm_george", tts_model="kokoro")
     assert _spoken(monkeypatch, cfg) == {"input": "hi", "voice": "bm_george", "model": "kokoro"}
     assert _spoken(monkeypatch, cfg, voice="bm_george")["model"] == "kokoro"      # named by a lesson
-    assert _spoken(monkeypatch, cfg, voice="it_IT-paola-medium")["model"] == "tts-1"  # its native voice
+    assert "model" not in _spoken(monkeypatch, cfg, voice="it_IT-paola-medium")  # its native voice: Piper by its shape
     assert _spoken(monkeypatch, cfg, voice="af_bella", model="kokoro")["model"] == "kokoro"  # a preview
-    # no choice: the default hearth names, which is Kokoro's where it has it
-    assert _spoken(monkeypatch, cfgmod.Config()) == {"input": "hi", "model": "kokoro"}
+    # no choice: the engine's default (Kokoro's where it has it)
+    assert _spoken(monkeypatch, cfgmod.Config(tts_voice="")) == {"input": "hi"}
 
 
 def test_another_backend_is_asked_as_openai(monkeypatch):

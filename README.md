@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`3526882`](https://github.com/yumima/hearth/commit/3526882) code agent: works from the window again, and takes a "no" as Claude Code does
 - [`e94e0ea`](https://github.com/yumima/hearth/commit/e94e0ea) client: a second click waits for the first; the log's last line is the reason
 - [`a6e9897`](https://github.com/yumima/hearth/commit/a6e9897) client: a click on the icon always answers; a busy port is named at once
 

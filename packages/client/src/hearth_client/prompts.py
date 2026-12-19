@@ -299,3 +299,17 @@ def with_style(messages: list[dict], style, text=None) -> list[dict]:
     while n < len(messages) and messages[n].get("role") == "system":
         n += 1
     return [*messages[:n], {"role": "system", "content": note}, *messages[n:]]
+
+
+# A voice turn: the answer is heard, not read (the page sends `spoken`).
+SPOKEN = ("Spoken conversation: the user hears your answer read aloud. Answer in a few short, "
+          "plain sentences, with no markdown, lists, tables or code; if details would help, "
+          "offer to put them in text.")
+
+
+def with_spoken(messages: list[dict]) -> list[dict]:
+    """The spoken-style note after the other system messages (never stored)."""
+    n = 0
+    while n < len(messages) and messages[n].get("role") == "system":
+        n += 1
+    return [*messages[:n], {"role": "system", "content": SPOKEN}, *messages[n:]]

@@ -2765,6 +2765,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
   if (chatOpts.code && !lesson && currentConvId) { req.code_interpreter = true; req.interpreter_session = currentConvId; }  // (5.4)
   if (chatOpts.style && !lesson) { req.style = chatOpts.style; if (chatOpts.style === "custom") req.style_text = chatOpts.styleText; }
   if (researchMode) { req.research = researchMode === "heavy" ? "heavy" : true; req.web_search = true; }
+  if (opts.spoken) req.spoken = true;  // (a voice turn: the server asks for a short, plain answer)
   setSending(true); controller = new AbortController();
   opts.onStart && opts.onStart(controller);
   let raf = 0;
@@ -2840,6 +2841,7 @@ async function _streamTurn(userContent, displayText, atts, opts){
     }
   } catch (e) { if (e.name === "AbortError") aborted = true; else err = String(e.message || e); }
   if (raf) cancelAnimationFrame(raf);
+  if (aborted && opts.cut) answer = opts.cut(answer);  // (a spoken reply cut short: what was heard)
   setSending(false); controller = null;
   if (currentConvId !== convId0) return { answer: null, aborted: true };   // user moved to another chat mid-stream
   if (!gotContent) setThinking(wrap, reasoning, false, 0);
@@ -2931,6 +2933,8 @@ async function _veOpen(){
   const ctx = veEnsureCtx();
   VE.rate = ctx.sampleRate; VE.chunkMs = 1024 / VE.rate * 1000;
   VE.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  const stream = VE.stream;
+  for (const t of stream.getAudioTracks()) t.onended = () => { if (VE.stream === stream) voiceMicLost("the microphone was disconnected"); };
   const src = ctx.createMediaStreamSource(VE.stream);
   const sink = ctx.createGain(); sink.gain.value = 0; sink.connect(ctx.destination);
   let node = null;
@@ -2955,6 +2959,7 @@ function veClose(force){
   VE.nodes = []; VE.stream = null; VE.ring = []; VE.micLevel = 0;
 }
 function veChunk(buf){
+  VE.lastChunk = performance.now();
   if (VE.muted) buf = new Float32Array(buf.length);   // muted = nothing recorded, not just a low meter
   let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
   const rms = Math.sqrt(s / buf.length);
@@ -2976,7 +2981,8 @@ const vePlaying = () => VE.sources.size > 0 || VE.queue.length > 0;
 //   result   — resolves to Float32Array[] chunks (with pre-roll) or null
 //   end()    — finish now (tap orb / release hold); cancel() — discard
 // opts: endMs (silence that ends the turn), maxMs, hold (push-to-talk: record
-// only while holdDown is true), barge (stricter start while the assistant talks).
+// only while holdDown is true), barge (stricter start while the assistant talks),
+// fireMs() (how much speech counts as "started": 200 ms unless it says more).
 function veListen(opts){
   opts = { endMs: 1000, maxMs: 30000, hold: false, barge: false, ...opts };
   let state = "idle", hot = 0, buf = [], silence = 0, speech = 0, total = 0, done = false, fired = false, paused = false;
@@ -3012,12 +3018,12 @@ function veListen(opts){
     }
     buf.push(chunk); total += VE.chunkMs;
     if (rms > thr * 0.7) {
-      silence = 0; speech += VE.chunkMs; if (speech >= 200) fire();
+      silence = 0; speech += VE.chunkMs; if (speech >= (opts.fireMs ? opts.fireMs() : 200)) fire();
       if (paused) { paused = false; opts.onResume?.(); }
     } else silence += VE.chunkMs;
     if (opts.onPause && !paused && speech >= 220 && silence >= EAGER_MS) { paused = true; opts.onPause(buf.slice(), speech); }
     if (silence >= (opts.endMsFn ? opts.endMsFn(buf.length * VE.chunkMs - silence) : opts.endMs) || total > opts.maxMs) {
-      if (speech < 220) { state = "idle"; hot = 0; buf = []; total = 0; return; }   // a cough/click: keep listening
+      if (speech < 220 || !fired && opts.fireMs && speech < opts.fireMs()) { state = "idle"; hot = 0; buf = []; total = 0; return; }   // a cough/click: keep listening
       finish(true);
     }
   };
@@ -3145,7 +3151,8 @@ async function vePump(){
       // drop the item we were waiting on, never a newer one queued after the stop.
       if (VE.queue[0] === item) VE.queue.shift();
       if (item.epoch !== VE.epoch) continue;
-      if (!buf) { if (item.err && !item.err.name?.includes("Abort")) voiceNote(String(item.err.message || item.err)); continue; }
+      if (!buf) { if (item.err && !item.err.name?.includes("Abort")) voiceError(`Voice output unavailable: ${item.err.message || item.err} — replies are shown as text.`, "tts"); continue; }
+      voiceOk("tts");
       buf = veTrim(buf, item.tail);
       const src = VE.ctx.createBufferSource(); src.buffer = buf; src.connect(VE.out);
       const t = Math.max(VE.ctx.currentTime + 0.03, VE.nextT);
@@ -3153,7 +3160,7 @@ async function vePump(){
       VE.sources.add(src);
       src.onended = () => { VE.sources.delete(src); veIdleCheck(); };
       src.start(t);
-      if (item.onstart) setTimeout(item.onstart, Math.max(0, (t - VE.ctx.currentTime) * 1000));
+      if (item.onstart) setTimeout(() => { if (item.epoch === VE.epoch) item.onstart(); }, Math.max(0, (t - VE.ctx.currentTime) * 1000));  // (not for a clip a barge-in stopped)
     }
   } finally { VE.pumping = false; veIdleCheck(); }
 }
@@ -3223,15 +3230,17 @@ function voiceSegments(chunk, lang){
 }
 // Feeds a streaming reply to the speaker one sentence at a time. Sentence ends
 // inside {{…}} don't count, and the very first chunk may break early at a comma
-// so the voice starts as soon as possible.
+// so the voice starts as soon as possible. speak.heard(answer) is the part of
+// the answer whose clips began playing (what an interrupted reply keeps).
 function makeReplySpeaker(lang, onFirst){
-  let said = 0, first = true;
+  let said = 0, first = true, heard = 0;
   const emit = (text) => {
-    const segs = voiceSegments(text, lang);
-    segs.forEach((s, i) => veSay(s.text, s.voice, { tail: i === segs.length - 1 ? 320 : 90, onstart: first && i === 0 ? onFirst : null }));
+    const segs = voiceSegments(text, lang), end = said + text.length, isFirst = first;
+    segs.forEach((s, i) => veSay(s.text, s.voice, { tail: i === segs.length - 1 ? 320 : 90,
+      onstart: i ? null : () => { heard = Math.max(heard, end); if (isFirst && onFirst) onFirst(); } }));
     if (segs.length) first = false;
   };
-  return (answer, done) => {
+  const speak = (answer, done) => {
     let i = said, depth = 0, cut = -1;
     for (; i < answer.length; i++) {
       const c = answer[i];
@@ -3248,6 +3257,8 @@ function makeReplySpeaker(lang, onFirst){
     }
     if (done && said < answer.length) { emit(answer.slice(said)); said = answer.length; }
   };
+  speak.heard = (answer) => answer.slice(0, heard);
+  return speak;
 }
 async function readAloud(btn, text){
   if (btn.classList.contains("on")) { veStopAudio(); btn.classList.remove("on"); return; }
@@ -3275,7 +3286,11 @@ function sayPhrase(text, el){
 // ═════════════════════════════════════════════════════════════════════════════
 // Voice conversation (Gemini Live / Claude voice-style)
 // ═════════════════════════════════════════════════════════════════════════════
-const voice = { on: false, starting: false, phase: "idle", listen: null, reply: null, loopId: 0 };
+const voice = { on: false, starting: false, phase: "idle", listen: null, interrupt: null, loopId: 0,
+                note: null,          // {kind, msg}: a problem kept under the orb until it clears (voiceError)
+                sttFails: 0,         // speech-to-text failures in a row
+                watch: 0,            // the no-audio watchdog's timer
+                t0: 0 };             // when the user's last utterance ended (performance.now), for the latency
 let holdDown = false;
 function patienceMs(){ return ({ quick: 650, normal: 1000, patient: 1600 })[prefs.patience] + (lesson ? 500 : 0); }
 function setPhase(p, sub){
@@ -3284,27 +3299,85 @@ function setPhase(p, sub){
   $("vstate").textContent = label;
   if (label !== _lastVoiceSaid) { _lastVoiceSaid = label; announce(label); }
   $("vstate").classList.toggle("shimmer", p === "thinking" || p === "transcribing");
-  $("vsub").textContent = sub != null ? sub : ({
+  $("vsub").textContent = sub != null ? sub : voice.note ? voice.note.msg : ({
     listening: prefs.turn === "hold" ? "" : "Go ahead — I'll answer when you pause",
     hearing: "Tap the orb when you're done",
     speaking: "Tap the orb or just start talking to interrupt",
     thinking: "", transcribing: "",
   }[p] || "");
 }
-function voiceNote(msg){ if (voice.on) $("vsub").textContent = msg; }
+// The one way a voice problem is told: kept under the orb (setPhase shows it
+// until voiceOk clears it) and said once in the chat per conversation and kind
+// (post "always": every time, for one that ends the conversation).
+const voiceErrSaid = new Set();
+function voiceError(msg, kind, post = "once"){
+  voice.note = { kind, msg };
+  if (voice.on) $("vsub").textContent = msg;
+  const key = (currentConvId || "") + "|" + kind;
+  if (post === "always" || (post && !voiceErrSaid.has(key))) { voiceErrSaid.add(key); sysMsg("⚠ " + escapeHtml(msg)); }
+}
+function voiceOk(kind){
+  if (voice.note?.kind !== kind) return;
+  voice.note = null;
+  if (voice.on) setPhase(voice.phase);
+}
+function micError(e){
+  const name = e?.name || "";
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return "Microphone blocked. To allow it: click the icon at the left of this window's address bar " +
+           "(or the ⋮ menu → Site settings), set Microphone to Allow, then press the voice button again.";
+  if (name === "NotFoundError" || name === "OverconstrainedError")
+    return "No microphone found. Plug one in (or pick one in the system's sound settings), then press the voice button again.";
+  if (name === "NotReadableError")
+    return "The microphone is in use by another app, or the system won't give it. Close that app, then press the voice button again.";
+  return `Microphone unavailable — ${e?.message || e}`;
+}
+function voiceMicLost(why){
+  if (!voice.on) return;
+  voiceError(`Voice conversation stopped: ${why}. Press the voice button to start again.`, "mic", "always");
+  stopVoice();
+  veClose(true);  // (a dead stream is not kept for the next start)
+}
+// Models load on first use (whisper; Kokoro after 10 idle minutes): one tiny
+// request each, as voice starts, so the first reply doesn't pay for them.
+// The results are thrown away; a failure is said now, not at the first turn.
+function voiceWarm(){
+  transcribe(veWav([new Float32Array(Math.round(VE.rate * 0.4))]), lesson?.lang?.code).then(r => {
+    if (r.error && voice.on) voiceError(`Speech recognition unavailable: ${r.error}`, "stt");
+  });
+  fetch("/api/speak", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Hi." }) })
+    .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`); await r.arrayBuffer(); voiceOk("tts"); })
+    .catch(e => { if (voice.on) voiceError(`Voice output unavailable: ${e.message || e} — replies are shown as text.`, "tts"); });
+}
+// No audio from the mic for 2 s (a suspended audio context, a stalled device):
+// wake the context once; still nothing → say so and stop.
+function voiceWatch(){
+  clearInterval(voice.watch);
+  let woke = false;
+  VE.lastChunk = performance.now();
+  voice.watch = setInterval(() => {
+    if (!voice.on) { clearInterval(voice.watch); return; }
+    if (performance.now() - VE.lastChunk < 2000) { woke = false; return; }
+    if (!woke && VE.ctx) { woke = true; VE.lastChunk = performance.now(); VE.ctx.resume().catch(() => {}); return; }
+    voiceMicLost("no sound has come from the microphone for 2 seconds");
+  }, 500);
+}
 async function startVoice(){
   if (voice.on || voice.starting) return voice.on;
   if (agent) { sysMsg("Voice isn't in Code mode — <code>/chat</code> first."); return false; }
   showChat();
   voice.starting = true;
   try { await veOpen(); }
-  catch (e) { sysMsg(`⚠ Microphone unavailable — ${escapeHtml(String(e.message || e))}`); return false; }
+  catch (e) { sysMsg("⚠ " + escapeHtml(micError(e))); return false; }
   finally { voice.starting = false; }
   voice.on = true; VE.muted = false; holdDown = false;
+  voice.note = null; voice.sttFails = 0;
   document.body.classList.add("voicing");
   syncVoiceControls();
   setPhase("starting");
   orbStart();
+  voiceWarm();
+  voiceWatch();
   voiceLoop(++voice.loopId);
   $("orb").focus();
   return true;
@@ -3312,6 +3385,7 @@ async function startVoice(){
 function stopVoice(){
   if (!voice.on) return;
   voice.on = false; voice.loopId++;
+  clearInterval(voice.watch); voice.note = null;
   voice.listen?.cancel(); voice.listen = null;
   veStopAudio();
   if (streaming) controller?.abort();
@@ -3351,6 +3425,7 @@ async function voiceLoop(id){
           if (alive() && l === voice.listen) stopPartials = partialsFor(l, lesson?.lang?.code);
         });
         chunks = await l.result;
+        voice.t0 = performance.now();  // (the end of what the user said: the latency is timed from here)
         stopPartials();
         if (voice.listen === l) voice.listen = null;
         if (chunks && eager && eager.heard === l.heard() && !chunksLoud(chunks.slice(eager.n), veThreshold() * 0.4))
@@ -3362,7 +3437,11 @@ async function voiceLoop(id){
       let r = chunks.eager ? await chunks.eager : null;
       if (!r || r.error || r.busy) r = await transcribe(veWav(chunks), lesson?.lang?.code);
       if (!alive()) break;
-      if (r.error) { setPhase("listening", "Couldn't transcribe: " + r.error); await new Promise(f => setTimeout(f, 1600)); continue; }
+      if (r.error) {  // (said under the orb at once; in the chat when it happens again)
+        voiceError(`Speech recognition failed: ${r.error}`, "stt", ++voice.sttFails >= 2 ? "once" : false);
+        continue;
+      }
+      voice.sttFails = 0; voiceOk("stt");
       text = r.text;
       if (!text || /^[\s.,!?…-]*$/.test(text)) continue;
     }
@@ -3370,9 +3449,19 @@ async function voiceLoop(id){
     // user cutting in the whole time.
     setPhase("thinking");
     veStopAudio();
-    const speak = makeReplySpeaker(lesson ? lesson.lang : null, () => { if (alive()) setPhase("speaking"); });
+    const t0 = text ? voice.t0 : 0;
+    const speak = makeReplySpeaker(lesson ? lesson.lang : null, () => {
+      if (t0) {  // end of speech → first audio, per turn: in the console and on the orb's tooltip
+        const ms = Math.round(performance.now() - t0);
+        console.info(`[voice] end of speech → first audio: ${ms} ms`);
+        $("orb").title = `Last reply: first audio ${(ms / 1000).toFixed(2)} s after you stopped speaking`;
+      }
+      if (alive()) setPhase("speaking");
+    });
+    // While the answer is prepared (nothing playing yet) a cough mustn't cancel
+    // it: there, a barge-in takes ~400 ms of speech.
     const barge = prefs.turn === "hold" ? veListen({ hold: true, endMs: patienceMs() })
-                : prefs.barge ? veListen({ barge: true, endMs: patienceMs() }) : null;
+                : prefs.barge ? veListen({ barge: true, endMs: patienceMs(), fireMs: () => voice.phase === "thinking" ? 400 : 200 }) : null;
     let interrupted = false;
     const onBarge = () => {
       if (!alive() || interrupted) return;
@@ -3384,9 +3473,12 @@ async function voiceLoop(id){
     barge?.started.then(onBarge);
     voice.interrupt = onBarge;
     const lf = text && live && !lesson ? liveFrame() : null;  // (5.5: spoken, with what is shown)
-    const res = await streamTurn(lf ? [{ type: "text", text }, { type: "image_url", image_url: { url: lf.url } }] : (text || KICKOFF), text, lf ? [lf] : [], { silentUser: !text, onStart: (c) => turnCtl = c, onDelta: (a, done) => { if (!interrupted && alive()) speak(a, done); } });
+    const res = await streamTurn(lf ? [{ type: "text", text }, { type: "image_url", image_url: { url: lf.url } }] : (text || KICKOFF), text, lf ? [lf] : [], { silentUser: !text, spoken: true, onStart: (c) => turnCtl = c, onDelta: (a, done) => { if (!interrupted && alive()) speak(a, done); },
+        // (kept: what was heard — or, with the voice output down, what was read)
+        cut: (a) => { const h = (voice.note?.kind === "tts" ? a : speak.heard(a)).trimEnd(); return h ? h + " [interrupted]" : ""; } });
     if (lf && !res?.error && !interrupted) liveSent(lf);
-    if (res?.error && alive()) { barge?.cancel(); setPhase("listening", "Something went wrong — see the chat. Still listening."); if (voice.interrupt === onBarge) voice.interrupt = null; await new Promise(f => setTimeout(f, 1800)); continue; }
+    if (res?.error && alive()) { barge?.cancel(); voiceError("The reply failed — the reason is in the chat. Still listening.", "chat", false); if (voice.interrupt === onBarge) voice.interrupt = null; continue; }
+    if (!res?.error) voiceOk("chat");
     if (!interrupted && alive()) await Promise.race([veIdle(), barge ? barge.started : new Promise(() => {})]);
     if (voice.interrupt === onBarge) voice.interrupt = null;
     if (!alive()) { barge?.cancel(); break; }
@@ -3395,6 +3487,7 @@ async function voiceLoop(id){
       // keep that capture rather than restarting and clipping their first words.
       if (!interrupted) setPhase("hearing");
       voice.listen = barge; pending = await barge.result;
+      voice.t0 = performance.now();
       if (voice.listen === barge) voice.listen = null;
     } else barge?.cancel();
   }
