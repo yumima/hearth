@@ -133,8 +133,24 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from .app import create_app
 
     cfg = cfgmod.load()
+    # Take the port FIRST, before the slow app start-up: a port another program
+    # holds is then reported in a moment, by name, not after the MCP servers load.
+    addrs, nets = [], {}
+    if cfg.remote:  # (5.14: the overlay's own addresses as well; never the LAN, never 0.0.0.0)
+        nets = devices.overlay_networks()
+        addrs = sorted(nets)
+        if not addrs:
+            print("[hearth client] remote access is on, but no overlay network (Tailscale, ZeroTier, WireGuard) is up: local only")
+    try:
+        sockets = _bind(cfg.host, addrs, cfg.port)
+    except OSError as e:
+        print(f"[hearth client] {e.strerror or e}", file=sys.stderr)
+        return 1
+
     print(f"[hearth client] serving http://{cfg.host}:{cfg.port}  (backend: {cfg.active().base_url})")
     print(f"[hearth client] open the UI at {_server_url(cfg)}")
+    if addrs:
+        print(f"[hearth client] remote access: http://{addrs[0]}:{cfg.port} for paired devices")
 
     # Record our PID so `hearth client stop`/`restart` can find this server (works whether
     # we were launched in the foreground or detached by _ensure_server). Remove it
@@ -146,50 +162,75 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except OSError:
         pid_file = None  # non-fatal: serve anyway, just not stoppable via pidfile
 
+    server = None
     try:
         app = create_app(cfg)
         server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port,
                                                log_level=getattr(args, "log_level", "info"),
                                                timeout_graceful_shutdown=5))  # (an open page doesn't hold it up)
         app.state.shutdown = lambda: (setattr(app.state, "closing", True), setattr(server, "should_exit", True))
-        sockets = None
-        if cfg.remote:  # (5.14: the overlay's own addresses as well; never the LAN, never 0.0.0.0)
-            import socket
-            nets = devices.overlay_networks()
-            addrs = sorted(nets)
-            if not addrs:
-                print("[hearth client] remote access is on, but no overlay network (Tailscale, ZeroTier, WireGuard) is up: local only")
-            else:
-                sockets = []
-                try:
-                    for a in [cfg.host, *addrs]:
-                        s = socket.socket(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM)
-                        sockets.append(s)
-                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                        s.bind((a, cfg.port))
-                except OSError as e:
-                    for s in sockets:
-                        s.close()
-                    print(f"[hearth client] can't listen on {a}:{cfg.port}: {e}", file=sys.stderr)
-                    return 1
-                app.state.remote_hosts = {a.lower() for a in addrs}
-                app.state.remote_nets = tuple(nets.values())
-                print(f"[hearth client] remote access: http://{addrs[0]}:{cfg.port} for paired devices")
+        if addrs:
+            app.state.remote_hosts = {a.lower() for a in addrs}
+            app.state.remote_nets = tuple(nets.values())
         server.run(sockets=sockets)
     except KeyboardInterrupt:
         pass  # uvicorn has shut down in order, and raises what it caught
     finally:
+        for s in sockets:
+            s.close()
         if pid_file is not None:
             try:
                 if pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
                     pid_file.unlink()
             except OSError:
                 pass
-    return 0 if server.started else 1
+    return 0 if server is not None and server.started else 1
 
 
-def _ensure_server(cfg: cfgmod.Config) -> bool:
+def _bind(host: str, extra: list[str], port: int) -> list:
+    """Bind host:port (and each extra address) now; raise OSError naming the
+    address, and the program holding the port when that is knowable."""
+    import errno
+    import socket
+    sockets = []
+    try:
+        for a in [host, *extra]:
+            s = socket.socket(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM)
+            sockets.append(s)
+            if os.name != "nt":  # (on Windows SO_REUSEADDR would let us take a port in use)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((a, port))
+            except OSError as e:
+                if e.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+                    raise OSError(e.errno, f"port {port} on {a} is already in use{_port_holder(port)}: "
+                                  f"stop that, or give hearth another `port` "
+                                  f"(hearth client config edit)") from e
+                raise OSError(e.errno, f"can't listen on {a}:{port}: {e.strerror or e}") from e
+    except OSError:
+        for s in sockets:
+            s.close()
+        raise
+    return sockets
+
+
+def _port_holder(port: int) -> str:
+    """' by <program> (pid N)' for whoever listens on the port, or '' if the OS
+    won't say (another user's process, or macOS without root)."""
+    try:
+        for c in psutil.net_connections(kind="tcp"):
+            if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.pid:
+                p = psutil.Process(c.pid)
+                cmd = " ".join(p.cmdline()) or p.name()
+                return f" by `{cmd[:80]}` (pid {c.pid})"
+    except (psutil.Error, OSError):
+        pass
+    return ""
+
+
+def _ensure_server(cfg: cfgmod.Config) -> str | None:
     """Ensure the client's server is up, starting it as a DETACHED process if needed.
+    Returns None once it's serving, else why not (in words for the person).
 
     The server must outlive the launcher. Chrome's single-instance reuse makes the
     spawned browser process exit immediately when a window for the profile already
@@ -197,38 +238,79 @@ def _ensure_server(cfg: cfgmod.Config) -> bool:
     in-process daemon-thread server died with it — the freshly-opened window then
     loaded a dead port ("first launch refused, second works"). A detached
     `hearth client serve` survives independently and is reused on the next open, so the
-    window always finds a live server. Returns True once it's serving."""
+    window always finds a live server."""
     if _server_up(cfg):
-        return True
-    # Send the detached server's output to a log file (was DEVNULL — which left no
-    # way to see why a start failed). `hearth client logs` tails it.
+        return None
+    # The detached server's output goes to a log file, so a failed start leaves its
+    # reason there: `hearth client logs` tails it, and we read its last line below.
+    lp = cfgmod.log_path()
     log = _open_server_log()
-    out = log or subprocess.DEVNULL
+    start = log.tell() if log is not None else 0
     try:
         if sys.platform == "win32":
             detached = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
         else:
             detached = {"start_new_session": True}
-        subprocess.Popen([sys.executable, "-m", "hearth_client", "serve"], **detached,
-                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([sys.executable, "-m", "hearth_client", "serve"], **detached,
+                                stdin=subprocess.DEVNULL, stdout=log or subprocess.DEVNULL,
+                                stderr=subprocess.STDOUT)
     finally:
         if log is not None:
             log.close()  # child inherited the fd; parent doesn't need its copy
-    # Cold start can take a while (fresh .pyc + the MCP SDK import); poll until up.
+    # Cold start can take a while (fresh .pyc + the MCP SDK import); poll until up,
+    # but stop the moment the server exits: it has failed, and says why in the log.
     deadline = time.monotonic() + 45.0
     while time.monotonic() < deadline:
         if _server_up(cfg):
-            return True
+            return None
+        if proc.poll() is not None:
+            return _last_line(lp, start) or f"the client's server stopped (exit {proc.returncode})"
         time.sleep(0.2)
-    return False
+    return f"the client's server didn't answer on {cfg.host}:{cfg.port} within 45 s"
+
+
+def _last_line(path: Path, start: int) -> str:
+    """The last non-blank line written to the log since offset `start`, without
+    its "[hearth client] " prefix."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            f.seek(start)
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    return lines[-1].removeprefix("[hearth client] ") if lines else ""
+
+
+def _tell_person(title: str, msg: str) -> None:
+    """Print, and when there is no terminal to see it (started from the app menu
+    or a desktop icon) show it on the desktop too — a click must never just do nothing."""
+    print(f"{title}: {msg}", file=sys.stderr)
+    try:
+        if sys.stderr.isatty():
+            return
+    except (AttributeError, ValueError):
+        pass
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, msg, title, 0x10)  # MB_ICONERROR
+        elif sys.platform == "darwin":
+            q = lambda t: '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            subprocess.run(["osascript", "-e", f"display alert {q(title)} message {q(msg)} as critical"],
+                           check=False, timeout=120)
+        elif shutil.which("notify-send"):
+            subprocess.run(["notify-send", "-a", "Hearth", "-i", "dialog-error", "-u", "critical",
+                            title, msg], check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def cmd_open(args: argparse.Namespace) -> int:
     cfg = cfgmod.load()
-    if not _ensure_server(cfg):
-        print(f"the client's server didn't come up on {cfg.host}:{cfg.port}. "
-              f"Run `hearth client serve` to see the error, or change `port` via "
-              f"`hearth client config edit`.", file=sys.stderr)
+    why = _ensure_server(cfg)
+    if why is not None:
+        _tell_person("Hearth couldn't open",
+                     f"{why}\n(details: `hearth client logs`)")
         return 1
     from . import desktop
     return desktop.open_window(_server_url(cfg))
@@ -270,11 +352,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
 def cmd_restart(args: argparse.Namespace) -> int:
     cmd_stop(args)
     cfg = cfgmod.load()
-    if _ensure_server(cfg):
+    why = _ensure_server(cfg)
+    if why is None:
         print(f"restarted on {cfg.host}:{cfg.port}  ·  logs: {cfgmod.log_path()}")
         return 0
-    print(f"it didn't come back up on {cfg.host}:{cfg.port} — see {cfgmod.log_path()}",
-          file=sys.stderr)
+    print(f"it didn't come back up: {why} — see {cfgmod.log_path()}", file=sys.stderr)
     return 1
 
 

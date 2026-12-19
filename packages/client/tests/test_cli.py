@@ -54,3 +54,29 @@ def test_config_roundtrip(tmp_path, monkeypatch):
     assert loaded.provider == "hearth" and loaded.model == "qwen3:8b"
     s = loaded.mcp_servers["fs"]
     assert s.command == "npx" and s.enabled is True and s.auto_approve == ["read_*"]
+
+
+def test_a_busy_port_is_refused_at_once_and_named(tmp_path):
+    """A port another program holds must fail the start in a moment with words the
+    person can act on — not a silent wait (2026-12-19: a stray http.server on 8765)."""
+    import socket
+
+    import pytest
+
+    from hearth_client import cli
+
+    other = socket.socket()
+    other.bind(("127.0.0.1", 0))
+    other.listen()
+    port = other.getsockname()[1]
+    try:
+        with pytest.raises(OSError) as e:
+            cli._bind("127.0.0.1", [], port)
+        assert f"port {port} on 127.0.0.1 is already in use" in e.value.strerror
+        assert "config edit" in e.value.strerror
+    finally:
+        other.close()
+    log = tmp_path / "log"
+    log.write_text("old run\n[hearth client] port 1 is already in use\n\n")
+    assert cli._last_line(log, 0) == "port 1 is already in use"
+    assert cli._last_line(log, log.stat().st_size) == ""
