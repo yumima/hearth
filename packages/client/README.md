@@ -104,6 +104,7 @@ mcp_servers:
     args: ["-y", "@modelcontextprotocol/server-filesystem", "~/projects"]
     enabled: true
     auto_approve: ["read_*", "list_*"]   # reads auto-run; writes are refused
+    call_timeout: 600                    # seconds one tool call may take (default 600)
 ```
 Any standard MCP **stdio** server works — `npx @modelcontextprotocol/server-*`,
 `uvx mcp-server-*`, or one of your own.
@@ -122,6 +123,8 @@ answers when you pause, speaks sentence by sentence as the reply streams, and
 stops the moment you start talking or tap the orb. **Hold to talk** (Space, or
 press-and-hold the orb) suits noisy rooms or long pauses; **M** mutes, **Esc**
 ends. The pause length and voice interruption are in Settings → Voice.
+Spoken answers are kept short and plain. If speech, transcription or the
+microphone fails, a note stays under the orb and the chat says why once.
 
 Under the hood: one mic stream feeds an AudioWorklet, so speech that cuts in
 keeps its first syllables (pre-roll), and it is sent to whisper as 16 kHz WAV.
@@ -156,6 +159,9 @@ web_search: true      # let hearth search the web in chats; false keeps them off
 providers:
   hearth: { type: openai, base_url: http://127.0.0.1:11435/v1 }
 ```
+If the file can't be read (a YAML mistake), the window says so in a banner,
+runs on the defaults, and saves nothing until it is fixed — your file is never
+written over. Changes made from the command line while the window runs are kept.
 
 ## Security
 It binds **loopback only** and runs a **localhost guard** — a Host-header
