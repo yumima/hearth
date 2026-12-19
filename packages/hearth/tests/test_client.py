@@ -163,3 +163,33 @@ def test_what_ends_it_lets_the_program_end_in_order(tree, tmp_path):
         os.killpg(p.pid, sig) if whole_group else p.send_signal(sig)
         assert p.wait(20) == 3 and (tmp_path / "how").read_text() == "ended\n", sig
         assert b"Traceback" not in p.stderr.read()
+
+
+def test_from_the_icon_what_went_wrong_reaches_the_person(monkeypatch, tmp_path):
+    """No terminal to read stderr (a desktop icon): "not here" and an engine that
+    would not start are shown on the desktop, with the reason."""
+    import io
+    import time
+
+    told = []
+    monkeypatch.setattr(sys, "stderr", io.StringIO())  # (not a tty)
+    monkeypatch.setattr(client.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(client.subprocess, "run", lambda cmd, **k: told.append(cmd))
+    monkeypatch.setattr(client.sys, "platform", "linux")
+    monkeypatch.setattr(client, "_WIN", False)
+
+    monkeypatch.setattr(client, "program", lambda: None)
+    assert client.open_window(None, []) == 1
+    assert told[-1][0] == "notify-send" and "not here" in told[-1][-1]
+
+    script = tmp_path / "window"
+    script.write_text("#!/bin/sh\nexit 0\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(client, "program", lambda: str(script))
+    def engine():
+        return "port 11435 is already in use"
+    assert client.open_window(engine, []) == 0
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not any("11435" in c[-1] for c in told):
+        time.sleep(0.02)
+    assert any(c[0] == "notify-send" and "engine didn't start" in c[-2] and "11435" in c[-1] for c in told)

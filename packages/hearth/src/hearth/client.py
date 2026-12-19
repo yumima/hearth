@@ -108,18 +108,49 @@ def _build_from(tree: Path, again: bool, say: install.Say) -> None:
                       "-e", f"{tree / 'packages' / 'client'}[gui]"], "Building the chat window")
 
 
+def tell_person(title: str, msg: str, echo: bool = True) -> None:
+    """Said on stderr (unless ``echo`` is False: it was already), and, when there
+    is no terminal to see it (started from the app menu or a desktop icon), on
+    the desktop too: a click must never just do nothing. (As hearth_client.cli's.)"""
+    if echo:
+        print(f"{title}: {msg}", file=sys.stderr)
+    try:
+        if sys.stderr is not None and sys.stderr.isatty():
+            return
+    except (AttributeError, ValueError):
+        pass
+    try:
+        if _WIN:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, msg, title, 0x10)  # MB_ICONERROR
+        elif sys.platform == "darwin":
+            q = lambda t: '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'  # noqa: E731
+            subprocess.run(["osascript", "-e", f"display alert {q(title)} message {q(msg)} as critical"],
+                           check=False, timeout=120)
+        elif shutil.which("notify-send"):
+            subprocess.run(["notify-send", "-a", "Hearth", "-i", "dialog-error", "-u", "critical", title, msg],
+                           check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def open_window(start_engine, args: list[str]) -> int:
     """The window, and beside it the engine: a click shows something at once, and
-    the window finds the engine when it is up."""
+    the window finds the engine when it is up. ``start_engine`` returns None once
+    it is up, else why not — said to the person, who may have no terminal."""
     import threading
 
     found = program()
     if found is None:
-        print("The chat window is not here — `hearth client install` builds it; plain `hearth` is in the terminal",
-              file=sys.stderr)
+        tell_person("Hearth couldn't open",
+                    "The chat window is not here — `hearth client install` builds it; plain `hearth` is in the terminal")
         return 1
     if start_engine is not None:
-        threading.Thread(target=start_engine, daemon=True).start()
+        def engine() -> None:
+            why = start_engine()
+            if why:
+                tell_person("Hearth's engine didn't start", f"{why}\n(details: `hearth logs`)", echo=False)
+        threading.Thread(target=engine, daemon=True).start()
     quiet = {"creationflags": subprocess.CREATE_NO_WINDOW} if _WIN and sys.stdout is None else {}
     p = subprocess.Popen([found, *args], env={**os.environ, "HEARTH_PROGRAM": launcher()}, **quiet)
     # A Ctrl-C at the terminal is the program's, which ends in order; what ends us, ends it.

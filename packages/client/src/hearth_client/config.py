@@ -12,7 +12,9 @@ section. Kept deliberately small here.
 
 from __future__ import annotations
 
+import copy
 import ipaddress
+import logging
 import os
 import threading
 import tempfile
@@ -24,6 +26,12 @@ import yaml
 
 # hearth's OpenAI-compatible gateway on loopback (see github.com/yumima/hearth).
 DEFAULT_HEARTH_URL = "http://127.0.0.1:11435/v1"
+
+log = logging.getLogger("hearth_client.config")
+
+
+class ConfigError(RuntimeError):
+    """config.yaml can't be read, so it is not written over: the reason, in words."""
 
 
 def own_token_header(url: str | None = None) -> dict[str, str]:
@@ -97,6 +105,9 @@ class Config:
     # name -> mcp_host.ServerConfig (kept as Any to avoid importing the MCP SDK
     # at config-import time; empty by default → it behaves as a plain chat).
     mcp_servers: dict = field(default_factory=dict)
+    # Not a setting: why config.yaml could not be read ("" when it could). While
+    # it is set these are the defaults, and save() refuses to write them over it.
+    load_error: str = ""
 
     def active(self) -> Provider:
         return self.providers.get(self.provider, Provider())
@@ -129,9 +140,21 @@ def _globs(v) -> list[str]:
     return [str(x) for x in v if isinstance(x, (str, int))] if isinstance(v, list) else []
 
 
+def _unreadable(p: Path, e: Exception) -> str:
+    """Why the settings file can't be read, for the person: its path, the line, the problem."""
+    mark = getattr(e, "problem_mark", None)
+    if mark is not None:
+        return f"{p} line {mark.line + 1}: {getattr(e, 'problem', None) or e}"
+    if isinstance(e, OSError):
+        return f"{p}: {e.strerror or e}"
+    return f"{p}: {e}"
+
+
 def load() -> Config:
     """Load config, falling back to all-defaults (hearth on :11435) when the file
-    is absent or unreadable — it must never fail to start over config."""
+    is absent or unreadable — it must never fail to start over config. An
+    unreadable file is not quietly replaced: ``load_error`` says why, and save()
+    won't write over it."""
     cfg = Config()
     p = config_path()
     if not p.exists():
@@ -139,12 +162,17 @@ def load() -> Config:
     try:
         data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         if not isinstance(data, dict):
-            raise yaml.YAMLError("not a mapping")
-    except (OSError, yaml.YAMLError):
+            raise ValueError("it is not a list of settings (name: value)")
+        return _parse(cfg, data)
+    except Exception as e:  # noqa: BLE001 (any setting of a wrong shape, too)
         # There are settings and they cannot be read: one of them may be
         # web_search: false, so the web stays off.
-        cfg.web_search = False
+        cfg = Config(web_search=False, load_error=_unreadable(p, e))
+        log.warning("settings unreadable, defaults in use (nothing is saved over them): %s", cfg.load_error)
         return cfg
+
+
+def _parse(cfg: Config, data: dict) -> Config:
     cfg.host = data.get("host", cfg.host)
     try:
         cfg.port = int(data.get("port", cfg.port))
@@ -235,12 +263,33 @@ def _upgrade_seeds(servers: dict) -> None:
         rag.env["HEARTH_RAG_ROOTS"] = os.pathsep.join(a for a in fs.args[2:] if not a.startswith("-"))
 
 
-_SAVE_LOCK = threading.Lock()
+_SAVE_LOCK = threading.RLock()
+
+
+def update(change, base: Config | None = None) -> Config:
+    """One change, made to config.yaml as it is NOW (read again, changed, written,
+    under one lock): what was changed since — by `hearth client …` while the
+    window ran — stays. ``base``: what to start from when there is no file yet.
+    Returns what was written. Raises ConfigError if the file can't be read."""
+    with _SAVE_LOCK:
+        if config_path().exists() or base is None:
+            cfg = load()
+        else:
+            cfg = copy.deepcopy(base)
+            cfg.load_error = ""  # (no file: nothing to write over)
+        change(cfg)
+        save(cfg)
+    return cfg
 
 
 def save(cfg: Config) -> Path:
-    """Write ``cfg`` back to ~/.config/hearth-client/config.yaml; returns the path."""
+    """Write ``cfg`` back to ~/.config/hearth-client/config.yaml; returns the path.
+    Refuses (ConfigError) when ``cfg`` is the defaults that stand in for a file
+    that can't be read: they would replace the person's settings."""
     p = config_path()
+    if cfg.load_error:
+        raise ConfigError(f"settings not saved: {cfg.load_error} — fix the file "
+                          f"(hearth client config edit), then restart the window (hearth client restart)")
     p.parent.mkdir(parents=True, exist_ok=True)
     data: dict = {
         "host": cfg.host,

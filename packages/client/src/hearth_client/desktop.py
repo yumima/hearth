@@ -10,6 +10,7 @@ whose icon runs bare ``hearth client`` (which opens the window).
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shlex
 import shutil
@@ -28,9 +29,22 @@ from pathlib import Path
 _WIN_W, _WIN_H = 1100, 850
 
 
+def _webview_backend() -> bool:
+    """Is there a webview for pywebview to show? On Linux it needs GTK (gi) or Qt
+    (qtpy); without either it only fails, with a traceback on every launch."""
+    if not sys.platform.startswith("linux"):
+        return True
+    return any(importlib.util.find_spec(m) is not None for m in ("gi", "qtpy"))
+
+
 def open_window(url: str) -> int:
+    """Show the window; 0 once one was shown, 1 if nothing could be opened.
+    The server is a detached process of its own (cli._ensure_server), so this
+    need not outlive the window."""
     # 1) pywebview — a real chrome-less native window using the OS webview.
     try:
+        if not _webview_backend():
+            raise ImportError("no GTK or Qt for pywebview")
         import webview  # type: ignore
 
         webview.create_window("Hearth", url, width=_WIN_W, height=_WIN_H, min_size=(420, 480))
@@ -45,11 +59,11 @@ def open_window(url: str) -> int:
     except Exception as e:  # backend missing / no display — fall through
         print(f"(pywebview unavailable: {e}; falling back to a browser window)", file=sys.stderr)
 
-    # 2) Chromium/Edge --app= → a chrome-less window. Use a DEDICATED profile so
-    # the launched binary is the window's own process, and BLOCK on it — the client's
-    # server is a daemon thread in THIS process, so if we returned here the
-    # process would exit and the server would die under the window (→ connection
-    # refused). Closing the window unblocks us and the client exits cleanly.
+    # 2) Chromium/Edge --app= → a chrome-less window, in a DEDICATED profile so
+    # the launched binary is the window's own process. We wait for it (the
+    # launcher's life is the window's, as a dock sees it); the server is a
+    # detached process and does not depend on this one. A browser that fails
+    # at once (no display, a bad profile) falls through to a tab.
     browser = _app_mode_browser()
     if browser:
         try:
@@ -72,22 +86,21 @@ def open_window(url: str) -> int:
                 cmd.append("--class=hearth-client")
                 if os.environ.get("DISPLAY"):  # XWayland (or X11) available
                     cmd.append("--ozone-platform=x11")
-            proc = subprocess.Popen(cmd)
-            proc.wait()
-            return 0
-        except OSError:
-            pass
+            import time
+            t0 = time.monotonic()
+            rc = subprocess.Popen(cmd).wait()
+            if rc == 0 or time.monotonic() - t0 > 15:
+                return 0  # (closed, or handed to a running one; a late crash is not a failed launch)
+            print(f"({Path(browser[0]).name} exited with {rc} at once; opening a browser tab instead)", file=sys.stderr)
+        except OSError as e:
+            print(f"({Path(browser[0]).name} could not be started: {e}; opening a browser tab instead)", file=sys.stderr)
 
-    # 3) Last resort: a normal browser tab. Block to keep the server alive.
-    import threading
-    print(f"Hearth is serving at {url} (no app-window backend — opened a browser tab).")
-    print("Leave this running; Ctrl-C to stop.")
-    webbrowser.open(url)
-    try:
-        threading.Event().wait()
-    except KeyboardInterrupt:
-        pass
-    return 0
+    # 3) Last resort: a normal browser tab (the server runs on without us).
+    if webbrowser.open(url):
+        print(f"Hearth is at {url} (no app window here: opened in a browser tab).")
+        return 0
+    print(f"no browser could be opened: Hearth is at {url}", file=sys.stderr)
+    return 1
 
 
 def _app_mode_browser() -> list[str] | None:

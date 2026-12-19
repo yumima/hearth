@@ -27,6 +27,7 @@ from pathlib import Path
 import httpx
 import psutil
 
+from . import __version__
 from . import config as cfgmod
 from . import devices
 
@@ -35,14 +36,23 @@ def _server_url(cfg: cfgmod.Config) -> str:
     return f"http://{cfg.host}:{cfg.port}/"
 
 
-def _server_up(cfg: cfgmod.Config, timeout: float = 0.5) -> bool:
-    """True only if *this client* is serving on the port — not some other app that
-    happens to answer /api/health (so we never reuse a foreign server)."""
+def _server_version(cfg: cfgmod.Config, timeout: float = 0.5) -> str | None:
+    """The version of the hearth client serving on the port ("" if it doesn't
+    say), or None if none is — not some other app that happens to answer
+    /api/health (so we never reuse a foreign server)."""
     try:
         r = httpx.get(f"http://{cfg.host}:{cfg.port}/api/health", timeout=timeout)
-        return r.status_code == 200 and r.json().get("app") == "hearth-client"
+        data = r.json()
+        if r.status_code == 200 and isinstance(data, dict) and data.get("app") == "hearth-client":
+            return str(data.get("version") or "")
     except (httpx.HTTPError, ValueError):
-        return False
+        pass
+    return None
+
+
+def _server_up(cfg: cfgmod.Config, timeout: float = 0.5) -> bool:
+    """True only if *this client* (any version) is serving on the port."""
+    return _server_version(cfg, timeout) is not None
 
 
 def _read_pid() -> int | None:
@@ -243,9 +253,20 @@ def _ensure_server(cfg: cfgmod.Config) -> str | None:
     in-process daemon-thread server died with it — the freshly-opened window then
     loaded a dead port ("first launch refused, second works"). A detached
     `hearth client serve` survives independently and is reused on the next open, so the
-    window always finds a live server."""
-    if _server_up(cfg):
+    window always finds a live server.
+
+    A server of another version (still running from before an update) is
+    stopped and this one started: it would serve the old page, from a folder
+    that may be gone."""
+    running = _server_version(cfg)
+    if running == __version__:
         return None
+    if running is not None:
+        print(f"[hearth client] the window's server is version {running or '(older)'}; starting {__version__}")
+        cmd_stop(argparse.Namespace())
+        if _server_up(cfg):
+            return (f"the window's server of version {running or '(older)'} is still running on "
+                    f"{cfg.host}:{cfg.port} and could not be stopped: `hearth client stop`, then open it again")
     # The detached server's output goes to a log file, so a failed start leaves its
     # reason there: `hearth client logs` tails it, and we read its last line below.
     lp = cfgmod.log_path()
@@ -316,13 +337,22 @@ def _tell_person(title: str, msg: str) -> None:
 
 def cmd_open(args: argparse.Namespace) -> int:
     cfg = cfgmod.load()
+    if cfg.load_error:  # (it opens on the defaults; nothing is saved over the file)
+        _tell_person("Hearth's settings can't be read",
+                     f"{cfg.load_error}\nThe window opens with the defaults and won't save over the file. "
+                     f"Fix it (hearth client config edit), then: hearth client restart")
     why = _ensure_server(cfg)
     if why is not None:
         _tell_person("Hearth couldn't open",
                      f"{why}\n(details: `hearth client logs`)")
         return 1
     from . import desktop
-    return desktop.open_window(_server_url(cfg))
+    url = _server_url(cfg)
+    rc = desktop.open_window(url)
+    if rc != 0:
+        _tell_person("Hearth couldn't show its window",
+                     f"no window or browser could be opened; the chat is at {url}")
+    return rc
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
@@ -802,7 +832,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except cfgmod.ConfigError as e:  # (a settings file that can't be read is not written over)
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
