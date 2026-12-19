@@ -261,8 +261,9 @@ _TEXT_EXTS = {
 
 # Voice calls to the engine: how long each may take, all told. A final
 # transcript the person is waiting on gets an answer (text or a reason) within
-# TRANSCRIBE_S, not minutes under a "Got it" shimmer; speech is one sentence.
-TRANSCRIBE_S, PARTIAL_S, SPEAK_S = 25.0, 15.0, 60.0
+# TRANSCRIBE_S (whisper on a CPU, or its first load, can take a while for a
+# 30 s utterance), not an endless "Got it" shimmer.
+TRANSCRIBE_S, PARTIAL_S, SPEAK_S = 120.0, 15.0, 120.0
 
 
 class _Gone(Exception):
@@ -1548,7 +1549,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     async def api_speak(request: Request):
         """Text-to-speech: proxy to the backend's OpenAI-style /audio/speech
         (hearth's Kokoro or Piper, or a cloud TTS) and return the audio bytes."""
-        body = await request.json()
+        body = await _json_body(request)
         text = (body.get("text") or "").strip()
         if not text:
             return JSONResponse({"error": "missing 'text'"}, status_code=400)
@@ -1697,7 +1698,13 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
     async def api_chat(request: Request) -> StreamingResponse:
         body = await _json_body(request)
         prov = app.state.cfg.active()
+        if app.state.host is None and app.state.mcp_starting:  # (the tool servers still starting: wait a little for them)
+            for _ in range(75):
+                await asyncio.sleep(0.2)
+                if app.state.host is not None or not app.state.mcp_starting:
+                    break
         host = app.state.host
+        no_tools_yet = host is None and app.state.mcp_starting  # (said in the turn, not answered quietly without them)
         messages = await asyncio.to_thread(_refs_to_data, list(body.get("messages") or []))  # (4.6: files → data)
         base = {k: v for k, v in body.items() if k not in ("messages", "stream", "project", "approve_tools",
                                                            "user_instructions", "tools_off", "style", "style_text", "chat_id", "spoken")}  # (approve_tools: pre-4.9 pages; ignored)
@@ -1791,6 +1798,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
                     messages[-1] = {**last, "content": [*last["content"], {"type": "text", "text": note}]}
                 else:
                     messages[-1] = {**last, "content": str(last.get("content") or "") + note}
+            if no_tools_yet:
+                yield _tool_frame("note", "", "", {"content": "the tool servers (web search, files…) are still starting: "
+                                                              "this answer is without them"})
             try:
                 for _round in range(MAX_TOOL_ROUNDS + 1):
                     final = _round == MAX_TOOL_ROUNDS  # (3.8) the rounds are spent: one more, without tools

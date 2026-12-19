@@ -14,7 +14,10 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
-- [`dd90c09`](https://github.com/yumima/hearth/commit/dd90c09) window: numbered lists keep counting across blank lines; h4–h6, rules and strikethrough
+- [`b45d52a`](https://github.com/yumima/hearth/commit/b45d52a) window: a failed turn gives the message back with the reason and Retry; nothing fails quietly
+- [`c17b7e7`](https://github.com/yumima/hearth/commit/c17b7e7) window: numbered lists keep counting across blank lines; h4–h6, rules and strikethrough
+- [`19eab58`](https://github.com/yumima/hearth/commit/19eab58) client: a settings file it can't read is said, and never saved over; the CLI's changes stay
+- [`5233585`](https://github.com/yumima/hearth/commit/5233585) voice: the chosen voice speaks, a barge-in frees the engine, and every voice failure is said
 - [`3526882`](https://github.com/yumima/hearth/commit/3526882) code agent: works from the window again, and takes a "no" as Claude Code does
 - [`e94e0ea`](https://github.com/yumima/hearth/commit/e94e0ea) client: a second click waits for the first; the log's last line is the reason
 - [`a6e9897`](https://github.com/yumima/hearth/commit/a6e9897) client: a click on the icon always answers; a busy port is named at once

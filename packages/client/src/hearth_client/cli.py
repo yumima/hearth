@@ -243,6 +243,13 @@ def _port_holder(port: int) -> str:
     return ""
 
 
+def _newer(a: str, b: str) -> bool:
+    """Is version `a` newer than `b`? ("0.4.10" > "0.4.9"; a part that isn't a number counts as 0)."""
+    def key(v: str) -> tuple:
+        return tuple(int(x) if x.isdigit() else 0 for x in v.split("."))
+    return key(a) > key(b)
+
+
 def _ensure_server(cfg: cfgmod.Config) -> str | None:
     """Ensure the client's server is up, starting it as a DETACHED process if needed.
     Returns None once it's serving, else why not (in words for the person).
@@ -255,12 +262,12 @@ def _ensure_server(cfg: cfgmod.Config) -> str | None:
     `hearth client serve` survives independently and is reused on the next open, so the
     window always finds a live server.
 
-    A server of another version (still running from before an update) is
-    stopped and this one started: it would serve the old page, from a folder
-    that may be gone."""
+    An older server (still running from before an update) is stopped and this
+    one started: it would serve the old page, from a folder that may be gone.
+    A newer one is kept."""
     running = _server_version(cfg)
-    if running == __version__:
-        return None
+    if running == __version__ or (running and _newer(running, __version__)):
+        return None  # (a newer one, e.g. after an update from another install, is kept: never replaced by an older)
     if running is not None:
         print(f"[hearth client] the window's server is version {running or '(older)'}; starting {__version__}")
         cmd_stop(argparse.Namespace())
