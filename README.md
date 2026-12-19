@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`d070f10`](https://github.com/yumima/hearth/commit/d070f10) speech: a request naming no voice is Piper's again, as it always was (the contract)
 - [`50f140b`](https://github.com/yumima/hearth/commit/50f140b) 0.4.1 is out (R.3)
 - [`0511cdd`](https://github.com/yumima/hearth/commit/0511cdd) 0.4.1: the window's review fixes, its voice and the coding agent in the window (R.3)
 - [`1c49b79`](https://github.com/yumima/hearth/commit/1c49b79) client: review fixes — long tools and transcripts aren't cut short; a turn says when its tools are still starting
