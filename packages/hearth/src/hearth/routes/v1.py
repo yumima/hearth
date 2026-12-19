@@ -511,19 +511,16 @@ async def _unless_disconnected(request: Request, coro):
 
 def _wants_kokoro(payload: dict) -> bool:
     """`model: "kokoro"`, or a Kokoro-shaped voice id ('af_heart') with no
-    model named, or neither named where Kokoro is installed (the default
-    /audio/voices names). `model: "piper"` (and any OpenAI model name) keeps
-    Piper. The one place the engine for a voice is chosen: clients send the
-    voice and leave the model out."""
+    model named. `model: "piper"` (and any OpenAI model name) keeps Piper, and
+    so does a request naming neither (the default an API client has always
+    had: unchanged under the contract). The one place the engine for a voice is
+    chosen: clients send the voice and leave the model out."""
     model = str(payload.get("model") or "").lower()
     if model == "kokoro":
         return True
     if model:
         return False
-    voice = payload.get("voice")
-    if voice is None or voice == "":
-        return kokoro_tts.installed()
-    return kokoro_tts.engine.is_voice_id(voice)
+    return kokoro_tts.engine.is_voice_id(payload.get("voice"))
 
 
 @router.post("/audio/speech")
