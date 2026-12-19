@@ -1717,7 +1717,9 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         # (no api_key): a cloud provider has no "vision" role, and its selected model
         # (e.g. gpt-4o) already handles images, so leave that request untouched.
         vmodel = app.state.cfg.vision_model
-        if vmodel and not prov.api_key and _has_image(messages):
+        to_vision = bool(vmodel and not prov.api_key and _has_image(messages)
+                         and base.get("model") != vmodel)  # (said to the page: B9)
+        if to_vision:
             base = {**base, "model": vmodel}
             # `think` stays: hearth's native path carries images (as base64), and
             # a question about a chart or a photo of a bill is the kind that
@@ -1772,7 +1774,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         async def gen():
             nonlocal tools  # (a model that takes no tools: dropped for the rest of the turn)
             # 4.15: how full the model's context is, before this turn's answer (an estimate)
-            yield f"data: {json.dumps({'hearth_context': {'used': used, 'limit': ctx or 0, 'budget': budget, 'trimmed': dropped, 'model': base.get('model')}})}\n\n".encode()
+            yield f"data: {json.dumps({'hearth_context': {'used': used, 'limit': ctx or 0, 'budget': budget, 'trimmed': dropped, 'model': base.get('model'), **({'vision': True} if to_vision else {})}})}\n\n".encode()
             if dropped:
                 yield f"data: {json.dumps({'hearth_note': {'trimmed': dropped}})}\n\n".encode()
             # (3.6; a project's own store: 3.7) never for a provider elsewhere: the files stay here

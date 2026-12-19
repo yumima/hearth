@@ -29,7 +29,9 @@ class _Buttons(HTMLParser):
 def test_one_live_region_dialogs_take_focus_and_every_button_has_a_name():
     html = PAGE.read_text(encoding="utf-8")
     body = html.split("<script>", 1)[0]
-    assert len(re.findall(r'aria-live="', body)) == 1 and 'id="announce"' in body
+    # one region speaks; the conversation's log role is quieted (B5: else a streaming answer is read twice)
+    assert len(re.findall(r'aria-live="(polite|assertive)"', body)) == 1 and 'id="announce"' in body
+    assert re.search(r'<div id="thread" role="log" aria-live="off"', body)
     for m in re.finditer(r'<div class="modal[^"]*"[^>]*>', body):
         assert 'role="dialog"' in m.group(0) and 'aria-modal="true"' in m.group(0) and 'tabindex="-1"' in m.group(0)
     p = _Buttons()

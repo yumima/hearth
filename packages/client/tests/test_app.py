@@ -406,9 +406,15 @@ def test_an_image_question_keeps_its_thinking(monkeypatch):
         yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
 
     monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
-    TestClient(create_app(cfgmod.Config()), base_url="http://localhost").post("/api/chat", json={
-        "model": "m", "think": True, "messages": [{"role": "user", "content": img}]})
+    c = TestClient(create_app(cfgmod.Config()), base_url="http://localhost")
+    body = c.post("/api/chat", json={"model": "m", "think": True, "messages": [{"role": "user", "content": img}]}).text
     assert got["model"] == "vision" and got["think"] is True
+    # B9: the page is told the picture moved the turn to the vision model (and not when nothing moved)
+    def ctx(body):
+        return next(json.loads(ln[6:])["hearth_context"] for ln in body.splitlines() if "hearth_context" in ln)
+    assert ctx(body)["vision"] is True and ctx(body)["model"] == "vision"
+    plain = c.post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]}).text
+    assert "vision" not in ctx(plain)
 
 
 def test_another_server_does_not_get_hearths_think(monkeypatch):
