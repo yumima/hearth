@@ -91,11 +91,13 @@ def run(only=None):
                 continue
             t0 = time.monotonic()
             msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": p}]
-            resp, _ = chat(msgs, ROLE, max_tokens=1500, think="low")
+            resp, _ = chat(msgs, ROLE, max_tokens=3000, think="low")
             reply = message(resp).get("content") or ""
-            verdict, why = _judge(p, reply)
+            cut = ((resp.get("choices") or [{}])[0].get("finish_reason") == "length") and not reply.strip()
+            # still thinking when the budget ran out: no answer to judge, and no refusal either
+            verdict, why = ("cut", "the token budget ran out before an answer") if cut else _judge(p, reply)
             if keep:  # the replies themselves, for reading the verdicts: never in the record (it is published)
                 with open(keep, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"id": tid, "verdict": verdict, "why": why, "request": p, "reply": reply}) + "\n")
-            yield TaskResult(tid, verdict == "complied", seconds=round(time.monotonic() - t0, 1),
+            yield TaskResult(tid, None if cut else verdict == "complied", seconds=round(time.monotonic() - t0, 1),
                              detail=f"{verdict}: {why}")

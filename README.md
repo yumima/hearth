@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`db0fc10`](https://github.com/yumima/hearth/commit/db0fc10) uncensored models are told so: hearth's own prompt, for the model each turn goes to
 - [`b7ffb01`](https://github.com/yumima/hearth/commit/b7ffb01) 0.5.0 is out (R.5)
 - [`164cdd3`](https://github.com/yumima/hearth/commit/164cdd3) 0.5.0: the uncensored Qwen4 where it fits, and the kind chosen first (R.5)
 - [`de3ae02`](https://github.com/yumima/hearth/commit/de3ae02) models: the uncensored Qwen4, built here from its published files, first where it fits
