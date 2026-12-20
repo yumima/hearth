@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`28597c2`](https://github.com/yumima/hearth/commit/28597c2) model_check: the progress line ticks on an event, each second, and stops as soon as the step does
 - [`6981398`](https://github.com/yumima/hearth/commit/6981398) tests: the progress test counts seconds going up, not on which tick (macOS CI)
 - [`4c2fea3`](https://github.com/yumima/hearth/commit/4c2fea3) model switching says what it is doing: seconds, disk read rate, each check by name; speed measured twice (R.7)
 - [`3b6fde1`](https://github.com/yumima/hearth/commit/3b6fde1) 0.5.2: Nemotron Cascade 3 offered, never recommended; --download-only builds built models (R.7)
