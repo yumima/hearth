@@ -1579,11 +1579,31 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             return JSONResponse({"error": r.text[:300] or f"{what} failed"}, status_code=r.status_code)
         return r
 
-    async def _context_for(prov, model: str) -> int | None:
+    def _context_for(info: dict | None, model: str) -> int | None:
         """The context, in tokens, the engine loads `model` (a role or a model
-        name) with; asked of the engine's /admin/roles and kept a minute per
-        engine. None when it isn't known (another server, an engine that didn't
-        answer: not kept, so the next turn asks again)."""
+        name) with, from its /admin/roles (`_roles_info`). None when it isn't
+        known (another server, an engine that didn't answer)."""
+        if info is None:
+            return None
+        roles = info.get("roles") if isinstance(info.get("roles"), dict) else {}
+        if isinstance(roles.get(model), dict) and roles[model].get("context"):
+            return roles[model]["context"]
+        same = [r.get("context") for r in roles.values()
+                if isinstance(r, dict) and r.get("model") == model and r.get("context")]
+        return max(same, default=None) or info.get("default_context") or None
+
+    def _uncensored_for(info: dict | None, model: str) -> bool:
+        """The engine says `model` (a role or a model name) does not refuse."""
+        info = info or {}
+        roles = info.get("roles") if isinstance(info.get("roles"), dict) else {}
+        if isinstance(roles.get(model), dict):  # a role
+            return roles[model].get("uncensored") is True
+        names = info.get("uncensored_models")  # a model, by name
+        return isinstance(names, list) and model.removesuffix(":latest") in names
+
+    async def _roles_info(prov) -> dict | None:
+        """The engine's /admin/roles, kept a minute per engine; None for another
+        server or an engine that didn't answer (not kept: the next turn asks again)."""
         if not prov.may_be_hearth():
             return None
         seen = getattr(app.state, "roles_seen", None)
@@ -1600,13 +1620,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             if not isinstance(info, dict):
                 return None
             hit = seen[prov.base_url] = (time.monotonic(), info)
-        info = hit[1]
-        roles = info.get("roles") if isinstance(info.get("roles"), dict) else {}
-        if isinstance(roles.get(model), dict) and roles[model].get("context"):
-            return roles[model]["context"]
-        same = [r.get("context") for r in roles.values()
-                if isinstance(r, dict) and r.get("model") == model and r.get("context")]
-        return max(same, default=None) or info.get("default_context") or None
+        return hit[1]
 
     # ── the coding agent: hearth's /agent/v1, for the window's Code mode ──────
     # The page never sees the agent token (it edits files and runs commands):
@@ -1759,7 +1773,10 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
             messages = prompts.expand_steps(messages, _fence)
         else:
             messages = [{k: v for k, v in m.items() if k != "steps"} for m in messages]
-        messages = prompts.with_system(messages, app.state.cfg.system_prompt)
+        # The engine's roles, asked once a turn (kept a minute): the model's context and whether it refuses.
+        roles_info = await _roles_info(prov)
+        uncensored = _uncensored_for(roles_info, str(base.get("model") or app.state.cfg.model))
+        messages = prompts.with_system(messages, app.state.cfg.system_prompt, uncensored)
         if body.get("user_instructions") is not False:  # (4.10; a lesson's tutor prompt goes without them)
             messages = projects.with_user_instructions(messages, app.state.cfg.instructions)
             messages = prompts.with_style(messages, body.get("style"), body.get("style_text"))  # (4.16)
@@ -1768,7 +1785,7 @@ def create_app(cfg: cfgmod.Config | None = None, host=None) -> FastAPI:
         messages = projects.with_instructions(messages, project)  # (3.7)
         if body.get("spoken") is True:  # a voice turn: heard, so short and plain
             messages = prompts.with_spoken(messages)
-        ctx = await _context_for(prov, str(base.get("model") or app.state.cfg.model))
+        ctx = _context_for(roles_info, str(base.get("model") or app.state.cfg.model))
         budget = int(ctx * prompts.HISTORY_SHARE) if ctx else prompts.FALLBACK_BUDGET
         used = sum(prompts.message_tokens(m) for m in messages)  # (4.15: the whole of it, before it's fitted)
         messages, dropped = prompts.fit(messages, budget)

@@ -14,7 +14,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .. import CONTRACT_VERSION, __version__
+from .. import catalog, CONTRACT_VERSION, __version__
 from .. import config as cfgmod
 from .. import hardware, ollama_supervisor
 from ..provision import Problem, Provisioner
@@ -137,12 +137,17 @@ async def get_roles(request: Request):
             # by default, so a cloud-bound role should never be invisible.
             # `context`: the window, in tokens, the role's model is loaded with
             # (a client sizes the history it sends against it).
+            # `uncensored`: the model is one that does not refuse (the window
+            # gives it a prompt that says so).
             name: {"model": r.model, "backend": r.backend,
                    "remote": cfg.role_is_remote(name),
-                   "context": _role_context(cfg, name)}
+                   "context": _role_context(cfg, name),
+                   "uncensored": catalog.is_uncensored(r.model)}
             for name, r in cfg.roles.items()
         },
         "default_context": ollama_supervisor.effective_default_context(),
+        # the catalog's models that do not refuse, for a client that names a model rather than a role
+        "uncensored_models": [m.model for m in catalog.chat_models() if m.uncensored],
     }
 
 

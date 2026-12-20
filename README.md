@@ -1,6 +1,7 @@
 # hearth
 
-**Local AI engine.** Open-weight models (e.g. Qwen) on Ollama, fitted to local
+**Local, uncensored AI engine.** Open-weight models on Ollama — by default an
+uncensored Qwen that doesn't refuse, or the standard one if you choose — fitted to local
 hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice,
 agents and MCP tools. Free to use, no signup. Linux, Windows, macOS. `hearth` in a
 folder starts the coding agent; **Hearth** in the app menu, the chat window.
@@ -14,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`b7ffb01`](https://github.com/yumima/hearth/commit/b7ffb01) 0.5.0 is out (R.5)
 - [`164cdd3`](https://github.com/yumima/hearth/commit/164cdd3) 0.5.0: the uncensored Qwen4 where it fits, and the kind chosen first (R.5)
 - [`de3ae02`](https://github.com/yumima/hearth/commit/de3ae02) models: the uncensored Qwen4, built here from its published files, first where it fits
 - [`884a88d`](https://github.com/yumima/hearth/commit/884a88d) tests: no test reaches this desktop; the engine stubs say they started
