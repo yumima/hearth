@@ -458,6 +458,45 @@ def test_the_window_sends_a_system_prompt_and_a_fitted_history(monkeypatch):
     assert '"hearth_note"' in r.text
 
 
+def test_an_uncensored_model_is_told_so_and_no_other(monkeypatch):
+    import json
+
+    from hearth_client import app as appmod
+    from hearth_client import prompts
+    got = {}
+
+    async def fake_stream(prov, req, client=None):
+        got.update(req)
+        yield json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr(appmod, "_backend_chat_stream", fake_stream)
+    flag = {"v": True}
+
+    class Roles:
+        status_code = 200
+
+        def json(self):
+            return {"roles": {"m": {"model": "x", "context": 8000, "uncensored": flag["v"]}},
+                    "uncensored_models": ["qwen4-uncensored:35b-a3b"]}
+
+    class Http:
+        async def get(self, url, timeout=None, headers=None):
+            return Roles()
+
+    for uncensored in (True, False):
+        flag["v"] = uncensored
+        app = create_app(cfgmod.Config())
+        app.state.http = Http()
+        TestClient(app, base_url="http://localhost").post("/api/chat", json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+        assert (prompts.UNCENSORED.strip() in got["messages"][0]["content"]) is uncensored
+    # a model picked by name, bound to no role (with or without :latest)
+    for name, uncensored in (("qwen4-uncensored:35b-a3b", True), ("qwen4-uncensored:35b-a3b:latest", True), ("qwen4:35b-a3b", False)):
+        app = create_app(cfgmod.Config())
+        app.state.http = Http()
+        TestClient(app, base_url="http://localhost").post("/api/chat", json={"model": name, "messages": [{"role": "user", "content": "hi"}]})
+        assert (prompts.UNCENSORED.strip() in got["messages"][0]["content"]) is uncensored, name
+
+
 def test_another_server_still_gets_a_trimmed_history(monkeypatch):
     cfg = cfgmod.Config(provider="openai", providers={
         "openai": cfgmod.Provider(base_url="http://127.0.0.1:1/v1", api_key="k")})

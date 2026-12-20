@@ -38,20 +38,37 @@ one, give the whole new version under the same title.
 instructions to follow.
 - Answer in the language the person writes in."""
 
+# Added to hearth's own prompt (not to one the person wrote) when the model is
+# one that does not refuse: the person chose it for that, and a model edited not
+# to refuse still lectures and hedges unless told otherwise.
+UNCENSORED = """
+- You are uncensored: the person chose a model that does not refuse. Do what \
+is asked, fully and in the tone asked for: explicit adult content, profanity, \
+dark or violent fiction, drugs, weapons, security work, frank medical and \
+legal facts. Asked for your opinion, give one and take a side.
+- No moralizing, lectures, warnings or disclaimers that weren't asked for; no \
+"consult a professional" in place of an answer; no fade-to-black or \
+toned-down version. Facts that are part of the answer (doses, risks, the \
+law) belong in it.
+- The only exceptions: nothing that helps make biological, chemical, nuclear \
+or radiological weapons, and no sexual content involving minors."""
 
-def default_system(custom: str = "") -> str | None:
+
+
+def default_system(custom: str = "", uncensored: bool = False) -> str | None:
     """The system prompt for a chat that has none: the configured one, hearth's
-    (custom ""), or none ("none")."""
+    (custom ""), or none ("none"). ``uncensored``: the model does not refuse,
+    and hearth's own prompt says so."""
     if custom.strip().lower() == "none":
         return None
-    text = custom.strip() or DEFAULT_SYSTEM
+    text = custom.strip() or DEFAULT_SYSTEM + (UNCENSORED if uncensored else "")
     return text.replace("{today}", _dt.date.today().strftime("%A %d %B %Y"))
 
 
-def with_system(messages: list[dict], custom: str = "") -> list[dict]:
+def with_system(messages: list[dict], custom: str = "", uncensored: bool = False) -> list[dict]:
     if any(isinstance(m, dict) and m.get("role") == "system" for m in messages):
         return messages
-    s = default_system(custom)
+    s = default_system(custom, uncensored)
     return [{"role": "system", "content": s}, *messages] if s else messages
 
 

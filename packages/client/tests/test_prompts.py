@@ -46,3 +46,20 @@ def test_every_system_message_is_kept():
             {"role": "system", "content": "b"}, {"role": "user", "content": "y"}]
     out, dropped = prompts.fit(msgs, 200, keep_last=1)
     assert [m["content"] for m in out if m["role"] == "system"] == ["a", "b"] and dropped == 1
+
+
+def test_hearths_prompt_tells_an_uncensored_model_so_and_a_persons_own_is_theirs():
+    from hearth_client import prompts
+    assert prompts.UNCENSORED.strip() not in prompts.default_system("")
+    assert prompts.UNCENSORED.strip() in prompts.default_system("", uncensored=True)
+    assert prompts.default_system("Be terse.", uncensored=True) == "Be terse."  # what they wrote, as they wrote it
+    assert prompts.default_system("none", uncensored=True) is None
+
+
+def test_the_window_and_hearth_chat_say_it_alike():
+    from hearth_client import prompts
+    from pathlib import Path
+    import re
+    block = lambda text: re.search(r'UNCENSORED = """.*?"""', text, re.S).group(0)  # noqa: E731
+    engine = (Path(prompts.__file__).parents[3] / "hearth" / "src" / "hearth" / "prompts.py").read_text()
+    assert block(engine) == block(Path(prompts.__file__).read_text())

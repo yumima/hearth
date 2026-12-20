@@ -143,6 +143,12 @@ def sampling(model: str, think: bool) -> dict:
     return dict((m.sampling.get("think" if think else "no_think") or {}) if m else {})
 
 
+def is_uncensored(model: str) -> bool:
+    """One of the catalog's models that does not refuse."""
+    m = find(model.removesuffix(":latest"))
+    return bool(m and m.uncensored)
+
+
 def build_of(model: str) -> dict:
     """How to build it here, or {} for one that is pulled."""
     m = find(model)

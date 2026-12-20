@@ -553,3 +553,20 @@ def test_stt_is_greedy_and_a_partial_is_skipped_while_busy(monkeypatch):
         assert r.json() == {"text": None, "busy": True}
     finally:
         v1._whisper_busy.release()
+
+
+def test_roles_say_which_models_do_not_refuse():
+    client, _ = _client()
+    client.app.state.cfg.roles["primary_chat"].model = "qwen4-uncensored:35b-a3b"
+    client.app.state.cfg.roles["coding"].model = "qwen4:35b-a3b"
+    roles = client.get("/admin/roles").json()["roles"]
+    assert roles["primary_chat"]["uncensored"] is True and roles["coding"]["uncensored"] is False
+    assert client.get("/admin/roles").json()["uncensored_models"] == ["qwen4-uncensored:35b-a3b"]
+
+
+def test_hearth_chat_tells_an_uncensored_model_so():
+    from hearth import prompts
+    assert prompts.UNCENSORED.strip() not in prompts.default_system()
+    s = prompts.default_system(uncensored=True)
+    assert prompts.UNCENSORED.strip() in s and "{today}" not in s
+    assert "biological" in s and "minors" in s  # its two exceptions

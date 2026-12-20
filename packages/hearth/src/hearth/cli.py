@@ -1845,9 +1845,13 @@ def _chat_mode(args: argparse.Namespace) -> int:
     chat_stats = Stats()  # (4.20)
     chat_images: list[str] = []
     retry_content = None
+    from . import prompts
+    # hearth's own system prompt (not one the person gave): chosen again each
+    # turn for the model the turn goes to, which /think off and /model change.
+    own_system = getattr(args, "own_system", False)
     if not history:  # hearth's own unless --system gives another ("none": no system prompt)
-        from . import prompts
         text = getattr(args, "system", None)
+        own_system = text is None
         text = prompts.default_system() if text is None else text
         if text and text.strip().lower() != "none":
             history.append({"role": "system", "content": text})
@@ -1873,6 +1877,7 @@ def _chat_mode(args: argparse.Namespace) -> int:
             continue
         if user == "/code":
             args.history, args.models["chat"], args.chat_settings = history, model, (think_on, show_think)
+            args.own_system = own_system
             return _SWITCH
         if user in ("/exit", "/quit"):
             break
@@ -1973,10 +1978,12 @@ def _chat_mode(args: argparse.Namespace) -> int:
                 print(f"{dim}system: {cur if cur else '(none)'}{reset}")
             elif arg.lower() == "none":
                 history = [h for h in history if h["role"] != "system"]
+                own_system = False
                 print(f"{dim}(no system prompt){reset}")
             else:
                 history = [h for h in history if h["role"] != "system"]
                 history.insert(0, {"role": "system", "content": arg})
+                own_system = False
                 print(f"{dim}(system prompt set){reset}")
             continue
         if user == "/status":
@@ -2060,6 +2067,10 @@ def _chat_mode(args: argparse.Namespace) -> int:
         if research:  # (3.10) the web, always, for research
             req.update({"research": "heavy" if research == "heavy" else True, "web_search": True,
                         "model": model, "think": "low"})
+        if own_system and history and history[0].get("role") == "system":
+            bound = cfg.roles.get(req["model"])
+            history[0] = {"role": "system", "content": prompts.default_system(
+                catalog.is_uncensored(bound.model if bound else req["model"]))}
         spin = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         # Instant feedback: in deep-think mode the model usually reasons for a
         # beat before the first token, so seed the spinner now instead of

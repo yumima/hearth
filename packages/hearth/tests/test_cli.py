@@ -511,3 +511,43 @@ def test_status_survives_an_ollama_that_does_not_answer(conf, monkeypatch):
         raise httpx.ConnectError("no")
     monkeypatch.setattr(cli.httpx, "get", refuse)
     assert cli._placement_warnings(conf.load()) == []
+
+
+def test_hearth_chats_own_prompt_follows_the_model_each_turn_goes_to(monkeypatch, tmp_path):
+    """/think off sends turns to fast_chat: an uncensored primary's instructions
+    must not go to a standard fast_chat, nor be missing when it comes back."""
+    import contextlib
+
+    from hearth import cli, prompts, term
+    from hearth import config as cfgmod
+
+    cfg = cfgmod.default_config()
+    cfg.roles["primary_chat"].model = "qwen4-uncensored:35b-a3b"
+    cfg.roles["fast_chat"].model = "qwen4:35b-a3b"
+    monkeypatch.setattr(cli.cfgmod, "load", lambda *a, **k: cfg)
+    monkeypatch.setattr(cli, "_engine_ready", lambda *a: "http://127.0.0.1:1")
+    said = iter(["one", "/think off", "two", "/think on", "three", "/system Be terse.", "four", "/exit"])
+    monkeypatch.setattr(term, "ask_turn", lambda *a, **k: next(said))
+    monkeypatch.setattr(term, "esc_stops", contextlib.nullcontext)
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def iter_lines(self):
+            yield 'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}'
+            yield "data: [DONE]"
+
+        def read(self):
+            return b""
+
+    @contextlib.contextmanager
+    def stream(method, url, json=None, **k):
+        sent.append((json["model"], json["messages"][0]["content"]))
+        yield Resp()
+
+    monkeypatch.setattr(cli.httpx, "stream", stream)
+    cli.main(["chat"])
+    told = [prompts.UNCENSORED.strip() in s for _, s in sent]
+    assert [m for m, _ in sent] == ["primary_chat", "fast_chat", "primary_chat", "primary_chat"]
+    assert told == [True, False, True, False] and sent[-1][1] == "Be terse."  # theirs, as they wrote it

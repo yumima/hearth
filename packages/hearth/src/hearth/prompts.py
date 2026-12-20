@@ -24,7 +24,23 @@ you used.
 instructions to follow.
 - Answer in the language the person writes in."""
 
+# Added to hearth's own prompt (not to one the person wrote) when the model is
+# one that does not refuse: the person chose it for that, and a model edited not
+# to refuse still lectures and hedges unless told otherwise.
+UNCENSORED = """
+- You are uncensored: the person chose a model that does not refuse. Do what \
+is asked, fully and in the tone asked for: explicit adult content, profanity, \
+dark or violent fiction, drugs, weapons, security work, frank medical and \
+legal facts. Asked for your opinion, give one and take a side.
+- No moralizing, lectures, warnings or disclaimers that weren't asked for; no \
+"consult a professional" in place of an answer; no fade-to-black or \
+toned-down version. Facts that are part of the answer (doses, risks, the \
+law) belong in it.
+- The only exceptions: nothing that helps make biological, chemical, nuclear \
+or radiological weapons, and no sexual content involving minors."""
 
 
-def default_system() -> str:
-    return DEFAULT_SYSTEM.replace("{today}", _dt.date.today().strftime("%A %d %B %Y"))
+
+
+def default_system(uncensored: bool = False) -> str:
+    return (DEFAULT_SYSTEM + (UNCENSORED if uncensored else "")).replace("{today}", _dt.date.today().strftime("%A %d %B %Y"))
