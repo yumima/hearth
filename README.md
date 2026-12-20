@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`cdd91bd`](https://github.com/yumima/hearth/commit/cdd91bd) 0.4.2 is out (R.4)
 - [`eeb3838`](https://github.com/yumima/hearth/commit/eeb3838) 0.4.2: the speech default restored; every suite at or above its baseline (R.4)
 - [`d070f10`](https://github.com/yumima/hearth/commit/d070f10) speech: a request naming no voice is Piper's again, as it always was (the contract)
 - [`50f140b`](https://github.com/yumima/hearth/commit/50f140b) 0.4.1 is out (R.3)
