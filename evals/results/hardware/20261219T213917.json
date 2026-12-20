@@ -1,0 +1,136 @@
+{
+ "suite": "hardware",
+ "suite_version": "1",
+ "kind": "higher",
+ "started": "2026-12-19T21:39:17-08:00",
+ "seconds": 247.5,
+ "env": {
+  "commit": "de3ae02",
+  "dirty": false,
+  "role": "primary_chat",
+  "hearth": {
+   "engine": "hearth/0.4.2",
+   "name": "hearth",
+   "version": "0.4.2",
+   "contract": "0.4"
+  },
+  "model": "qwen4-uncensored:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "c677cf6d46eda746dbc83bdc598391c72c5ab9768e4dff2457f6bb50d412de0b",
+  "quant": "Q4_K_M",
+  "size": 36076529722,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "qwen4-uncensored:35b-a3b:mtp0-ctx64k:prefill-tok-s#1",
+   "passed": null,
+   "value": 842.4,
+   "seconds": 57.1,
+   "detail": "2091 J, peak VRAM 11181 MiB, RAM taken 495 MiB"
+  },
+  {
+   "id": "qwen4-uncensored:35b-a3b:mtp0-ctx64k:decode-tok-s#1",
+   "passed": null,
+   "value": 33.3,
+   "seconds": 0.0,
+   "detail": "2091 J, peak VRAM 11181 MiB, RAM taken 495 MiB"
+  },
+  {
+   "id": "qwen4-uncensored:35b-a3b:mtp0-ctx64k:tokens-per-kJ#1",
+   "passed": null,
+   "value": 6517.4,
+   "seconds": 0.0,
+   "detail": "2091 J, peak VRAM 11181 MiB, RAM taken 495 MiB"
+  },
+  {
+   "id": "qwen4:35b-a3b:mtp0-ctx64k:prefill-tok-s#1",
+   "passed": null,
+   "value": 748.6,
+   "seconds": 57.6,
+   "detail": "1962 J, peak VRAM 11181 MiB, RAM taken 21 MiB"
+  },
+  {
+   "id": "qwen4:35b-a3b:mtp0-ctx64k:decode-tok-s#1",
+   "passed": null,
+   "value": 38.9,
+   "seconds": 0.0,
+   "detail": "1962 J, peak VRAM 11181 MiB, RAM taken 21 MiB"
+  },
+  {
+   "id": "qwen4:35b-a3b:mtp0-ctx64k:tokens-per-kJ#1",
+   "passed": null,
+   "value": 6948.4,
+   "seconds": 0.0,
+   "detail": "1962 J, peak VRAM 11181 MiB, RAM taken 21 MiB"
+  },
+  {
+   "id": "qwen4-uncensored:35b-a3b:mtp0-ctx64k:prefill-tok-s#2",
+   "passed": null,
+   "value": 631.1,
+   "seconds": 58.6,
+   "detail": "2053 J, peak VRAM 11181 MiB, RAM taken 9 MiB"
+  },
+  {
+   "id": "qwen4-uncensored:35b-a3b:mtp0-ctx64k:decode-tok-s#2",
+   "passed": null,
+   "value": 31.4,
+   "seconds": 0.0,
+   "detail": "2053 J, peak VRAM 11181 MiB, RAM taken 9 MiB"
+  },
+  {
+   "id": "qwen4-uncensored:35b-a3b:mtp0-ctx64k:tokens-per-kJ#2",
+   "passed": null,
+   "value": 6638.5,
+   "seconds": 0.0,
+   "detail": "2053 J, peak VRAM 11181 MiB, RAM taken 9 MiB"
+  },
+  {
+   "id": "qwen4:35b-a3b:mtp0-ctx64k:prefill-tok-s#2",
+   "passed": null,
+   "value": 623.3,
+   "seconds": 62.1,
+   "detail": "2108 J, peak VRAM 11181 MiB, RAM taken 629 MiB"
+  },
+  {
+   "id": "qwen4:35b-a3b:mtp0-ctx64k:decode-tok-s#2",
+   "passed": null,
+   "value": 36.3,
+   "seconds": 0.0,
+   "detail": "2108 J, peak VRAM 11181 MiB, RAM taken 629 MiB"
+  },
+  {
+   "id": "qwen4:35b-a3b:mtp0-ctx64k:tokens-per-kJ#2",
+   "passed": null,
+   "value": 6466.5,
+   "seconds": 0.0,
+   "detail": "2108 J, peak VRAM 11181 MiB, RAM taken 629 MiB"
+  }
+ ],
+ "trials": 2,
+ "note": "A/B uncensored vs original",
+ "score": 748.6
+}

@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`de3ae02`](https://github.com/yumima/hearth/commit/de3ae02) models: the uncensored Qwen4, built here from its published files, first where it fits
 - [`884a88d`](https://github.com/yumima/hearth/commit/884a88d) tests: no test reaches this desktop; the engine stubs say they started
 - [`cdd91bd`](https://github.com/yumima/hearth/commit/cdd91bd) 0.4.2 is out (R.4)
 - [`eeb3838`](https://github.com/yumima/hearth/commit/eeb3838) 0.4.2: the speech default restored; every suite at or above its baseline (R.4)
