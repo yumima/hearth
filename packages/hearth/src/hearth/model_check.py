@@ -9,7 +9,10 @@ text. A model that fails one of those makes every program using it look broken.
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
@@ -103,13 +106,51 @@ class Checker:
         split model is never all there, by design: its context was sized for it."""
         steps = [s for s in CONTEXT_STEPS if LEAST_CONTEXT <= s <= context] if on_gpu and not split else [context]
         steps = steps or [context]
+        blob = self._blob()
+        size = f", {os.path.getsize(blob) / 1e9:.1f} GB" if blob else ""
         for i, c in enumerate(steps):
-            self._say(f"Loading it with room for {c} tokens…")
-            r = self._chat_any([{"role": "user", "content": "Say OK."}], c, 4)
+            text = f"Loading {self.model}{size}" + (f" ({c // 1024}K context)" if i else "")  # (a lower one: said)
+            r = self._while(text, lambda c=c: self._chat_any([{"role": "user", "content": "Say OK."}], c, 4),
+                            _reading(blob))
             share = self._share()
             if not on_gpu or share >= _ON_GPU or i == len(steps) - 1:
                 return c, share, (r.get("load_duration") or 0) / 1e9
         raise AssertionError
+
+    def _while(self, text: str, work: Callable[[], dict], more: Callable[[], str] = lambda: "") -> dict:
+        """work(), with text, the seconds it has taken, and more() said each second
+        meanwhile: a load or a check can take a minute, and a line that does not
+        change looks like one that has stopped."""
+        done: list = []
+
+        def go() -> None:
+            try:
+                done.append((True, work()))
+            except BaseException as e:  # raised again here, in the caller's thread
+                done.append((False, e))
+
+        t0 = time.monotonic()
+        threading.Thread(target=go, daemon=True).start()
+        while not done:
+            extra = more()
+            self._say(f"{text}… {time.monotonic() - t0:.0f} s" + (f", {extra}" if extra else ""))
+            for _ in range(10):
+                if done:
+                    break
+                time.sleep(0.1)
+        ok, value = done[0]
+        if not ok:
+            raise value
+        return value
+
+    def _blob(self) -> str:
+        """The model's weights file, if this Ollama is on this computer."""
+        try:
+            text = self._http.post(self.base + "/api/show", json={"model": self.model}).json().get("modelfile", "")
+        except (httpx.HTTPError, ValueError):
+            return ""
+        path = next((ln[5:].strip() for ln in text.splitlines() if ln.startswith("FROM /")), "")
+        return path if path and os.path.isfile(path) else ""
 
     # ── what it has to be able to do ─────────────────────────────────────────
     def _json(self, c: int) -> bool:
@@ -163,6 +204,8 @@ class Checker:
               ("it does not use tools correctly", "_tool"),
               ("it does not copy figures exactly", "_figures"),
               ("it loses facts in a long text", "_long"))
+    SAYING = {"_json": "answers in JSON", "_tool": "uses a tool", "_figures": "copies figures",
+              "_long": "finds a fact in a long text"}
 
     def _speed(self, c: int) -> float:
         r = self._chat_any([{"role": "user", "content": "Write three sentences about the sea."}], c, 120)
@@ -173,14 +216,15 @@ class Checker:
         res = Result()
         try:
             res.context, res.gpu_share, res.load_seconds = self.load(context, on_gpu, split)
-            self._say("Measuring its speed…")
-            res.tokens_per_second = round(self._speed(res.context), 1)
-            for words, name in self.CHECKS:
-                if name == "_long" and not on_gpu:
-                    continue  # minutes on a processor, for an answer known from the model itself
-                self._say("Checking what it can do…")
+            # twice, the better kept: just after a load the system is still reading in what the GPU has no room for
+            res.tokens_per_second = round(self._while(
+                "Measuring its speed", lambda: max(self._speed(res.context), self._speed(res.context))), 1)
+            checks = [(w, n) for w, n in self.CHECKS if on_gpu or n != "_long"]  # (_long: minutes on a processor)
+            for k, (words, name) in enumerate(checks, 1):
+                what = self.SAYING[name]
                 try:
-                    passed = getattr(self, name)(res.context)
+                    passed = self._while(f"Checking what it can do ({k} of {len(checks)}: {what})",
+                                         lambda name=name: getattr(self, name)(res.context))
                 except (RuntimeError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
                     passed = False  # refused ("does not support tools"), or no answer in time
                 if not passed:
@@ -190,3 +234,40 @@ class Checker:
         except (RuntimeError, httpx.HTTPError, ValueError, KeyError) as e:
             res.error = str(e) or type(e).__name__
         return res
+
+
+def _reading(blob: str) -> Callable[[], str]:
+    """A function saying how fast Ollama's runner is reading the weights file
+    from disk ("reading 1.2 GB/s"), where that can be seen (Linux), else "".
+    A rate, not a total: the runner reads parts of the file twice (to the GPU,
+    and mapped), so its total runs past the file's size. From the file cache
+    nothing is counted, and it is quick anyway."""
+    last: list = []
+
+    def say() -> str:
+        got = _read_bytes(blob)
+        now = time.monotonic()
+        if got is None:
+            return ""
+        rate = (got - last[0]) / (now - last[1]) if last and now > last[1] else 0.0
+        last[:] = [got, now]
+        return f"reading {rate / 1e9:.1f} GB/s" if rate >= 5e7 else ""
+    return say
+
+
+def _read_bytes(blob: str) -> int | None:
+    """Bytes the process that has blob open has read from disk; None if none is seen."""
+    if not blob or not os.path.isdir("/proc"):
+        return None
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if blob.encode() not in f.read():
+                    continue
+            with open(f"/proc/{pid}/io") as f:
+                return next((int(ln.split()[1]) for ln in f if ln.startswith("read_bytes:")), None)
+        except (OSError, ValueError):
+            continue
+    return None

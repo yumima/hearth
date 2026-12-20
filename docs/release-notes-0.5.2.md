@@ -12,6 +12,7 @@ Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth ro
   | Citations | 3–4/11 | 11/11 |
 
   It follows instructions planted in web pages, so don't use it with web search or other tools on content you don't trust. In longer chats it often returns an empty reply. Qwen4 stays the default. Switch with `hearth model use nemotron-cascade-3:30b-a3b`, and back with `hearth model use qwen4-uncensored:35b-a3b`.
+- **Switching models shows what is happening.** `hearth model use` and `hearth model install` used to show a single line, "Loading it with room for 65536 tokens…", for up to a minute. That line now counts the seconds and, on Linux, shows how fast the model is being read from disk. Each step afterwards (measuring speed, then the four checks) gets its own line with how long it took. The speed is measured twice and the better result kept: the first run, just after loading, catches the system still reading the model in, and on this laptop it reported 8 tokens a second for a model that runs at 30.
 - `hearth model install --download-only` now builds the models hearth builds from their published files (the uncensored Qwen4, Cascade 3). Before, it asked a registry for them and wrongly blamed Ollama's version when that failed.
 
 Everything in [0.5.1](release-notes-0.5.1.md) is included.

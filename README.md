@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`3b6fde1`](https://github.com/yumima/hearth/commit/3b6fde1) 0.5.2: Nemotron Cascade 3 offered, never recommended; --download-only builds built models (R.7)
 - [`a387226`](https://github.com/yumima/hearth/commit/a387226) catalog: Nemotron Cascade 3 30B-A3B, offered and never recommended; --download-only builds a built model
 - [`28e87b9`](https://github.com/yumima/hearth/commit/28e87b9) 0.5.1 is out (R.6)
 - [`3c1cfa3`](https://github.com/yumima/hearth/commit/3c1cfa3) 0.5.1: uncensored models answer fully, without lectures; hearth says it is uncensored (R.6)

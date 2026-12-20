@@ -623,13 +623,17 @@ class _Jobs:
         body = {"kind": kind, "what": what, "anyway": anyway}
         job = self.own.submit(**body).as_dict() if self.own else self._ask("POST", "/admin/jobs", json=body)
         shown = ""
+        width = max(40, shutil.get_terminal_size((80, 24)).columns - 1)
         try:
             while job["stage"] not in ("done", "failed", "stopped"):
-                text = job["message"] or "Waiting…"
+                text = job["message"] or "Waiting for the engine…"
                 if job["stage"] == "download" and job["total"]:
                     text += f"  {job['done'] / 1e9:.2f} of {job['total'] / 1e9:.2f} GB"
                 if text != shown:
-                    print("\r" + text.ljust(78)[:78], end="", flush=True)
+                    # a step that is over stays on its line, with its time; the next one gets its own
+                    if shown and text.split("…")[0] != shown.split("…")[0] and not shown.startswith("Waiting"):
+                        print()
+                    print("\r" + text.ljust(width)[:width], end="", flush=True)
                     shown = text
                 time.sleep(0.5)
                 jobs = self.state()["jobs"] if self.base else [j.as_dict() for j in self.own._jobs]
@@ -643,7 +647,7 @@ class _Jobs:
             else:
                 self._ask("POST", f"/admin/jobs/{job['id']}/stop")
             job = {**job, "stage": "stopped", "message": "Stopped. Start it again to go on."}
-        print("\r" + " " * 78 + "\r" + job["message"])
+        print("\r" + " " * width + "\r" + job["message"])
         return job
 
 
