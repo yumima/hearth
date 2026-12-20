@@ -14,6 +14,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`164cdd3`](https://github.com/yumima/hearth/commit/164cdd3) 0.5.0: the uncensored Qwen4 where it fits, and the kind chosen first (R.5)
 - [`de3ae02`](https://github.com/yumima/hearth/commit/de3ae02) models: the uncensored Qwen4, built here from its published files, first where it fits
 - [`884a88d`](https://github.com/yumima/hearth/commit/884a88d) tests: no test reaches this desktop; the engine stubs say they started
 - [`cdd91bd`](https://github.com/yumima/hearth/commit/cdd91bd) 0.4.2 is out (R.4)
