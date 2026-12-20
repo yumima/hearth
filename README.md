@@ -1,6 +1,6 @@
 # hearth
 
-**Local, uncensored AI engine.** Open-weight models on Ollama — by default an
+**Local AI engine, uncensored.** Open-weight models on Ollama — by default an
 uncensored Qwen that doesn't refuse, or the standard one if you choose — fitted to local
 hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice,
 agents and MCP tools. Free to use, no signup. Linux, Windows, macOS. `hearth` in a
@@ -11,28 +11,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-19)
+## Today's commits (2026-12-20)
 
 Latest first.
 
-- [`db0fc10`](https://github.com/yumima/hearth/commit/db0fc10) uncensored models are told so: hearth's own prompt, for the model each turn goes to
-- [`b7ffb01`](https://github.com/yumima/hearth/commit/b7ffb01) 0.5.0 is out (R.5)
-- [`164cdd3`](https://github.com/yumima/hearth/commit/164cdd3) 0.5.0: the uncensored Qwen4 where it fits, and the kind chosen first (R.5)
-- [`de3ae02`](https://github.com/yumima/hearth/commit/de3ae02) models: the uncensored Qwen4, built here from its published files, first where it fits
-- [`884a88d`](https://github.com/yumima/hearth/commit/884a88d) tests: no test reaches this desktop; the engine stubs say they started
-- [`cdd91bd`](https://github.com/yumima/hearth/commit/cdd91bd) 0.4.2 is out (R.4)
-- [`eeb3838`](https://github.com/yumima/hearth/commit/eeb3838) 0.4.2: the speech default restored; every suite at or above its baseline (R.4)
-- [`d070f10`](https://github.com/yumima/hearth/commit/d070f10) speech: a request naming no voice is Piper's again, as it always was (the contract)
-- [`50f140b`](https://github.com/yumima/hearth/commit/50f140b) 0.4.1 is out (R.3)
-- [`0511cdd`](https://github.com/yumima/hearth/commit/0511cdd) 0.4.1: the window's review fixes, its voice and the coding agent in the window (R.3)
-- [`1c49b79`](https://github.com/yumima/hearth/commit/1c49b79) client: review fixes — long tools and transcripts aren't cut short; a turn says when its tools are still starting
-- [`b45d52a`](https://github.com/yumima/hearth/commit/b45d52a) window: a failed turn gives the message back with the reason and Retry; nothing fails quietly
-- [`c17b7e7`](https://github.com/yumima/hearth/commit/c17b7e7) window: numbered lists keep counting across blank lines; h4–h6, rules and strikethrough
-- [`19eab58`](https://github.com/yumima/hearth/commit/19eab58) client: a settings file it can't read is said, and never saved over; the CLI's changes stay
-- [`5233585`](https://github.com/yumima/hearth/commit/5233585) voice: the chosen voice speaks, a barge-in frees the engine, and every voice failure is said
-- [`3526882`](https://github.com/yumima/hearth/commit/3526882) code agent: works from the window again, and takes a "no" as Claude Code does
-- [`e94e0ea`](https://github.com/yumima/hearth/commit/e94e0ea) client: a second click waits for the first; the log's last line is the reason
-- [`a6e9897`](https://github.com/yumima/hearth/commit/a6e9897) client: a click on the icon always answers; a busy port is named at once
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
