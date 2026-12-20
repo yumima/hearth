@@ -44,6 +44,8 @@ class FakeOllama:
         self.chat_error = ""
         self.refuses_think = self.refuses_tools = self.stalls = False
         self.pulled: list[str] = []
+        self.blobs: dict[str, int] = {}   # digest → bytes received
+        self.created: list[dict] = []
         self.chats: list[dict] = []
         outer = self
 
@@ -68,13 +70,28 @@ class FakeOllama:
                 else:
                     self._reply({"version": "fake"})
 
+            def do_HEAD(self):
+                self.send_response(200 if self.path.rsplit("/", 1)[-1] in outer.blobs else 404)
+                self.end_headers()
+
             def do_DELETE(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 found = outer.models.pop(body["model"], None)
                 self._reply({} if found else {"error": "not found"}, 200 if found else 404)
 
             def do_POST(self):
+                if self.path.startswith("/api/blobs/"):
+                    data = self.rfile.read(int(self.headers["Content-Length"])) if self.headers.get("Content-Length") \
+                        else self._chunked()
+                    outer.blobs[self.path.rsplit("/", 1)[-1]] = len(data)
+                    return self._reply({}, 201)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/api/create":
+                    if any(d not in outer.blobs for d in body["files"].values()):
+                        return self._reply({"error": "blob not found"}, 400)
+                    outer.created.append(body)
+                    outer.models[body["model"]] = outer.serves.get(body["model"], catalog.digest_of(body["model"]) or "d" * 64)
+                    return self._reply({"status": "success"})
                 if self.path == "/api/pull":
                     self._pull(body["model"])
                 elif self.path == "/api/chat":
@@ -90,6 +107,14 @@ class FakeOllama:
                                  "eval_count": 100, "eval_duration": int(100 / outer.speed * 1e9)})
                 else:
                     self._reply({})
+
+            def _chunked(self) -> bytes:
+                out = b""
+                while (n := int(self.rfile.readline().strip(), 16)):
+                    out += self.rfile.read(n)
+                    self.rfile.readline()
+                self.rfile.readline()
+                return out
 
             def _pull(self, model):
                 outer.pulled.append(model)
@@ -461,6 +486,38 @@ def test_a_file_that_is_not_the_published_one_is_not_kept(files, tmp_path):
     with pytest.raises(Problem, match="not the published file"):
         provision.fetch(files, dest, "0" * 64)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_model_that_is_built_here(prov, ollama, files, monkeypatch):
+    import hashlib
+
+    digest = hashlib.sha256(_Files.data).hexdigest()
+    recipe = {"url": files.rsplit("/", 1)[0] + "/", "renderer": "qwen4", "parser": "qwen4", "parameters": {"top_k": 20},
+              "files": [{"name": "m.gguf", "sha256": digest, "size": len(_Files.data)}]}
+    monkeypatch.setattr(provision.catalog, "build_of", lambda m: recipe if m == "mine:1b" else {})
+    job = _do(prov, what="mine:1b")
+    assert job.stage == "done", job.message
+    assert ollama.pulled == [EMBED]  # built, not pulled
+    assert ollama.blobs == {f"sha256:{digest}": len(_Files.data)}
+    assert ollama.created == [{"model": "mine:1b", "files": {"m.gguf": f"sha256:{digest}"}, "stream": False,
+                               "renderer": "qwen4", "parser": "qwen4", "parameters": {"top_k": 20}}]
+    assert not (prov.build_dir("mine:1b") / "m.gguf").exists()  # Ollama has its own copy
+    assert cfgmod.load().roles["primary_chat"].model == "mine:1b"
+    # a file that is not the published one is never handed to Ollama
+    recipe["files"][0]["sha256"] = "0" * 64
+    ollama.created.clear()
+    ollama.models.pop("mine:1b")
+    job = _do(prov, what="mine:1b")
+    assert job.stage == "failed" and "not the published file" in job.message and not ollama.created
+
+
+def test_the_uncensored_qwen4_is_built_from_pinned_checked_files():
+    r = catalog.build_of("qwen4-uncensored:35b-a3b")
+    assert "/resolve/" in r["url"] and len(r["url"].split("/resolve/")[1].strip("/")) == 40  # a commit, not a branch
+    assert all(len(f["sha256"]) == 64 and f["size"] > 0 for f in r["files"])
+    assert (r["renderer"], r["parser"]) == ("qwen4", "qwen4")
+    assert catalog.find("qwen4-uncensored:35b-a3b").download == sum(f["size"] for f in r["files"])
+    assert catalog.build_of("qwen4:35b-a3b") == {}
 
 
 # ── over HTTP ─────────────────────────────────────────────────────────────────

@@ -61,7 +61,7 @@ def main(argv=None) -> int:
         t0, started = time.monotonic(), record.now()
         other = getattr(mod, "AGENT", "hearth") != "hearth"
         env = record.environment(getattr(mod, "ROLE", "primary_chat"),
-                                 os.environ.get("HEARTH_EVAL_MODEL", "qwen4:35b-a3b") if other else None)
+                                 os.environ.get("HEARTH_EVAL_MODEL", "qwen4-uncensored:35b-a3b") if other else None)
         if hasattr(mod, "AGENT"):
             env["agent"] = mod.AGENT
         tasks = []

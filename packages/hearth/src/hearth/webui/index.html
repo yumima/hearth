@@ -28,6 +28,13 @@ progress{width:100%;height:8px;accent-color:var(--accent)}
 input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);flex:1 1 220px;min-width:0}
 summary{cursor:pointer;color:var(--dim);margin:8px 0}
 #offline{display:none;border-color:var(--bad)}
+.kinds{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 6px}
+.kind{display:block;text-align:left;font-weight:400;padding:12px 14px;border-radius:10px}
+.kind b{display:block;font-weight:600}.kind span{font-size:13px;color:var(--dim)}
+.kind[aria-checked=true]{border:2px solid var(--accent);padding:11px 13px;background:var(--soft)}
+.card.pick{border:2px solid var(--accent);padding:16px 18px}
+.card.pick b{font-size:16px}
+@media (max-width:520px){.kinds{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -38,6 +45,10 @@ summary{cursor:pointer;color:var(--dim);margin:8px 0}
 
   <h2>Chat model</h2>
   <p class="dim">It is downloaded once, then checked on this computer before it is used. Nothing is uploaded.</p>
+  <div class="kinds" role="radiogroup" aria-label="Which kind of model">
+    <button type="button" class="kind" role="radio" id="kind-uncensored" data-kind="uncensored"><b>Answers everything</b><span>Uncensored: it does not refuse. What you ask it, and do with its answers, is up to you.</span></button>
+    <button type="button" class="kind" role="radio" id="kind-standard" data-kind="standard"><b>Standard</b><span>As its makers trained it: it declines some requests.</span></button>
+  </div>
   <div id="offers"></div>
   <details><summary>Another model</summary>
     <form id="other" class="card"><div><label for="name">Any model Ollama can download, by its name. Not tested with hearth; check its licence.</label></div>
@@ -56,7 +67,7 @@ summary{cursor:pointer;color:var(--dim);margin:8px 0}
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e; };
 const gb = n => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1e6)) + " MB";
-let state = null, drawn = "", problem = "", removing = "", restOpen = false;
+let state = null, drawn = "", problem = "", removing = "", restOpen = false, kind = "";
 
 async function ask(method, path, body) {
   const r = await fetch(path, { method, cache: "no-store", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -88,34 +99,50 @@ function jobView(j, retry) {
   return box;
 }
 
-function offerView(o) {
+function offerView(o, pick) {
   const inst = state.installed.find(m => same(m.model, o.model));
   const used = inst && inst.roles.includes("primary_chat");
   const j = last("model", o.model), busy = j && running(j);
   const tags = [];
   if (used) tags.push(el("span", { className: "tag good", textContent: "In use" }));
-  else if (o.recommended) tags.push(el("span", { className: "tag best", textContent: "Recommended" }));
+  else if (o.best) tags.push(el("span", { className: "tag best", textContent: o.recommended ? "Recommended" : "Best for this computer" }));
   const speed = inst && inst.measured && inst.measured.tokens_per_second ? ` Measured here: ${Math.round(inst.measured.tokens_per_second)} tokens a second.` : "";
   const can = o.fit === "gpu" || o.fit === "split" || o.fit === "cpu";
-  return el("div", { className: "card" },
+  return el("div", { className: pick ? "card pick" : "card" },
     el("div", {}, el("b", { textContent: o.title }), ...tags, el("br"),
       el("span", { className: "dim", textContent: `${gb(o.download)} · ${o.license} · ${o.note}${speed}` })),
-    used || busy || (!inst && !o.disk_ok) ? null : button(inst ? "Use it" : "Install", () => install("model", o.model), o.recommended && can),
+    used || busy || (!inst && !o.disk_ok) ? null : button(inst ? "Use it" : "Install", () => install("model", o.model), pick && can),
     jobView(j && (running(j) || j.stage !== "done" || used) ? j : null, any => install("model", o.model, any)));
 }
 
 function draw() {
   // What changes by itself all the time (free memory) is not shown, and no reason to draw.
   const { hardware, free_mib, ...plan } = state.plan;
-  const key = JSON.stringify({ ...state, plan, disk: gb((hardware.disk_free_mib || 0) * 1048576) }) + problem + removing;
+  const key = JSON.stringify({ ...state, plan, disk: gb((hardware.disk_free_mib || 0) * 1048576) }) + problem + removing + kind;
   if (key === drawn) return;   // a button being used is not replaced under the pointer
   drawn = key;
   const p = state.plan;
   $("summary").textContent = p.summary + (p.verdict === "no" ? " A cloud model can be used instead; what you ask then leaves this computer." : "");
-  const fits = p.offers.filter(o => o.recommended || o.fit === "gpu" || o.fit === "split" || o.fit === "cpu");
-  const rest = p.offers.filter(o => !fits.includes(o));
-  $("offers").replaceChildren(...(problem ? [el("p", { className: "bad", role: "alert", textContent: problem })] : []), ...fits.map(offerView),
-    ...(rest.length ? [el("details", { open: restOpen, ontoggle: e => { restOpen = e.target.open; } }, el("summary", { textContent: fits.length ? "Models that do not suit this computer" : "All models" }), ...rest.map(offerView))] : []));
+  // The kind: what was chosen on this page, else that of the model in use, else that of hearth's pick for this computer.
+  const inUse = state.roles.primary_chat && p.offers.find(o => same(o.model, state.roles.primary_chat.model));
+  const rec = p.offers.find(o => o.recommended);
+  const k = kind || (inUse ? (inUse.uncensored ? "uncensored" : "standard") : rec && !rec.uncensored ? "standard" : "uncensored");
+  for (const b of document.querySelectorAll(".kind")) b.setAttribute("aria-checked", String(b.dataset.kind === k));
+  const mine = p.offers.filter(o => o.uncensored === (k === "uncensored"));
+  const can = o => o.fit === "gpu" || o.fit === "split" || o.fit === "cpu";
+  const best = mine.find(o => o.best);
+  const fits = mine.filter(o => o !== best && can(o));
+  const rest = p.offers.filter(o => o !== best && !fits.includes(o));
+  const other = k === "uncensored" ? p.offers.find(o => !o.uncensored && o.best) : null;
+  const none = best ? null : el("div", { className: "card" }, el("div", {},
+    el("b", { textContent: k === "uncensored" ? "No uncensored model fits this computer." : "No standard model fits this computer." }), el("br"),
+    el("span", { className: "dim", textContent: k === "uncensored"
+      ? "The one hearth has needs a GPU with 8 GB or more and about 32 GB of memory." + (other ? ` ${other.title}, a standard model, does fit.` : "")
+      : "See below for what there is." })),
+    other ? button("Show the standard model", () => { kind = "standard"; draw(); }, true) : null);
+  $("offers").replaceChildren(...(problem ? [el("p", { className: "bad", role: "alert", textContent: problem })] : []),
+    best ? offerView(best, true) : none, ...fits.map(o => offerView(o)),
+    ...(rest.length ? [el("details", { open: restOpen, ontoggle: e => { restOpen = e.target.open; } }, el("summary", { textContent: "Other models" }), ...rest.map(o => offerView(o)))] : []));
   const v = state.voices;
   const voice = (kind, title, what, have, possible) => {
     const j = last(kind), busy = j && running(j);
@@ -145,6 +172,7 @@ function confirmRemove(m) {
     button("Keep", () => { removing = ""; draw(); }));
 }
 
+for (const b of document.querySelectorAll(".kind")) b.addEventListener("click", () => { kind = b.dataset.kind; if (state) draw(); });
 $("other").addEventListener("submit", e => { e.preventDefault(); const n = $("name").value.trim(); if (n) { $("name").value = ""; install("model", n); } });
 
 async function refresh() {

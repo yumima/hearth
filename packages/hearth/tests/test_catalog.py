@@ -11,7 +11,9 @@ import pytest
 from hearth import catalog
 from hearth.hardware import Gpu, Hardware, _apple
 
-BIT2, FULL, MOE = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S", "qwen3.8:27b", "qwen4:35b-a3b"
+BIT2, FULL = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S", "qwen3.8:27b"
+# hearth's pick where it fits: the uncensored Qwen4; STD, the same model as Qwen made it.
+MOE, STD = "qwen4-uncensored:35b-a3b", "qwen4:35b-a3b"
 # Too little system memory to hold a mixture of experts' experts: what the GPU alone can do.
 LOW_RAM = 8000
 
@@ -179,6 +181,27 @@ def test_this_laptop_gets_qwen4_split_with_a_long_context():
     """RTX 5070 Ti Laptop, 12 GB; 32 GB of RAM (30.8 GiB as the system counts it)."""
     o = next(o for o in catalog.offers(_hw(12227, ram=31500)) if o.recommended)
     assert (o.model, o.fit) == (MOE, "split") and o.context == 65536 and "system memory" in o.note
+
+
+def test_each_kind_has_its_best_and_the_uncensored_one_leads():
+    offers = {o.model: o for o in catalog.offers(_hw(12227, ram=31500))}
+    assert offers[MOE].recommended and offers[MOE].best and offers[MOE].uncensored
+    assert offers[STD].best and not offers[STD].recommended and not offers[STD].uncensored
+    assert sum(o.best for o in offers.values()) == 2
+
+
+def test_where_no_uncensored_model_fits_the_standard_one_is_recommended():
+    offers = catalog.offers(_hw(12227, ram=16000))
+    assert not any(o.best and o.uncensored for o in offers)
+    rec = next(o for o in offers if o.recommended)
+    assert rec.best and not rec.uncensored
+
+
+def test_the_two_qwen4s_are_one_model_but_for_refusals():
+    a, b = catalog.find(MOE), catalog.find(STD)
+    same = ("weights_mib", "experts_mib", "kv_kib", "max_context", "vision", "options", "sampling", "license")
+    assert all(getattr(a, f) == getattr(b, f) for f in same)
+    assert a.quality > b.quality  # first by choice
 
 
 def test_a_mac_does_not_split_its_shared_memory():
