@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`3c1cfa3`](https://github.com/yumima/hearth/commit/3c1cfa3) 0.5.1: uncensored models answer fully, without lectures; hearth says it is uncensored (R.6)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
