@@ -122,22 +122,22 @@ class Checker:
         meanwhile: a load or a check can take a minute, and a line that does not
         change looks like one that has stopped."""
         done: list = []
+        finished = threading.Event()
 
         def go() -> None:
             try:
                 done.append((True, work()))
             except BaseException as e:  # raised again here, in the caller's thread
                 done.append((False, e))
+            finished.set()
 
         t0 = time.monotonic()
         threading.Thread(target=go, daemon=True).start()
-        while not done:
+        while True:
             extra = more()
             self._say(f"{text}… {time.monotonic() - t0:.0f} s" + (f", {extra}" if extra else ""))
-            for _ in range(10):
-                if done:
-                    break
-                time.sleep(0.1)
+            if finished.wait(1.0):
+                break
         ok, value = done[0]
         if not ok:
             raise value

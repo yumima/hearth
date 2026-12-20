@@ -15,11 +15,11 @@ def test_a_long_step_says_how_long_it_has_taken_and_what_it_read(monkeypatch):
     said = []
     c = model_check.Checker("http://127.0.0.1:1", "m", say=said.append)
     try:
-        got = c._while("Loading m", lambda: (_t.sleep(1.3), {"ok": 1})[1], lambda: "reading 1.0 GB/s")
+        got = c._while("Loading m", lambda: (_t.sleep(2.5), {"ok": 1})[1], lambda: "reading 1.0 GB/s")
         assert got == {"ok": 1}
         assert said[0] == "Loading m… 0 s, reading 1.0 GB/s"
         seconds = [int(t.split("… ")[1].split(" s")[0]) for t in said]
-        assert seconds == sorted(seconds) and seconds[-1] >= 1  # it counts on (a slow machine may skip one)
+        assert len(said) >= 2 and seconds == sorted(seconds) and seconds[-1] >= 1  # it counts on
 
         def broken():
             raise RuntimeError("no room")
