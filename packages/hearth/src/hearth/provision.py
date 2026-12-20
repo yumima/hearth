@@ -172,6 +172,42 @@ def pull(base_url: str, model: str, job: Job) -> None:
         raise Stopped
 
 
+def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
+    """A model built here from its published files: each downloaded whole and
+    checked (an interrupted one goes on where it was), handed to Ollama, and
+    put together with the chat format and parser it needs. The files are
+    removed once Ollama has its own copy."""
+    files = recipe["files"]
+    job.done, job.total = 0, sum(f["size"] for f in files)
+    for f in files:
+        fetch(recipe["url"] + f["name"], where / f["name"], f["sha256"], job)
+        job.done = sum(g["size"] for g in files[:files.index(f) + 1])
+    job.message = f"Adding {model} to Ollama…"
+    with httpx.Client(timeout=httpx.Timeout(None, connect=10.0)) as client:
+        for f in files:
+            blob = f"{base_url}/api/blobs/sha256:{f['sha256']}"
+            if client.head(blob).status_code == 200:
+                continue
+
+            def chunks(path=where / f["name"]):
+                with open(path, "rb") as fh:
+                    for block in iter(lambda: fh.read(1 << 22), b""):
+                        if job.stop.is_set():
+                            raise Stopped
+                        yield block
+
+            r = client.post(blob, content=chunks())
+            if r.status_code >= 400:
+                raise Problem(f"Ollama would not take {f['name']}: {_error(r) or r.status_code}")
+        body = {"model": model, "files": {f["name"]: f"sha256:{f['sha256']}" for f in files}, "stream": False,
+                **{k: recipe[k] for k in ("renderer", "parser", "parameters") if recipe.get(k)}}
+        r = client.post(f"{base_url}/api/create", json=body)
+        if r.status_code >= 400:
+            raise Problem(f"Ollama could not build {model}: {_error(r) or r.status_code}")
+    for f in files:
+        (where / f["name"]).unlink(missing_ok=True)
+
+
 def _error(r: httpx.Response) -> str:
     try:
         return str(r.json().get("error") or "")
@@ -214,6 +250,10 @@ class Provisioner:
             return Path(own or os.environ["OLLAMA_MODELS"])
         shared = Path("/usr/share/ollama/.ollama/models")  # a system service's, on Linux
         return shared if shared.is_dir() else Path.home() / ".ollama" / "models"
+
+    def build_dir(self, model: str) -> Path:
+        """Where a built model's files wait until Ollama has them."""
+        return paths.data_dir() / "model-files" / model.replace("/", "_").replace(":", "_")
 
     def ollama(self) -> cfgmod.Backend:
         for b in self.cfg.backends.values():
@@ -337,9 +377,15 @@ class Provisioner:
         downloaded over: a role may be using it as it is."""
         have = _named(_models(base), model)
         if have is None:
-            self._need_disk(size, self.models_dir())
+            recipe = catalog.build_of(model)
             job.message = f"Downloading {model}…"
-            pull(base, model, job)
+            if recipe:
+                where = self.build_dir(model)
+                self._need_disk(2 * size, where)  # its files, and Ollama's copy of them
+                build(base, model, recipe, where, job)
+            else:
+                self._need_disk(size, self.models_dir())
+                pull(base, model, job)
             have = _named(_models(base), model)
             if have is None:
                 raise Problem(f"{model} was downloaded, and Ollama does not list it")

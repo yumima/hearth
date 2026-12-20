@@ -713,12 +713,20 @@ def cmd_setup(args: argparse.Namespace) -> int:
     the natural voices."""
     plan = catalog.plan(hardware.probe())
     print(plan["summary"])
-    best = next((o for o in plan["offers"] if o["recommended"]), None)
+    standard = getattr(args, "standard", False)
+    bests = {o["uncensored"]: o for o in plan["offers"] if o["best"]}
+    best = bests.get(not standard) or (None if standard else bests.get(False))
     if best is None:
         print("No model is recommended for this computer. `hearth model suggest` lists them all; a cloud model can be "
               "used with `hearth provider add`.")
         return 1
+    if not standard and not best["uncensored"]:
+        print("No uncensored model fits this computer (it needs a GPU with 8 GB or more and about 32 GB of memory); "
+              "a standard one does.")
     print(f"Recommended: {best['title']} — {best['download'] / 1e9:.1f} GB, {best['license']}. {best['note']}")
+    if best["uncensored"]:
+        print("It is uncensored: it does not refuse. For one that declines some requests, as its makers trained it: "
+              "hearth setup --standard")
     if not args.yes:
         try:
             if input("Install it? [Y/n] ").strip().lower() in ("n", "no"):
@@ -2543,6 +2551,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup", description="Install the model that suits this computer, and natural voices.")
     s.add_argument("--yes", "-y", action="store_true", help="don't ask")
     s.add_argument("--no-voice", action="store_true", help="without the voices")
+    s.add_argument("--standard", action="store_true", help="a standard model, as its makers trained it (it declines some "
+                   "requests), rather than hearth's uncensored pick")
     s.set_defaults(func=cmd_setup)
 
     # ── voices

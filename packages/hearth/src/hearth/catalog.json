@@ -1,6 +1,68 @@
 {
- "comment": "Models hearth offers, best first. Sizes are of the files; weights_mib is what is loaded (a table read from disk as needed is not); experts_mib, of a mixture of experts, the experts that may be in system memory; kv_kib is KiB of GPU memory per token of context at the q8_0 cache hearth starts Ollama with. digest: the model as tested (Ollama's, the sha256 of the registry's manifest). tested: what model_check found, and where; empty where nobody has run it yet. Not here because they failed it (2026-11-24): qwen3:4b (answers with its thinking instead of calling a tool), qwen3:1.7b (does not copy figures). options: Ollama options sent with every request for the model; sampling: its makers' recommended sampling, with thinking and without.",
+ "comment": "Models hearth offers, best first. Sizes are of the files; weights_mib is what is loaded (a table read from disk as needed is not); experts_mib, of a mixture of experts, the experts that may be in system memory; kv_kib is KiB of GPU memory per token of context at the q8_0 cache hearth starts Ollama with. digest: the model as tested (Ollama's, the sha256 of the registry's manifest). tested: what model_check found, and where; empty where nobody has run it yet. Not here because they failed it (2026-11-24): qwen3:4b (answers with its thinking instead of calling a tool), qwen3:1.7b (does not copy figures). options: Ollama options sent with every request for the model; sampling: its makers' recommended sampling, with thinking and without. build: a model no registry has as hearth needs it, built here by Ollama from its published files (pinned, checked). The uncensored Qwen4 (hletrd's refusal-ablated Qwen/Qwen4-35B-A3B) ranks first by the maintainer's choice; the original stays offered. uncensored: refusal-ablated, answers what the standard ones decline; the setup page asks which kind is wanted and offers the best of it that fits.",
  "chat": [
+  {
+   "model": "qwen4-uncensored:35b-a3b",
+   "title": "Qwen4 35B-A3B, uncensored",
+   "quality": 111,
+   "download": 36076529472,
+   "weights_mib": 21830,
+   "experts_mib": 19098,
+   "kv_kib": 11,
+   "max_context": 65536,
+   "digest": "c677cf6d46eda746dbc83bdc598391c72c5ab9768e4dff2457f6bb50d412de0b",
+   "license": "Apache-2.0",
+   "vision": true,
+   "tested": "passed model_check; 34 tokens/s warm (MTP off), 64K context, 44% on the GPU; RTX 5070 Ti Laptop 12 GB + 32 GB RAM, finterm running",
+   "options": {
+    "draft_num_predict": 0,
+    "num_batch": 2048
+   },
+   "sampling": {
+    "think": {
+     "temperature": 1.0,
+     "top_p": 0.95,
+     "top_k": 20,
+     "min_p": 0.0,
+     "presence_penalty": 0.0,
+     "repeat_penalty": 1.0
+    },
+    "no_think": {
+     "temperature": 0.7,
+     "top_p": 0.8,
+     "top_k": 20,
+     "min_p": 0.0,
+     "presence_penalty": 1.5,
+     "repeat_penalty": 1.0
+    }
+   },
+   "build": {
+    "url": "https://huggingface.co/hletrd/Qwen4-35B-A3B-Uncensored-GGUF/resolve/6d2fda94dd0cee067dd1408bf0005b5a2f551933/",
+    "files": [
+     {
+      "name": "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+      "sha256": "2d14f6d780554dc64201d3877bae037aaff2c7d3e2df7c7563234da37b3b4bcd",
+      "size": 35173707424
+     },
+     {
+      "name": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+      "sha256": "5d8bbd7165575d85956ddc33557d40675b3c29408fc571563fb61359ae73e25c",
+      "size": 902822048
+     }
+    ],
+    "renderer": "qwen4",
+    "parser": "qwen4",
+    "parameters": {
+     "temperature": 1.0,
+     "top_p": 0.95,
+     "top_k": 20,
+     "min_p": 0.0,
+     "presence_penalty": 0.0,
+     "repeat_penalty": 1.0
+    }
+   },
+   "uncensored": true
+  },
   {
    "model": "qwen4:35b-a3b",
    "title": "Qwen4 35B-A3B",

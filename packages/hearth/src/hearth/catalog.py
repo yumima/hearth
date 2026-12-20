@@ -63,6 +63,11 @@ class Model:
     options: dict = field(default_factory=dict)
     # Its makers' sampling, with thinking and without: what a request does not set.
     sampling: dict = field(default_factory=dict)
+    # A model no registry has as hearth needs it, built here by Ollama from its
+    # published files: url (pinned to a commit), files [{name, sha256, size}],
+    # renderer, parser, parameters. {} for one Ollama pulls.
+    build: dict = field(default_factory=dict)
+    uncensored: bool = False  # answers what the standard ones decline
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,8 @@ class Offer:
     note: str          # one sentence for the person choosing
     disk_ok: bool
     digest: str
+    uncensored: bool = False
+    best: bool = False  # the one to install of its kind (uncensored or standard) here
 
 
 @lru_cache(maxsize=1)
@@ -134,6 +141,12 @@ def sampling(model: str, think: bool) -> dict:
     """The sampling its makers recommend, with thinking or without; {} if none."""
     m = find(model)
     return dict((m.sampling.get("think" if think else "no_think") or {}) if m else {})
+
+
+def build_of(model: str) -> dict:
+    """How to build it here, or {} for one that is pulled."""
+    m = find(model)
+    return dict(m.build) if m else {}
 
 
 def options(model: str) -> dict:
@@ -196,18 +209,24 @@ def offers(hw: Hardware, here: Iterable[str] = ()) -> list[Offer]:
             note += " Not tested with hearth yet; it is checked here before it is used."
         if not disk_ok:
             note += " Not enough free disk space."
-        out.append(Offer(m.model, m.title, fit, context, m.download, m.license, m.vision, False, note, disk_ok, m.digest))
-    # The best that fits comfortably; on the processor the smallest is the usable
-    # one, so it is the best of those under 2.6 GB of weights.
-    choice = None
-    if level in ("recommended", "works"):
-        fits = [o for o in out if o.fit in ("gpu", "split") and o.disk_ok]
-        choice = next((o for o in fits if o.context >= GOOD_CONTEXT), fits[0] if fits else None)
-    elif level == "slow":
-        small = {m.model for m in chat_models() if m.weights_mib <= 2600}
-        choice = next((o for o in out if o.fit == "cpu" and o.disk_ok and o.model in small), None)
+        out.append(Offer(m.model, m.title, fit, context, m.download, m.license, m.vision, False, note, disk_ok, m.digest,
+                         m.uncensored))
+    small = {m.model for m in chat_models() if m.weights_mib <= 2600}
+
+    def pick(among: list[Offer]) -> Offer | None:
+        """The best that fits comfortably; on the processor the smallest is the
+        usable one, so it is the best of those under 2.6 GB of weights."""
+        if level in ("recommended", "works"):
+            fits = [o for o in among if o.fit in ("gpu", "split") and o.disk_ok]
+            return next((o for o in fits if o.context >= GOOD_CONTEXT), fits[0] if fits else None)
+        if level == "slow":
+            return next((o for o in among if o.fit == "cpu" and o.disk_ok and o.model in small), None)
+        return None
+
+    choice = pick(out)
+    bests = {id(b) for b in (pick([o for o in out if o.uncensored]), pick([o for o in out if not o.uncensored])) if b}
     order = {"gpu": 0, "split": 0, "cpu": 0, "spills": 1, "no": 2}
-    out = [Offer(**{**asdict(o), "recommended": o is choice}) for o in out]
+    out = [Offer(**{**asdict(o), "recommended": o is choice, "best": id(o) in bests}) for o in out]
     return sorted(out, key=lambda o: (not o.recommended, order[o.fit]))
 
 
