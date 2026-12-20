@@ -25,3 +25,20 @@ def _no_owner_pronunciations(monkeypatch, tmp_path_factory):
     from hearth import speech_text
     path = tmp_path_factory.mktemp("pronunciations") / speech_text.PRONUNCIATIONS_FILE
     monkeypatch.setattr(speech_text, "pronunciations_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
+def _nothing_on_this_desktop(monkeypatch):
+    """What hearth says on the desktop (client.tell_person) never reaches this
+    one's: a test that wants to see it replaces client.subprocess.run itself."""
+    import subprocess
+    import types
+
+    from hearth import client
+
+    quiet = types.ModuleType("subprocess")
+    quiet.__dict__.update(subprocess.__dict__)
+    real = subprocess.run
+    quiet.run = lambda cmd, *a, **k: (None if cmd and str(cmd[0]).rsplit("/", 1)[-1] in ("notify-send", "osascript")
+                                      else real(cmd, *a, **k))
+    monkeypatch.setattr(client, "subprocess", quiet)

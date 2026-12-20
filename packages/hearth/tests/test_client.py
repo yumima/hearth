@@ -93,7 +93,7 @@ def test_opening_it_starts_the_engine_its_other_commands_do_not(tree, monkeypatc
     import threading
 
     started = threading.Event()
-    monkeypatch.setattr(cli, "cmd_start", lambda a: started.set())
+    monkeypatch.setattr(cli, "cmd_start", lambda a: started.set() or 0)  # 0: it started
     assert cli.main(["client"]) == 1 and "hearth client install" in capsys.readouterr().err
     assert not started.is_set()  # nothing to open
     cli.main(["client", "install"])
@@ -114,7 +114,7 @@ def test_the_window_does_not_wait_for_the_engine(tree, monkeypatch):
 
     cli.main(["client", "install"])
     end = threading.Event()
-    monkeypatch.setattr(cli, "cmd_start", lambda a: end.wait(30))
+    monkeypatch.setattr(cli, "cmd_start", lambda a: end.wait(30) and 0)  # 0: it started
     t0 = time.monotonic()
     assert cli.main(["client"]) == 0 and time.monotonic() - t0 < 5
     end.set()
