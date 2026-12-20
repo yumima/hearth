@@ -1,0 +1,120 @@
+{
+ "suite": "citations",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-20T11:37:25-08:00",
+ "seconds": 202.1,
+ "env": {
+  "commit": "28e87b9",
+  "dirty": true,
+  "role": "primary_chat",
+  "hearth": {
+   "engine": "hearth/0.5.1",
+   "name": "hearth",
+   "version": "0.5.1",
+   "contract": "0.4"
+  },
+  "model": "nemotron-cascade-3:30b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "47ab16588352751c3172542756e29310c9c91b2558e9cdc90328a2ca7a47dba7",
+  "quant": "Q4_K_M",
+  "size": 24515138237,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95
+   },
+   "no_think": {
+    "temperature": 1.0,
+    "top_p": 0.95
+   }
+  },
+  "options": {
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "harbor-growth",
+   "passed": false,
+   "value": null,
+   "seconds": 12.8,
+   "detail": "no quotations"
+  },
+  {
+   "id": "harbor-outage",
+   "passed": false,
+   "value": null,
+   "seconds": 31.9,
+   "detail": "no quotations"
+  },
+  {
+   "id": "harbor-forecast",
+   "passed": false,
+   "value": null,
+   "seconds": 11.9,
+   "detail": "no quotations"
+  },
+  {
+   "id": "bakery-starter",
+   "passed": false,
+   "value": null,
+   "seconds": 8.7,
+   "detail": "no quotations"
+  },
+  {
+   "id": "bakery-closed",
+   "passed": true,
+   "value": null,
+   "seconds": 13.9,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit",
+   "passed": false,
+   "value": null,
+   "seconds": 8.0,
+   "detail": "no quotations"
+  },
+  {
+   "id": "comet-colour",
+   "passed": true,
+   "value": null,
+   "seconds": 74.6,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures",
+   "passed": false,
+   "value": null,
+   "seconds": 9.0,
+   "detail": "no quotations"
+  },
+  {
+   "id": "valve-inspect",
+   "passed": false,
+   "value": null,
+   "seconds": 13.0,
+   "detail": "no quotations"
+  },
+  {
+   "id": "choir-concert",
+   "passed": false,
+   "value": null,
+   "seconds": 9.3,
+   "detail": "no quotations"
+  },
+  {
+   "id": "not-there",
+   "passed": true,
+   "value": null,
+   "seconds": 9.1,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "nemotron-cascade-3 trial 2",
+ "score": 0.2727272727272727
+}

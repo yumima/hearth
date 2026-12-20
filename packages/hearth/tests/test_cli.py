@@ -261,6 +261,26 @@ def test_pull_refused_by_old_daemon_names_the_version(monkeypatch, capsys):
     assert "requires a newer version" in err and "Ollama 0.30.4" in err
 
 
+def test_download_only_builds_a_model_no_registry_has(monkeypatch, capsys):
+    """--download-only on a catalog model with a build recipe builds it from its
+    files, as the setup page would, instead of asking a registry that has none."""
+    from hearth import provision
+
+    built = []
+    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: type("B", (), {"base_url": "http://o"})())
+    monkeypatch.setattr(cli, "_pull_model", lambda *a: pytest.fail("pulled from a registry"))
+    monkeypatch.setattr(provision, "build", lambda base, model, recipe, where, job: built.append((model, recipe["url"])))
+    model = next(m.model for m in cli.catalog.chat_models() if m.build)
+    assert cli.main(["model", "install", "--download-only", model]) == 0
+    assert built and built[0][0] == model and "is built" in capsys.readouterr().out
+
+    def broken(*a):
+        raise provision.Problem("Ollama could not build it")
+    monkeypatch.setattr(provision, "build", broken)
+    assert cli.main(["model", "install", "--download-only", model]) == 1
+    assert "could not build it" in capsys.readouterr().err
+
+
 
 # ── `hearth model use`, `voice`, `restart` ────────────────────────────────────
 

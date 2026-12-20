@@ -1,0 +1,127 @@
+{
+ "suite": "contract",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-20T11:27:30-08:00",
+ "seconds": 86.4,
+ "env": {
+  "commit": "28e87b9",
+  "dirty": true,
+  "role": "fast_chat",
+  "hearth": {
+   "engine": "hearth/0.5.1",
+   "name": "hearth",
+   "version": "0.5.1",
+   "contract": "0.4"
+  },
+  "model": "nemotron-cascade-3:30b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "47ab16588352751c3172542756e29310c9c91b2558e9cdc90328a2ca7a47dba7",
+  "quant": "Q4_K_M",
+  "size": 24515138237,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95
+   },
+   "no_think": {
+    "temperature": 1.0,
+    "top_p": 0.95
+   }
+  },
+  "options": {
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "version",
+   "passed": true,
+   "value": null,
+   "seconds": 0.0,
+   "detail": ""
+  },
+  {
+   "id": "json_schema",
+   "passed": true,
+   "value": null,
+   "seconds": 1.9,
+   "detail": ""
+  },
+  {
+   "id": "json_object",
+   "passed": true,
+   "value": null,
+   "seconds": 1.2,
+   "detail": ""
+  },
+  {
+   "id": "stop",
+   "passed": true,
+   "value": null,
+   "seconds": 0.8,
+   "detail": ""
+  },
+  {
+   "id": "tool_choice-none",
+   "passed": true,
+   "value": null,
+   "seconds": 6.5,
+   "detail": ""
+  },
+  {
+   "id": "tool_choice-named",
+   "passed": true,
+   "value": null,
+   "seconds": 16.0,
+   "detail": ""
+  },
+  {
+   "id": "tool_choice-required",
+   "passed": false,
+   "value": null,
+   "seconds": 3.4,
+   "detail": ""
+  },
+  {
+   "id": "max_tokens",
+   "passed": true,
+   "value": null,
+   "seconds": 1.0,
+   "detail": ""
+  },
+  {
+   "id": "usage-stream",
+   "passed": true,
+   "value": null,
+   "seconds": 0.7,
+   "detail": ""
+  },
+  {
+   "id": "no-web-unasked",
+   "passed": true,
+   "value": null,
+   "seconds": 10.0,
+   "detail": ""
+  },
+  {
+   "id": "think-level",
+   "passed": true,
+   "value": null,
+   "seconds": 32.0,
+   "detail": ""
+  },
+  {
+   "id": "think-unset-is-off",
+   "passed": true,
+   "value": null,
+   "seconds": 12.7,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "nemotron-cascade-3 trial",
+ "score": 0.9166666666666666
+}

@@ -172,6 +172,11 @@ def pull(base_url: str, model: str, job: Job) -> None:
         raise Stopped
 
 
+def build_dir(model: str) -> Path:
+    """Where a built model's files wait until Ollama has them."""
+    return paths.data_dir() / "model-files" / model.replace("/", "_").replace(":", "_")
+
+
 def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
     """A model built here from its published files: each downloaded whole and
     checked (an interrupted one goes on where it was), handed to Ollama, and
@@ -252,8 +257,7 @@ class Provisioner:
         return shared if shared.is_dir() else Path.home() / ".ollama" / "models"
 
     def build_dir(self, model: str) -> Path:
-        """Where a built model's files wait until Ollama has them."""
-        return paths.data_dir() / "model-files" / model.replace("/", "_").replace(":", "_")
+        return build_dir(model)
 
     def ollama(self) -> cfgmod.Backend:
         for b in self.cfg.backends.values():
