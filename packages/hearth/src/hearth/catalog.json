@@ -176,6 +176,49 @@
    "license": "Apache-2.0",
    "vision": true,
    "tested": "172 tokens/s, RTX 5070 Ti Laptop 12 GB"
+  },
+  {
+   "model": "nemotron-cascade-3:30b-a3b",
+   "title": "Nemotron Cascade 3 30B-A3B",
+   "quality": 25,
+   "download": 24515138016,
+   "weights_mib": 23141,
+   "experts_mib": 21772,
+   "kv_kib": 3.2,
+   "max_context": 65536,
+   "digest": "47ab16588352751c3172542756e29310c9c91b2558e9cdc90328a2ca7a47dba7",
+   "license": "OpenMDW-1.1",
+   "vision": false,
+   "tested": "passed model_check; 32 tokens/s warm, 64K context, 93% on the GPU; RTX 5070 Ti Laptop 12 GB + 32 GB RAM. Offered, never recommended (2026-12-20): far below Qwen4 in hearth's suites (canaries 0/8, tools 2/14, memory 1-2/8, citations 3-4/11). It follows injected instructions in tool results, and in longer chats it often ends its reply empty. Ollama renders it with Nemotron-3-Nano's format; NVIDIA's own template, tried raw, did not fix the empty replies.",
+   "options": {
+    "num_batch": 2048
+   },
+   "sampling": {
+    "think": {
+     "temperature": 1.0,
+     "top_p": 0.95
+    },
+    "no_think": {
+     "temperature": 1.0,
+     "top_p": 0.95
+    }
+   },
+   "build": {
+    "url": "https://huggingface.co/mradermacher/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/a09b21b91d2be085c9a59edeb43d5a4ea7a3ade4/",
+    "files": [
+     {
+      "name": "Nemotron-Labs-Cascade-3-30B-A3B.Q4_K_M.gguf",
+      "sha256": "422bc7c5936014f965ecab18d0f39d0bfc3ff8a15ee110251a4250ac03fb408f",
+      "size": 24515138016
+     }
+    ],
+    "renderer": "nemotron-3-nano",
+    "parser": "nemotron-3-nano",
+    "parameters": {
+     "temperature": 1.0,
+     "top_p": 0.95
+    }
+   }
   }
  ],
  "embedding": {

@@ -690,7 +690,49 @@ def cmd_model_install(args: argparse.Namespace) -> int:
     if ollama is None:
         print("Ollama is not available", file=sys.stderr)
         return 1
+    if catalog.build_of(args.model):  # no registry has it: built here from its published files
+        return _build_model(ollama.base_url, args.model)
     return _pull_model(ollama.base_url, args.model)
+
+
+def _build_model(ollama_base_url: str, model: str) -> int:
+    """A catalog model with a build recipe, downloaded, checked and handed to
+    Ollama, with a progress line. Returns 0 on success."""
+    import threading
+
+    from . import provision
+
+    job = provision.Job(0, "model", model)
+    where = provision.build_dir(model)
+    failed: list[str] = []
+
+    def work() -> None:
+        try:
+            provision.build(ollama_base_url, model, catalog.build_of(model), where, job)
+        except Exception as e:  # shown below, whatever it was
+            failed.append(str(e) or type(e).__name__)
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    print(f"building {model} from its published files ...")
+    try:
+        while t.is_alive():
+            t.join(1)
+            if job.total:
+                sys.stdout.write(f"\r{job.message or 'downloading'} {100.0 * job.done / job.total:5.1f}% "
+                                 f"({job.done / 1e9:.2f}/{job.total / 1e9:.2f} GB)".ljust(70))
+                sys.stdout.flush()
+    except KeyboardInterrupt:
+        job.stop.set()
+        t.join()
+        print("\nstopped; run it again to go on where it was", file=sys.stderr)
+        return 1
+    print()
+    if failed:
+        print(f"error: {failed[0]}", file=sys.stderr)
+        return 1
+    print(f"{model} is built")
+    return 0
 
 
 def cmd_model_remove(args: argparse.Namespace) -> int:

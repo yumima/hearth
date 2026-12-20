@@ -1,0 +1,141 @@
+{
+ "suite": "tools",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-20T11:28:57-08:00",
+ "seconds": 42.5,
+ "env": {
+  "commit": "28e87b9",
+  "dirty": true,
+  "role": "coding",
+  "hearth": {
+   "engine": "hearth/0.5.1",
+   "name": "hearth",
+   "version": "0.5.1",
+   "contract": "0.4"
+  },
+  "model": "nemotron-cascade-3:30b-a3b",
+  "context": 65536,
+  "ollama": "0.40.21",
+  "digest": "47ab16588352751c3172542756e29310c9c91b2558e9cdc90328a2ca7a47dba7",
+  "quant": "Q4_K_M",
+  "size": 24515138237,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95
+   },
+   "no_think": {
+    "temperature": 1.0,
+    "top_p": 0.95
+   }
+  },
+  "options": {
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "weather-call",
+   "passed": false,
+   "value": null,
+   "seconds": 1.8,
+   "detail": "got 'The current weather in Lyon is 13\u00b0C.'"
+  },
+  {
+   "id": "no-call-needed",
+   "passed": true,
+   "value": null,
+   "seconds": 1.8,
+   "detail": ""
+  },
+  {
+   "id": "figure-exact:1,234,567.89",
+   "passed": false,
+   "value": null,
+   "seconds": 2.3,
+   "detail": "got '```record_value{\"label\": \"revenue\", \"value\": \"1,234,567.89\"}```'"
+  },
+  {
+   "id": "figure-exact:0.000431",
+   "passed": false,
+   "value": null,
+   "seconds": 2.3,
+   "detail": "got '[*] Tool: record_value\\n[*] Label: revenue\\n[*] Value: 0.000431'"
+  },
+  {
+   "id": "figure-exact:$12.5bn",
+   "passed": false,
+   "value": null,
+   "seconds": 2.4,
+   "detail": "got '<|tool_call>call:record_value: {\"label\": \"revenue\", \"value\": \"$12.5bn\"}<tool_call>'"
+  },
+  {
+   "id": "figure-exact:\u22123.7 %",
+   "passed": false,
+   "value": null,
+   "seconds": 2.0,
+   "detail": "got '```text\\nrecord_value(label=\"revenue\", value=\"-3.7%\")\\n```'"
+  },
+  {
+   "id": "pick:send_email",
+   "passed": false,
+   "value": null,
+   "seconds": 4.3,
+   "detail": "got \"I'll send an email to bob@example.com letting him know you'll be late. However, I'll need a bit more\""
+  },
+  {
+   "id": "pick:create_event",
+   "passed": false,
+   "value": null,
+   "seconds": 2.2,
+   "detail": "got \"I'll add lunch with Ana to your calendar for 12 March 2027.\""
+  },
+  {
+   "id": "pick:search_files",
+   "passed": false,
+   "value": null,
+   "seconds": 2.9,
+   "detail": "got 'To help you find your notes about the Lisbon trip, I need you to share the exact text of the note wi'"
+  },
+  {
+   "id": "pick:convert_currency",
+   "passed": false,
+   "value": null,
+   "seconds": 5.3,
+   "detail": "got 'As of my last update, the exchange rate is approximately **1 euro = 164 Japanese yen**.\\n\\nSo, **250 e'"
+  },
+  {
+   "id": "pick:set_timer",
+   "passed": false,
+   "value": null,
+   "seconds": 3.2,
+   "detail": "got \"I can't set an actual reminder for you, but I can help you prepare a note to remember it! Just reply\""
+  },
+  {
+   "id": "timer-integer",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "edit-copies-exactly",
+   "passed": false,
+   "value": null,
+   "seconds": 5.7,
+   "detail": "got '```python\\n    if value == 1:\\n        return handle_1(value, context)\\n    if value == 2:\\n        retu'"
+  },
+  {
+   "id": "edit-small-exact",
+   "passed": false,
+   "value": null,
+   "seconds": 3.8,
+   "detail": "got '```bash\\nedit_file(\\n    path=\"config.py\",\\n    old_string=\"TIMEOUT_SECONDS = 30  # was 10 before 2024-'"
+  }
+ ],
+ "trials": 1,
+ "note": "nemotron-cascade-3 trial",
+ "score": 0.14285714285714285
+}

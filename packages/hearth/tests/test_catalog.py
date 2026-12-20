@@ -146,7 +146,7 @@ def test_every_entry_can_be_installed_and_checked():
         (m.quality for m in models), reverse=True)
     for m in models:
         assert re.fullmatch(r"[0-9a-f]{64}", m.digest)
-        assert m.license == "Apache-2.0"  # free to use, for anything
+        assert m.license in ("Apache-2.0", "OpenMDW-1.1")  # free to use, for anything (OpenMDW: permissive, no use limits)
         assert 1e9 < m.download < 50e9 and 0 < m.weights_mib * 1.048576e6 <= m.download * 1.06
         assert catalog.digest_of(m.model) == m.digest
     e = catalog.embedding()
