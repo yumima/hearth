@@ -9,6 +9,10 @@
 # a hearth or a Python that is already here is not touched. This script fetches
 # uv and hearth, checks both against the hashes below, and lets hearth do the rest.
 #
+# It adds one to the count of downloads by country on https://yumima.github.io/
+# (the country and nothing else is kept). DO_NOT_TRACK=1 or HEARTH_NO_COUNT=1 in
+# the environment turns that off; automated runs (CI) are not counted.
+#
 # In functions, run at the end: a download that is cut off runs nothing.
 set -eu
 
@@ -36,6 +40,16 @@ fetch() {
     curl -fsSL --proto '=https,http' --retry 3 --connect-timeout 20 -o "$2.part" "$1" || fail "could not download $1"
     [ "$(sha256 "$2.part")" = "$3" ] || { rm -f "$2.part"; fail "$1 is not the published file"; }
     mv "$2.part" "$2"
+}
+
+# One more download, for the map: behind the install's back, which neither waits
+# for it nor minds when it fails. Only of a published release, not a test's.
+count() {
+    [ -z "${CI:-}${HEARTH_NO_COUNT:-}" ] || return 0
+    case "${DO_NOT_TRACK:-0}" in 0) ;; *) return 0 ;; esac
+    case "$BASE_URL" in https://github.com/*) ;; *) return 0 ;; esac
+    say "(Counted by country only, for the map on yumima.github.io; DO_NOT_TRACK=1 turns that off.)"
+    curl -fsS -m 10 -X POST "https://yumima-downloads.yumima.workers.dev/hit?p=hearth" >/dev/null 2>&1 </dev/null &
 }
 
 main() {
@@ -84,6 +98,7 @@ main() {
 
     fetch "${BASE_URL}${WHEEL}" "$DOWN/$WHEEL" "$WHEEL_SHA256"
     fetch "${BASE_URL}hearth-requirements.txt" "$DOWN/hearth-requirements.txt" "$REQUIREMENTS_SHA256"
+    count
 
     # Nothing of the person's own Python or uv settings has a part in it.
     unset VIRTUAL_ENV PYTHONPATH PYTHONHOME PIP_INDEX_URL UV_INDEX_URL UV_EXTRA_INDEX_URL UV_INDEX || true

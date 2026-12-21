@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`2780aa2`](https://github.com/yumima/hearth/commit/2780aa2) site: the models hearth runs, with their links; the first paragraph names none
 - [`d531f00`](https://github.com/yumima/hearth/commit/d531f00) 0.5.3 is out (R.8)
 - [`a5fb8d3`](https://github.com/yumima/hearth/commit/a5fb8d3) uninstall takes unfinished model downloads with it; their folder goes when nothing is unfinished
 - [`3c2de60`](https://github.com/yumima/hearth/commit/3c2de60) 0.5.3: install a model from a URL, use it, purge it completely (R.8)
@@ -48,6 +49,10 @@ hearth that is already there is not touched. The script fetches exactly the file
 whose hashes it carries. Then the setup page opens: it says what the computer can
 do, and lists the models that suit it. Options: `--no-client`, `--no-autostart`,
 `--no-open`.
+
+The install command adds one to a public count of downloads by country, shown on the
+map on https://yumima.github.io/. Only the country is kept, never the address. Set
+`DO_NOT_TRACK=1` first to not be counted. hearth itself reports nothing.
 
 | | |
 |---|---|
