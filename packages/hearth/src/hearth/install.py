@@ -815,8 +815,8 @@ def uninstall(keep_models: bool, keep_settings: bool, say: Say) -> None:
         if not _WIN and link.is_symlink() and _inside(link):
             link.unlink()
     if not keep_settings:
-        for f in ("config.yaml", "measured.json", "hearth.log", "hearth.log.1", "ollama.log", "ollama.log.1",
-                  "hearth.pid", "ollama.pid", "searxng.log", "searxng.log.1"):
+        for f in ("config.yaml", "measured.json", "downloaded-models", ".model-update.lock",
+                  "hearth.log", "hearth.log.1", "ollama.log", "ollama.log.1", "hearth.pid", "ollama.pid", "searxng.log", "searxng.log.1"):
             (paths.home() / f).unlink(missing_ok=True)
         # (what later items keep: API tokens, scheduled tasks and their answers, trusted folders, MCP pins)
         for f in ("trusted.json", "agent/mcp-pins.json", "agent/.mcp-pins.lock"):

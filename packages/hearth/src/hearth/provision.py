@@ -176,13 +176,28 @@ def pull(base_url: str, model: str, job: Job) -> None:
     for wait in (*RETRY_AFTER, None):
         small_files(base_url, model, job)
         try:
-            return _pull(base_url, model, job)
+            _pull(base_url, model, job)
+            _downloaded((_named(_models(base_url), model) or {}).get("digest", ""))
+            return
         except Problem as e:  # an answer without the file's address: another may have it
             if wait is None or "no Location header" not in str(e):
                 raise
             log.info("%s: %s; again in %s s", model, e, wait)
             if job.stop.wait(wait):
                 raise Stopped from None
+
+
+def _downloaded(digest: str = "") -> set[str]:
+    """The builds hearth had Ollama download; `digest` is one more."""
+    f = paths.home() / "downloaded-models"
+    try:
+        if digest:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with open(f, "a", encoding="utf-8") as out:
+                out.write(digest + "\n")
+        return set(f.read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
 
 
 def _refused(model: str, why: str) -> str:
@@ -345,8 +360,6 @@ def newer(base_url: str, model: str, have: dict, hw: hardware.Hardware) -> tuple
     if src := source.parse(model):
         recipe = source.resolve(src, hw)
         return f"sha256-{recipe['files'][0]['sha256']}" not in str(about(base_url, model).get("modelfile")), recipe
-    if (about(base_url, model).get("details") or {}).get("parent_model"):  # (one that was downloaded has none)
-        raise Problem("made on this computer")  # maybe under a name that ollama.com has, too
     name, _, tag = model.partition(":")
     r = httpx.get(f"{REGISTRY}/v2/{name if '/' in name else 'library/' + name}/manifests/{tag or 'latest'}",
                   timeout=15.0, follow_redirects=True)
@@ -354,7 +367,13 @@ def newer(base_url: str, model: str, have: dict, hw: hardware.Hardware) -> tuple
         raise Problem("not published at ollama.com")
     if r.status_code != 200:
         raise Problem(f"ollama.com answered HTTP {r.status_code}")
-    return hashlib.sha256(r.content).hexdigest() != have.get("digest"), {}
+    if hashlib.sha256(r.content).hexdigest() == have.get("digest"):
+        return False, {}
+    # Not the published one: an older one, or the person's own under a name that is published, too.
+    # Ollama does not say which, but one that was made of another says so (as do some published ones).
+    if have.get("digest") not in _downloaded() and (about(base_url, model).get("details") or {}).get("parent_model"):
+        raise Problem("not the published one, and maybe your own. For the published one, remove it and install it")
+    return True, {}
 
 
 _KEPT = "-before-update"
@@ -363,10 +382,10 @@ _KEPT = "-before-update"
 @contextlib.contextmanager
 def updating():
     """One update of models at a time: what another has put aside is not left over."""
-    paths.data_dir().mkdir(parents=True, exist_ok=True)
+    paths.home().mkdir(parents=True, exist_ok=True)
     with contextlib.ExitStack() as held:
         try:
-            held.enter_context(filelock.exclusive(paths.data_dir() / ".model-update.lock", wait=False))
+            held.enter_context(filelock.exclusive(paths.home() / ".model-update.lock", wait=False))
         except BlockingIOError:
             raise Problem("Another `hearth model update` is running. Try again when it is done.") from None
         yield

@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`dd4b2fa`](https://github.com/yumima/hearth/commit/dd4b2fa) cli: gone over; `hearth update ollama` and `hearth model update` (R.12)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
