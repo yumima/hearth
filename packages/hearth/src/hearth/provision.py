@@ -176,7 +176,7 @@ def pull(base_url: str, model: str, job: Job) -> None:
             finished.set()
     if job.stop.is_set():
         raise Stopped
-    shutil.rmtree(build_dir(model), ignore_errors=True)
+    finished_with(build_dir(model))
 
 
 def build_dir(model: str) -> Path:
@@ -196,6 +196,14 @@ def begun(model: str, layer: str = "") -> None:
                 f.write(layer.replace(":", "-") + "\n")
     except OSError:
         pass  # (no reason not to download it)
+
+
+def finished_with(where: Path) -> None:
+    shutil.rmtree(where, ignore_errors=True)
+    try:
+        where.parent.rmdir()  # model-files itself, once nothing is unfinished
+    except OSError:
+        pass
 
 
 def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
@@ -240,7 +248,7 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
         r = client.post(f"{base_url}/api/create", json=body)
         if r.status_code >= 400:
             raise Problem(f"Ollama could not build {model}: {_error(r) or r.status_code}")
-    shutil.rmtree(where, ignore_errors=True)
+    finished_with(where)
 
 
 def partial() -> dict[str, Path]:
@@ -587,7 +595,8 @@ class Provisioner:
         if left:
             for p in files:
                 p.unlink(missing_ok=True)
-            shutil.rmtree(left)
+            shutil.rmtree(left)  # (says so if it can't)
+            finished_with(left)
         return rest + int((have or {}).get("size") or 0)
 
     def _delete(self, model: str) -> None:

@@ -302,7 +302,7 @@ def test_installed_from_an_address_then_used_by_name_and_purged(prov, ollama, re
     digest = ollama.models[name]
     assert prov.remove(name) > 0
     assert name not in ollama.models and digest not in provision._measured() and provision._measured()
-    assert not provision.partial() and not provision.build_dir(name).exists()
+    assert not provision.build_dir(name).parent.exists()  # nothing unfinished: no folder for it
 
 
 def test_what_is_left_of_a_stopped_download_is_purged(prov, ollama, recipe):  # noqa: F811
@@ -354,6 +354,11 @@ def test_a_file_that_changed_meanwhile_is_begun_again(prov, ollama, recipe):  # 
     (d / "m.gguf.part").write_bytes(b"old" * 1000)
     (d / "m.gguf.sha256").write_text("e" * 64)
     assert _do(prov, what=MUSE).stage == "done"
+
+
+def test_uninstalling_takes_unfinished_downloads_with_it():
+    from hearth import install
+    assert provision.build_dir("m:1b").parent.name in install._PARTS
 
 
 def test_vision_asked_for_meanwhile_is_a_job_of_its_own(prov, ollama):  # noqa: F811

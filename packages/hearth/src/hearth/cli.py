@@ -346,7 +346,7 @@ def cmd_model_list(args: argparse.Namespace) -> int:
 
 def _pull_model(ollama_base_url: str, model: str) -> int:
     """Stream an Ollama pull with a progress line. Returns 0 on success."""
-    from .provision import begun, build_dir
+    from .provision import begun, build_dir, finished_with
 
     print(f"pulling {model} ...")
     seen = set()
@@ -389,7 +389,7 @@ def _pull_model(ollama_base_url: str, model: str) -> int:
     except httpx.HTTPError as e:
         print(f"\npull failed: {e}", file=sys.stderr)
         return 1
-    shutil.rmtree(build_dir(model), ignore_errors=True)
+    finished_with(build_dir(model))
     print("\ndone")
     return 0
 
