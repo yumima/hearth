@@ -50,6 +50,16 @@ async def _done():
     return "handled"
 
 
+def test_comfyui_is_found_beside_the_checkout(tmp_path, monkeypatch):
+    monkeypatch.delenv("HEARTH_COMFY_DIR", raising=False)
+    project = tmp_path / "anywhere" / "hearth" / "packages" / "hearth" / "pyproject.toml"
+    monkeypatch.setattr(comfy_supervisor.paths, "find_in_checkout", lambda *p: project)
+    comfy = tmp_path / "anywhere" / "comfyui"
+    comfy.mkdir(parents=True)
+    (comfy / "main.py").touch()
+    assert comfy_supervisor._resolve_dir() == comfy
+
+
 def test_comfyui_is_started_with_the_guard(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))

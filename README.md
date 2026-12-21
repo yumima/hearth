@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`abd63c5`](https://github.com/yumima/hearth/commit/abd63c5) 0.5.6 is out (R.12)
 - [`50417a7`](https://github.com/yumima/hearth/commit/50417a7) 0.5.6: hearth update ollama, hearth model update, the command line gone over (R.12)
 - [`dd4b2fa`](https://github.com/yumima/hearth/commit/dd4b2fa) cli: gone over; `hearth update ollama` and `hearth model update` (R.12)
 

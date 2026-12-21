@@ -55,9 +55,11 @@ def _resolve_dir() -> Path | None:
     """Locate a ComfyUI checkout (one containing main.py)."""
     env = os.environ.get("HEARTH_COMFY_DIR")
     candidates = [env] if env else []
-    # Sibling of the hearth repo (…/fin/comfyui), then common spots.
+    # Beside the hearth checkout, wherever that is, then common spots.
+    here = paths.find_in_checkout("packages", "hearth", "pyproject.toml")
+    if here is not None:
+        candidates += [str(here.parents[3] / n) for n in ("comfyui", "ComfyUI")]
     candidates += [
-        str(Path(__file__).resolve().parents[3] / "comfyui"),
         str(Path.home() / "comfyui"),
         str(Path.home() / "ComfyUI"),
         str(Path.home() / "fin" / "comfyui"),
