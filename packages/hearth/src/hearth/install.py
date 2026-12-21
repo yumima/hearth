@@ -791,7 +791,7 @@ def rollback(say: Say) -> None:
 
 # What the installer makes; nothing else in the folder is removed. What it takes to
 # run it again comes last, and only when the rest is gone.
-_PARTS = ("ollama", "searxng", "downloads", "cache", "backups", "current.tmp")
+_PARTS = ("ollama", "searxng", "downloads", "model-files", "cache", "backups", "current.tmp")
 _LAST = ("versions", "python", "bin", "current.json")
 
 

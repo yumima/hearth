@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`3c2de60`](https://github.com/yumima/hearth/commit/3c2de60) 0.5.3: install a model from a URL, use it, purge it completely (R.8)
 - [`ba16512`](https://github.com/yumima/hearth/commit/ba16512) 0.5.2 is out (R.7)
 - [`28597c2`](https://github.com/yumima/hearth/commit/28597c2) model_check: the progress line ticks on an event, each second, and stops as soon as the step does
 - [`6981398`](https://github.com/yumima/hearth/commit/6981398) tests: the progress test counts seconds going up, not on which tick (macOS CI)
