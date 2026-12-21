@@ -327,14 +327,14 @@ def about(base_url: str, model: str) -> dict:
 
 def without_reader(base_url: str, model: str) -> bool:
     """Makes a model that is here one without its image reader, of the file that
-    Ollama has, all else as it was: nothing is downloaded. False if that can't be done."""
+    Ollama has, all else as it was: nothing is downloaded. False if it has none."""
     known = about(base_url, model)
     files = re.findall(r"^FROM .*sha256-([0-9a-f]{64})\s*$", str(known.get("modelfile") or ""), re.M)
     if len(files) < 2:  # the model, then its reader
         return False
     keep = {k: known[k] for k in ("renderer", "parser", "template", "system") if known.get(k)}
-    if keep.get("template") == "{{ .Prompt }}":  # (what Ollama says when there is none)
-        del keep["template"]
+    if re.search(r"^TEMPLATE \{\{ \.Prompt \}\}$", known["modelfile"], re.M):  # none of its own: what is told is the file's
+        keep.pop("template", None)
     if fmt := source.FORMATS.get((known.get("model_info") or {}).get("general.architecture", "")):
         keep = {"renderer": fmt, "parser": fmt, **keep}
     params: dict = {}
@@ -351,8 +351,9 @@ def without_reader(base_url: str, model: str) -> bool:
         "model": model, "files": {"model.gguf": f"sha256:{files[0]}"}, "stream": False,
         **keep, **({"parameters": params} if params else {})})
     if r.status_code >= 400:
-        log.info("%s without its image reader: %s", model, _error(r) or r.status_code)
-    return r.status_code < 400
+        raise Problem(f"{model}: this Ollama does not know its image reader, and would not leave it out: "
+                      f"{_error(r) or r.status_code}")
+    return True
 
 
 def _error(r: httpx.Response) -> str:
