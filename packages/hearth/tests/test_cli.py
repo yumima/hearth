@@ -492,6 +492,14 @@ def test_a_remote_ollama_is_marked(conf, monkeypatch, capsys):
     assert "⚠ ollama" in out and "leaves this computer" in out
 
 
+def test_an_engine_of_another_version_is_said(conf, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_gateway_identity", lambda c: "hearth")
+    for runs, said in (("0.0.1", True), (cli.__version__, False)):
+        monkeypatch.setattr(cli.httpx, "get", lambda *a, **k: httpx.Response(200, json={"version": runs}))
+        cli._Jobs(conf.load())
+        assert ("hearth restart" in capsys.readouterr().err) is said
+
+
 def _ps(*models):
     return lambda url, **kw: httpx.Response(200, json={"models": list(models)})
 

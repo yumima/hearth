@@ -325,6 +325,36 @@ def about(base_url: str, model: str) -> dict:
         return {}
 
 
+def without_reader(base_url: str, model: str) -> bool:
+    """Makes a model that is here one without its image reader, of the file that
+    Ollama has, all else as it was: nothing is downloaded. False if that can't be done."""
+    known = about(base_url, model)
+    files = re.findall(r"^FROM .*sha256-([0-9a-f]{64})\s*$", str(known.get("modelfile") or ""), re.M)
+    if len(files) < 2:  # the model, then its reader
+        return False
+    keep = {k: known[k] for k in ("renderer", "parser", "template", "system") if known.get(k)}
+    if keep.get("template") == "{{ .Prompt }}":  # (what Ollama says when there is none)
+        del keep["template"]
+    if fmt := source.FORMATS.get((known.get("model_info") or {}).get("general.architecture", "")):
+        keep = {"renderer": fmt, "parser": fmt, **keep}
+    params: dict = {}
+    for name, value in re.findall(r"^(\w+)[ \t]+(.+?)[ \t]*$", str(known.get("parameters") or ""), re.M):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass  # (a word without quotes)
+        if name == "stop":
+            params.setdefault(name, []).append(value)
+        else:
+            params[name] = value
+    r = httpx.post(f"{base_url}/api/create", timeout=600.0, json={
+        "model": model, "files": {"model.gguf": f"sha256:{files[0]}"}, "stream": False,
+        **keep, **({"parameters": params} if params else {})})
+    if r.status_code >= 400:
+        log.info("%s without its image reader: %s", model, _error(r) or r.status_code)
+    return r.status_code < 400
+
+
 def _error(r: httpx.Response) -> str:
     try:
         return str(r.json().get("error") or "")
@@ -541,6 +571,11 @@ class Provisioner:
             model, recipe = self._from_address(base, src, job)
             offer = next((o for o in catalog.offers(hw) if o.model == model), None)
         job.model = model
+        self._put_to_use(job, base, hw, model, offer, recipe, recipe.get("note", ""))
+
+    def _put_to_use(self, job: Job, base: str, hw: hardware.Hardware, model: str, offer, recipe: dict,
+                    note: str) -> None:
+        """Got if it is not here, checked, and given the roles."""
         info = self._get(base, model, job, offer.download if offer else sum(f["size"] for f in recipe.get("files", [])), recipe)
         self._embedding(base, job)
 
@@ -555,6 +590,9 @@ class Provisioner:
             if can and "completion" not in can:
                 raise Problem(f"{model} is here, but it is not a model to chat with ({', '.join(can)}). It was not chosen for chat.")
             vision = "vision" in can
+            if can and job.vision and not vision:
+                raise Problem(f"{model} is here without an image reader. To get it with one: hearth model purge it, then "
+                              "install it with --vision.")
             m = source.shape(model, info.get("size") or 0, known.get("model_info") or {})
             g = hw.best_gpu()
             split = bool(on_gpu and g and m.experts_mib and not catalog.context_in(m, g.vram_mib) >= catalog.LEAST_CONTEXT
@@ -571,6 +609,9 @@ class Provisioner:
         finally:
             checker.close()
         job.result = res.as_dict()
+        if "unknown projector type" in res.error and offer is None and not job.vision and without_reader(base, model):
+            return self._put_to_use(job, base, hw, model, None, {}, (
+                f"{note} It is text only: this Ollama does not know its image reader, which was left out.").strip())
         if res.error:
             raise Problem(f"{model} could not be run here: {res.error}")
         _remember(info.get("digest", ""), job.result)
@@ -589,8 +630,8 @@ class Provisioner:
             job.message += " In use although " + "; ".join(res.failed) + "."
         if model != job.what:
             job.message += f" It is called {model}."
-        if recipe.get("note"):
-            job.message += " " + recipe["note"]
+        if note:
+            job.message += " " + note
 
     def _outcome(self, res, on_gpu: bool, hw: hardware.Hardware, model: str, split: bool = False) -> str:
         text = f"Ready: {res.tokens_per_second:.0f} tokens a second, {res.context} tokens of context."

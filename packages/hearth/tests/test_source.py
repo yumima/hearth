@@ -80,6 +80,23 @@ def test_names_in_ollama_and_back():
     assert matching(parse(MUSE + "/tree/v2"), [NAME + ":IQ2_M-v2"]) == [NAME + ":IQ2_M-v2"]
     assert matching(parse("https://huggingface.co/a/b"), ["hf.co/a/b"]) == ["hf.co/a/b"]  # as the setup page lists :latest
     assert matching(parse("hf.co/a/b:latest"), ["hf.co/a/b:latest"]) == ["hf.co/a/b:latest"]
+    assert matching(parse(MUSE), ["huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:latest"])  # Ollama takes both
+
+
+def test_short_names():
+    one, two, other = "hf.co/o/M-GGUF:Q4_K_M", "hf.co/o/M-GGUF:IQ2_M", "hf.co/p/m-gguf:Q4_K_M"
+    assert source.short(one, [one, "qwen3.5:9b"]) == "M-GGUF" and source.short("x/m:1b", ["x/m:1b"]) == "x/m:1b"
+    assert [source.short(n, [one, two]) for n in (one, two)] == ["M-GGUF:Q4_K_M", "M-GGUF:IQ2_M"]
+    assert [source.short(n, [one, two, other]) for n in (one, other)] == [one, other]  # two owners': neither is short
+    here = [one, two, "hf.co/o/N:latest", "qwen3.5:9b"]
+    for n in here[:3]:  # what is shown is what can be said
+        assert source.called(source.short(n, here), here) == [n]
+    assert source.called("m-gguf", here) == [one, two] and source.called("M", here) == []
+    assert source.called("m:latest", ["hf.co/o/M", "hf.co/o/M:Q4"]) == ["hf.co/o/M"]  # as the setup page lists :latest
+    # never another model than the one that is meant
+    for theirs in ("x/qwen3.5:4b", "hf.co/o/qwen3.5:4b"):
+        for said in ("qwen3.5", "qwen3.5:4b"):
+            assert source.called(said, ["qwen3.5:9b", theirs]) == []
 
 
 # ── which file ────────────────────────────────────────────────────────────────
@@ -222,7 +239,7 @@ def test_a_header_that_cannot_be_read_is_an_error(monkeypatch):
 
 
 def test_the_formats_of_the_catalogs_builds_are_known():
-    assert {m.build["renderer"] for m in catalog.chat_models() if m.build} <= set(source._FORMATS.values())
+    assert {m.build["renderer"] for m in catalog.chat_models() if m.build} <= set(source.FORMATS.values())
 
 
 # ── any git host ──────────────────────────────────────────────────────────────
@@ -303,6 +320,32 @@ def test_installed_from_an_address_then_used_by_name_and_purged(prov, ollama, re
     assert prov.remove(name) > 0
     assert name not in ollama.models and digest not in provision._measured() and provision._measured()
     assert not provision.build_dir(name).parent.exists()  # nothing unfinished: no folder for it
+
+
+def test_an_image_reader_ollama_does_not_know_is_left_out(prov, ollama, monkeypatch):  # noqa: F811
+    name, gguf, reader = "huggingface.co/o/M-GGUF:latest", "a" * 64, "b" * 64
+    ollama.models[name], ollama.blobs = "d" * 64, {f"sha256:{gguf}": 1}
+    ollama.chat_error = "load_hparams: unknown projector type: muse-glimmer-1.5"
+
+    def about(base, model):
+        whole = not ollama.created
+        ollama.chat_error = ollama.chat_error if whole else ""
+        return {"capabilities": ["completion", *(["vision"] if whole else [])], "model_info": {"general.architecture": "muse-glimmer"},
+                "template": "{{ .Prompt }}", "system": "Be brief.", "parser": "own",
+                "parameters": 'temperature    0.7\nstop           "<|a b|>"\nstop           "<|c|>"',
+                "modelfile": f"# FROM x\nFROM /m/blobs/sha256-{gguf}\n" + (f"FROM /m/blobs/sha256-{reader}\n" if whole else "")}
+    monkeypatch.setattr(provision, "about", about)
+    job = _do(prov, what=name, vision=True)  # asked for with it
+    assert job.stage == "failed" and "projector" in job.message and not ollama.created
+    job = _do(prov, what=name)
+    assert job.stage == "done" and "text only" in job.message
+    assert ollama.created == [{"model": name, "files": {"model.gguf": f"sha256:{gguf}"}, "stream": False,
+                               "renderer": "glimmer", "parser": "own", "system": "Be brief.",
+                               "parameters": {"temperature": 0.7, "stop": ["<|a b|>", "<|c|>"]}}]
+    job = _do(prov, what=name, vision=True)  # not said to be ready with what it has not
+    assert job.stage == "failed" and "without an image reader" in job.message
+    assert ollama.pulled == [EMBED] and prov.cfg.roles["primary_chat"].model == name
+    assert prov.cfg.roles["vision"].model != name if "vision" in prov.cfg.roles else True
 
 
 def test_what_is_left_of_a_stopped_download_is_purged(prov, ollama, recipe):  # noqa: F811
@@ -391,6 +434,10 @@ def test_on_the_command_line(prov, ollama, recipe, monkeypatch, capsys):  # noqa
     assert f"hearth model use {name}" in out and "primary_chat" not in cfgmod.load().roles
     assert cli.main(["model", "use", name]) == 0 and cfgmod.load().roles["primary_chat"].model == name
     assert cli.main(["model", "purge", MUSE]) == 1 and "hearth model use OTHER" in capsys.readouterr().err
+    called = name.rsplit("/", 1)[-1].split(":")[0]
+    assert cli.main(["model", "purge", called]) == 1 and "hearth model use OTHER" in capsys.readouterr().err
+    assert cli.main(["model", "use", called, "--for", "vision"]) == 0 and cfgmod.load().roles["vision"].model == name
+    assert cli.main(["model", "use", "qwen3.5:9b", "--for", "vision"]) == 0
     assert cli.main(["model", "use", "qwen3.5:9b"]) == 0
     assert cli.main(["model", "use", MUSE, "--for", "coding"]) == 0 and cfgmod.load().roles["coding"].model == name
     assert cli.main(["model", "use", "qwen3.5:9b"]) == 0
