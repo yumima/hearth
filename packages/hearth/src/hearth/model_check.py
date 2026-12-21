@@ -25,7 +25,7 @@ from .catalog import CONTEXT_STEPS, LEAST_CONTEXT
 SLOW_GPU, SLOW_CPU = 8.0, 2.0
 _ON_GPU = 0.995   # Ollama's own two numbers differ by rounding
 _TIMEOUT = 600.0
-_THINKING = 600     # tokens, for one that can't be told not to
+_THINKING = 2000    # tokens, for one that can't be told not to (Glimmer 1.5: 90 to 550 for the same question)
 
 
 @dataclass

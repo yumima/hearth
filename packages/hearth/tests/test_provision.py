@@ -865,7 +865,7 @@ def test_a_figure_written_another_way_is_the_same_figure(ollama, monkeypatch):
 
 
 def test_one_that_thinks_although_told_not_to_is_checked_by_its_answer(ollama):
-    ollama.thinks = 400
+    ollama.thinks = 1500
     c = model_check.Checker(ollama.url, "m:1b")
     assert c.run(40960, True).failed == []
     ollama.thinks = 5000  # never done
