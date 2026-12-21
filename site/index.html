@@ -82,7 +82,7 @@
         <tr><td><a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF">Qwen 3.8 27B, 2-bit</a></td><td><code>hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S</code></td><td>Tested, 31 tokens/s. Reads images.</td></tr>
         <tr><td><a href="https://ollama.com/library/qwen3.5">Qwen 3.5 9B, 4B, 2B</a></td><td><code>qwen3.5:9b</code></td><td>Tested, 66–172 tokens/s. For smaller GPUs. Reads images.</td></tr>
         <tr><td><a href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">NVIDIA Nemotron Cascade 3 30B-A3B</a></td><td><code>nemotron-cascade-3:30b-a3b</code></td><td>Tested, 32 tokens/s. Text only. Much weaker than Qwen4 with tools and long chats, and follows instructions planted in web pages.</td></tr>
-        <tr><td><a href="https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF">Meta Muse Glimmer 1.5 30B, uncensored</a></td><td><code>https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF</code></td><td>Installs from its URL. Not tested with hearth yet.</td></tr>
+        <tr><td><a href="https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF">Meta Muse Glimmer 1.5 30B, uncensored</a></td><td><code>https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF</code></td><td>Doesn't work with hearth yet: it fails hearth's checks, as Ollama 0.40.21 does not handle its answers and images properly.</td></tr>
       </tbody>
     </table>
     <p class="dim">Speeds are from an RTX 5070 Ti Laptop (12&nbsp;GB) with 32&nbsp;GB RAM. Other models: any name from <a href="https://ollama.com/library">Ollama's library</a>, or the URL of a public Hugging Face or git repository with GGUF files. Each is checked on your computer before use.</p>
