@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`d77ffe5`](https://github.com/yumima/hearth/commit/d77ffe5) site: hearth in ember red, apart from finterm's amber
 - [`7b847b7`](https://github.com/yumima/hearth/commit/7b847b7) 0.5.4: the install command counts the download by country (R.9)
 - [`2780aa2`](https://github.com/yumima/hearth/commit/2780aa2) site: the models hearth runs, with their links; the first paragraph names none
 - [`d531f00`](https://github.com/yumima/hearth/commit/d531f00) 0.5.3 is out (R.8)
