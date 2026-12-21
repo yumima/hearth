@@ -377,7 +377,12 @@ def test_stopping_and_starting_again(prov, ollama):
     assert again is not job and again.stage == "done" and "another:1b" not in ollama.pulled
 
 
-def test_one_job_failing_does_not_stop_the_next(prov, ollama):
+def test_one_job_failing_does_not_stop_the_next(prov, ollama, files, monkeypatch):
+    import hashlib
+
+    from hearth import kokoro_tts
+    monkeypatch.setattr(kokoro_tts, "RELEASE", files.rsplit("/", 1)[0] + "/")  # not the real voices: 350 MB
+    monkeypatch.setattr(kokoro_tts, "FILES", {"voice.bin": hashlib.sha256(_Files.data).hexdigest()})
     ollama.serves["bad:1b"] = ""
     ollama.cannot = {"json"}
     a, b = prov.submit("model", "bad:1b"), prov.submit("kokoro")
@@ -554,7 +559,7 @@ def test_setting_up_over_http(client, prov, ollama):
     r = client.delete("/admin/models/" + best["model"])
     assert r.status_code == 409 and "primary_chat" in r.json()["error"]
     ollama.models["extra/one:1b"] = "f" * 64
-    assert client.delete("/admin/models/extra/one:1b").json() == {"deleted": "extra/one:1b"}
+    assert client.delete("/admin/models/extra/one:1b").json() == {"deleted": "extra/one:1b", "bytes": 5_000_000_000}
 
 
 def test_what_is_not_a_job(client):

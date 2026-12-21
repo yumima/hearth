@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`ba16512`](https://github.com/yumima/hearth/commit/ba16512) 0.5.2 is out (R.7)
 - [`28597c2`](https://github.com/yumima/hearth/commit/28597c2) model_check: the progress line ticks on an event, each second, and stops as soon as the step does
 - [`6981398`](https://github.com/yumima/hearth/commit/6981398) tests: the progress test counts seconds going up, not on which tick (macOS CI)
 - [`4c2fea3`](https://github.com/yumima/hearth/commit/4c2fea3) model switching says what it is doing: seconds, disk read rate, each check by name; speed measured twice (R.7)
@@ -74,7 +75,7 @@ it. What was in use stays in use if that fails.
 | `hearth client` | the chat window, with the engine started. `client install` builds it and adds **Hearth** to the app menu, `client uninstall` takes it out; `client --help` has its own commands |
 | `hearth setup` | install the model that suits this computer, and natural voices |
 | `hearth model list` · `suggest` | what is here and what it is used for · what suits this computer |
-| `hearth model install M` · `use M` · `remove M` | download, check and use a model · use another (`--for ROLE`, `--provider P`) · delete its files |
+| `hearth model install M` · `use M` · `purge M` | download, check and use a model · use another (`--for ROLE`, `--provider P`) · delete it completely (`remove` is the same). `M` may be [an address](#a-model-from-a-url) |
 | `hearth voice list` · `install V` · `remove V` | voices for reading aloud: `kokoro` (the natural ones) or a Piper voice |
 | `hearth provider list` · `add` · `remove` | a cloud, or another server that speaks OpenAI's API |
 | `hearth start` · `stop` · `restart` · `status` · `logs` | the engine (the service, where one is installed) |
@@ -85,6 +86,27 @@ it. What was in use stays in use if that fails.
 | `hearth serve` | the engine in the foreground: what a service runs |
 | `hearth search "…"` | the engine's web search, without a model |
 | `hearth update` · `uninstall` | see above |
+
+## A model from a URL
+
+```bash
+hearth model install https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF
+hearth model use     hf.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:IQ2_M   # back to it later
+hearth model purge   hf.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:IQ2_M   # not while it is used
+```
+
+A Hugging Face repository with GGUF files, or one of any git host that keeps them in
+Git LFS (`https://github.com/OWNER/NAME`; this needs `git`). Public ones: no account or
+token is used. hearth takes the largest file, up to Q4_K_M, that fits this computer; add
+`:Q5_K_M` for another, or give the file's own address. It is fetched at one commit,
+compared with its published SHA-256, given to Ollama, checked like any other model, and
+then used. `--download-only` stops before the check. An image reader (mmproj) comes with
+it where there is room; `--vision` insists on it (as a model of its own, `…-vision`). `use` and `purge` take the address, too.
+Whether Ollama can run a model's architecture shows when it is loaded: if it can't, what
+was in use stays.
+
+Not supported: models split into parts (`-00001-of-00002.gguf`), repositories with only
+safetensors, and gated or private ones.
 
 ## API
 
