@@ -93,6 +93,9 @@ class FakeOllama:
                     outer.created.append(body)
                     outer.models[body["model"]] = outer.serves.get(body["model"], catalog.digest_of(body["model"]) or "d" * 64)
                     return self._reply({"status": "success"})
+                if self.path == "/api/copy":
+                    outer.models[body["destination"]] = outer.models[body["source"]]
+                    return self._reply({})
                 if self.path == "/api/pull":
                     self._pull(body["model"])
                 elif self.path == "/api/chat":
@@ -343,7 +346,7 @@ def test_a_bound_embedding_model_is_never_changed(prov, ollama):
 def test_a_download_that_is_refused(prov, ollama):
     ollama.pull_error = "requires a newer version of Ollama"
     job = _do(prov)
-    assert job.stage == "failed" and "newer version" in job.message
+    assert job.stage == "failed" and "hearth update ollama" in job.message
 
 
 class _HF(http.server.BaseHTTPRequestHandler):
@@ -687,14 +690,130 @@ def test_the_command_line_without_a_gateway(prov, ollama, monkeypatch, capsys):
     assert cfgmod.load().roles["primary_chat"].model == BIT2
     assert cli.main(["model", "remove", BIT2]) == 1 and "primary_chat" in capsys.readouterr().err
     ollama.cannot = {"json"}
-    assert cli.main(["model", "install", "qwen3.5:9b"]) == 1 and "--anyway" in capsys.readouterr().err
-    assert cli.main(["model", "install", "qwen3.5:9b", "--anyway"]) == 0
+    assert cli.main(["model", "install", "qwen3.5:9b"]) == 1 and "--force" in capsys.readouterr().err
+    assert cli.main(["model", "install", "qwen3.5:9b", "--force"]) == 0
     assert cli.main(["model", "remove", BIT2]) == 0
     assert cli.main(["model", "install", "a b"]) == 1 and "a model's name" in capsys.readouterr().err
     ollama.server.shutdown()
     ollama.server.server_close()
     monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: object())
     assert cli.main(["model", "remove", "x:1b"]) == 1  # said, not a traceback
+
+
+@pytest.fixture
+def registry(monkeypatch):
+    """ollama.com, with what it publishes now."""
+    published: dict[str, bytes] = {}
+    real = httpx.get
+
+    def get(url, **kw):
+        if not url.startswith(provision.REGISTRY):
+            return real(url, **kw)
+        body = published.get(url.removeprefix(provision.REGISTRY + "/v2/"))
+        return httpx.Response(200, content=body) if body else httpx.Response(404)
+
+    monkeypatch.setattr(provision.httpx, "get", get)
+    return published
+
+
+def test_a_newer_build_replaces_a_model_only_if_it_works(prov, ollama, registry, monkeypatch):
+    monkeypatch.setattr(provision, "about", lambda *a: {"capabilities": ["completion"]})
+    old, new = hashlib.sha256(b"old").hexdigest(), hashlib.sha256(b"new").hexdigest()
+    ollama.models["m:1b"], ollama.serves["m:1b"] = old, new
+    registry["library/m/manifests/1b"] = b"old"
+    job = _do(prov, "update", "m:1b")
+    assert job.stage == "done" and "up to date" in job.message and ollama.pulled == []
+    registry["library/m/manifests/1b"] = b"new"
+    ollama.cannot = {"json"}
+    job = _do(prov, "update", "m:1b")
+    assert job.stage == "failed" and "is back" in job.message and ollama.models == {"m:1b": old}
+    ollama.pull_error = "no such luck"
+    assert _do(prov, "update", "m:1b").stage == "failed" and ollama.models == {"m:1b": old}
+    ollama.cannot, ollama.pull_error = set(), ""
+    before = dict(prov.cfg.roles)
+    job = _do(prov, "update", "m:1b")
+    assert job.stage == "done" and ollama.models == {"m:1b": new}  # and nothing beside it
+    assert prov.cfg.roles == before  # it is not put to a use it did not have
+    assert "not installed" in _do(prov, "update", "none:1b").message
+    ollama.models["mine:latest"] = old
+    assert "not published" in _do(prov, "update", "mine").message
+
+
+def test_the_persons_own_model_is_not_replaced_by_one_of_its_name(prov, ollama, registry, monkeypatch):
+    monkeypatch.setattr(provision, "about", lambda *a: {"details": {"parent_model": "tuned.gguf"}})
+    ollama.models["mistral:latest"] = "e" * 64
+    registry["library/mistral/manifests/latest"] = b"theirs"
+    job = _do(prov, "update", "mistral")
+    assert job.stage == "failed" and "made on this computer" in job.message and ollama.pulled == []
+
+
+def test_an_update_that_was_cut_off_is_put_right(prov, ollama, registry, monkeypatch):
+    monkeypatch.setattr(provision, "about", lambda *a: {"capabilities": ["completion"]})
+    old, new = hashlib.sha256(b"old").hexdigest(), hashlib.sha256(b"new").hexdigest()
+    ollama.models.update({"m:1b": new, "m:1b-before-update": old})  # the new one was never checked
+    registry["library/m/manifests/1b"], ollama.serves["m:1b"] = b"new", new
+    ollama.cannot = {"json"}
+    assert _do(prov, "update", "m:1b").stage == "failed" and ollama.models == {"m:1b": old}
+
+
+def test_an_update_leaves_what_a_running_one_put_aside(prov, ollama, capsys, monkeypatch):
+    from hearth import cli
+
+    here = {"m:1b": "b" * 64, "m:1b-before-update": "a" * 64}
+    ollama.models.update(here)
+    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: prov.ollama())
+    monkeypatch.setattr("hearth.install.ended_in_order", lambda: None)
+    with provision.updating():
+        assert "Another" in _do(prov, "update", "m:1b").message
+        assert cli.main(["model", "update", "--check"]) == 1 and "Another" in capsys.readouterr().err
+    assert ollama.models == here
+
+
+def test_an_update_is_stopped_with_what_was_here(prov, ollama, registry, monkeypatch):
+    ollama.models["m:1b"], ollama.slow_pull = "e" * 64, True
+    registry["library/m/manifests/1b"] = b"new"
+    monkeypatch.setattr(provision, "about", lambda *a: {})
+    job = prov.submit("update", "m:1b")
+    time.sleep(0.5)
+    prov.stop_job(job.id)
+    prov.wait(job)
+    assert job.stage == "stopped" and ollama.models == {"m:1b": "e" * 64}
+
+
+def test_stopping_one_update_stops_the_others(monkeypatch, capsys):
+    from hearth import cli
+
+    did = []
+    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: type("B", (), {"base_url": "http://x"})())
+    monkeypatch.setattr(provision, "put_back", lambda base: None)
+    monkeypatch.setattr(provision, "_models", lambda base: {"a:1b": {}, "b:1b": {}})
+    monkeypatch.setattr(provision, "newer", lambda *a: (True, {}))
+    monkeypatch.setattr("hearth.install.ended_in_order", lambda: None)
+    monkeypatch.setattr(cli, "_run_job", lambda kind, what: did.append(what) or 130)
+    assert cli.main(["model", "update", "--yes"]) == 130 and did == ["a:1b"]
+
+
+def test_the_catalogs_model_is_updated_to_the_tested_build(prov, ollama, monkeypatch):
+    ollama.models["qwen3.5:9b"] = "e" * 64
+    assert _do(prov, "update", "qwen3.5:9b").stage == "done"
+    assert ollama.models["qwen3.5:9b"] == catalog.digest_of("qwen3.5:9b")
+    ollama.models["qwen3.5:9b"], ollama.serves["qwen3.5:9b"] = "e" * 64, "f" * 64  # published: one nobody tested
+    job = _do(prov, "update", "qwen3.5:9b")
+    assert job.stage == "failed" and "Update hearth" in job.message and ollama.models["qwen3.5:9b"] == "e" * 64
+
+
+def test_only_downloaded_it_is_not_used(prov, ollama):
+    job = _do(prov, what="m:1b", only_get=True)
+    assert job.stage == "done" and "hearth model use m:1b" in job.message
+    assert ollama.pulled == ["m:1b"] and not ollama.chats and "primary_chat" not in {
+        r for r, b in prov.cfg.roles.items() if b.model == "m:1b"}
+
+
+def test_why_ollama_would_not_download_it(prov, ollama):
+    ollama.pull_error = "pull model manifest: file does not exist"
+    assert "There is no model nosuch" in _do(prov, what="nosuch").message
+    ollama.pull_error = "requires a newer version of Ollama"
+    assert "hearth update ollama" in _do(prov, what="m:9b").message
 
 
 def test_the_command_line_when_the_gateway_goes_away(monkeypatch, capsys):

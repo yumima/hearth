@@ -48,12 +48,12 @@ def effective_default_context() -> int:
 
 
 def ollama_binary() -> str | None:
-    """HEARTH_OLLAMA_BIN, the installed one, a source checkout's vendor/, PATH."""
+    """HEARTH_OLLAMA_BIN, the installed one (or a newer one the person got), a source checkout's vendor/, PATH."""
     env = os.environ.get("HEARTH_OLLAMA_BIN")
     if env and Path(env).exists():
         return env
     exe = "ollama.exe" if sys.platform == "win32" else "ollama"
-    version = paths.current().get("ollama")
+    version = paths.ollama_version()
     installed = paths.data_dir() / "ollama" / version if version else None
     for root in (installed, paths.find_in_checkout("vendor", "ollama")):
         for rel in ("bin", ""):  # the Linux archive has bin/, the others do not
@@ -73,7 +73,7 @@ def log_path() -> Path:
     return paths.home() / "ollama.log"
 
 
-def _pid_path() -> Path:
+def pid_path() -> Path:
     return paths.home() / "ollama.pid"
 
 
@@ -146,7 +146,7 @@ class Supervisor:
         self._pid, self._since = pid, time.monotonic()
         me = os.getpid()
         try:
-            _pid_path().write_text(json.dumps({
+            pid_path().write_text(json.dumps({
                 "pid": pid, "started": procs.started_at(pid), "base_url": self.base_url,
                 "owner": me, "owner_started": procs.started_at(me)}))
         except OSError:
@@ -162,7 +162,7 @@ class Supervisor:
         to end, still. Not one whose hearth lives (a second gateway of the same
         home), nor one a pid only looks like."""
         try:
-            was = json.loads(_pid_path().read_text())
+            was = json.loads(pid_path().read_text())
             pid, started, owner, owner_started = (
                 int(was["pid"]), float(was["started"]), int(was["owner"]), float(was["owner_started"]))
             if was["base_url"] != self.base_url:
@@ -230,8 +230,8 @@ class Supervisor:
             if self._proc is not None or procs.alive(pid):
                 procs.end_tree(pid)
             try:
-                if json.loads(_pid_path().read_text()).get("pid") == pid:
-                    _pid_path().unlink()
+                if json.loads(pid_path().read_text()).get("pid") == pid:
+                    pid_path().unlink()
             except (OSError, ValueError, AttributeError):
                 pass
 

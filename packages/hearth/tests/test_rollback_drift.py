@@ -33,6 +33,7 @@ def test_a_change_of_several_roles_is_rolled_back_whole_and_the_rollback_undone(
     cfg, p = _cfg(tmp_path, monkeypatch)
     _quiet(monkeypatch)
     before = {n: r.model for n, r in cfg.roles.items()}
+    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: None)  # (what is here is not known)
     assert cli.main(["model", "use", "other:1b", "--for", "primary_chat", "--for", "coding"]) == 0
     assert cli.main(["model", "rollback"]) == 0
     assert {n: r.model for n, r in cfgmod.load().roles.items()} == before

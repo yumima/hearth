@@ -11,29 +11,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-20)
+## Today's commits (2026-12-21)
 
 Latest first.
 
-- [`66c048c`](https://github.com/yumima/hearth/commit/66c048c) site: Muse Glimmer 1.5 doesn't work with hearth yet
-- [`27a75a9`](https://github.com/yumima/hearth/commit/27a75a9) models: short names, an engine of another version is said, an unknown image reader is left out (R.11)
-- [`7146191`](https://github.com/yumima/hearth/commit/7146191) 0.5.5 is out (R.10)
-- [`ab45edb`](https://github.com/yumima/hearth/commit/ab45edb) 0.5.5: a Hugging Face model's small files are given to Ollama, which can fail at them (R.10)
-- [`420c479`](https://github.com/yumima/hearth/commit/420c479) 0.5.4 is out (R.9)
-- [`d77ffe5`](https://github.com/yumima/hearth/commit/d77ffe5) site: hearth in ember red, apart from finterm's amber
-- [`7b847b7`](https://github.com/yumima/hearth/commit/7b847b7) 0.5.4: the install command counts the download by country (R.9)
-- [`2780aa2`](https://github.com/yumima/hearth/commit/2780aa2) site: the models hearth runs, with their links; the first paragraph names none
-- [`d531f00`](https://github.com/yumima/hearth/commit/d531f00) 0.5.3 is out (R.8)
-- [`a5fb8d3`](https://github.com/yumima/hearth/commit/a5fb8d3) uninstall takes unfinished model downloads with it; their folder goes when nothing is unfinished
-- [`3c2de60`](https://github.com/yumima/hearth/commit/3c2de60) 0.5.3: install a model from a URL, use it, purge it completely (R.8)
-- [`ba16512`](https://github.com/yumima/hearth/commit/ba16512) 0.5.2 is out (R.7)
-- [`28597c2`](https://github.com/yumima/hearth/commit/28597c2) model_check: the progress line ticks on an event, each second, and stops as soon as the step does
-- [`6981398`](https://github.com/yumima/hearth/commit/6981398) tests: the progress test counts seconds going up, not on which tick (macOS CI)
-- [`4c2fea3`](https://github.com/yumima/hearth/commit/4c2fea3) model switching says what it is doing: seconds, disk read rate, each check by name; speed measured twice (R.7)
-- [`3b6fde1`](https://github.com/yumima/hearth/commit/3b6fde1) 0.5.2: Nemotron Cascade 3 offered, never recommended; --download-only builds built models (R.7)
-- [`a387226`](https://github.com/yumima/hearth/commit/a387226) catalog: Nemotron Cascade 3 30B-A3B, offered and never recommended; --download-only builds a built model
-- [`28e87b9`](https://github.com/yumima/hearth/commit/28e87b9) 0.5.1 is out (R.6)
-- [`3c1cfa3`](https://github.com/yumima/hearth/commit/3c1cfa3) 0.5.1: uncensored models answer fully, without lectures; hearth says it is uncensored (R.6)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
@@ -65,6 +46,9 @@ map on https://yumima.github.io/. Only the country is kept, never the address. S
 |---|---|
 | `hearth update` | to the newest release; one that does not start is taken back by itself |
 | `hearth update --rollback` | to the version before, with the settings and chats of then |
+| `hearth update ollama` | the Ollama that runs the models, to its newest release, when a new model needs it or you want it. Each hearth comes with one it was tested with; a newer one is compared with its published SHA-256, and stays only if your chat model answers with it. `--rollback` goes back |
+| `hearth model update [MODEL]` | a model, or all of them, to a newer build; one that fails hearth's checks is not kept |
+| `… --check` | with any of these: only says what is newer |
 | `hearth uninstall` | removes it (`--keep-models`, `--keep-settings`) |
 
 **What it runs on.** An NVIDIA or AMD card, or Apple Silicon; without one, a small
@@ -89,10 +73,11 @@ it. What was in use stays in use if that fails.
 | `hearth chat` | chat in the terminal, without files (`/chat` and `/code` go from one to the other) |
 | `hearth client` | the chat window, with the engine started. `client install` builds it and adds **Hearth** to the app menu, `client uninstall` takes it out; `client --help` has its own commands |
 | `hearth setup` | install the model that suits this computer, and natural voices |
-| `hearth model list` · `suggest` | what is here and what it is used for · what suits this computer |
-| `hearth model install M` · `use M` · `purge M` | download, check and use a model · use another (`--for ROLE`, `--provider P`) · delete it completely (`remove` is the same). `M` may be [an address](#a-model-from-a-url) |
+| `hearth model` · `model suggest` | what is here and what it is used for (`--json` for scripts) · what suits this computer |
+| `hearth model install M` · `use M` · `remove M` | download, check and use a model · use another that is here (`--for ROLE`, `--provider P`) · delete it completely. `M` may be [an address](#a-model-from-a-url) |
+| `hearth model update` · `rollback` | a newer build of a model · the models used before the last change |
 | `hearth voice list` · `install V` · `remove V` | voices for reading aloud: `kokoro` (the natural ones) or a Piper voice |
-| `hearth provider list` · `add` · `remove` | a cloud, or another server that speaks OpenAI's API |
+| `hearth provider add NAME URL` · `list` · `remove` | another server that speaks OpenAI's API, on your network (its key: `--api-key-env VARIABLE`) |
 | `hearth start` · `stop` · `restart` · `status` · `logs` | the engine (the service, where one is installed) |
 | `hearth autostart on\|off` | start it at login |
 | `hearth schedule add NAME --at 08:30 [--days mon-fri] \| --every 6h --dir D -- "…"` | a task the engine runs for you at a time, unattended, in plan mode (`--mode edits` in a folder you trust); `list` · `run` · `log` · `on`/`off` · `remove`. Answers are kept in `~/.hearth/schedules` and announced on the desktop |
@@ -101,13 +86,14 @@ it. What was in use stays in use if that fails.
 | `hearth serve` | the engine in the foreground: what a service runs |
 | `hearth search "…"` | the engine's web search, without a model |
 | `hearth update` · `uninstall` | see above |
+| `hearth help COMMAND` | everything a command takes |
 
 ## A model from a URL
 
 ```bash
 hearth model install https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF
 hearth model use     Muse-Glimmer-1.5-30B-Uncensored-GGUF   # its short name, as `list` shows it; back to it later
-hearth model purge   Muse-Glimmer-1.5-30B-Uncensored-GGUF   # not while it is used
+hearth model remove  Muse-Glimmer-1.5-30B-Uncensored-GGUF   # not while it is used
 ```
 
 A Hugging Face repository with GGUF files, or one of any git host that keeps them in
@@ -116,7 +102,7 @@ token is used. hearth takes the largest file, up to Q4_K_M, that fits this compu
 `:Q5_K_M` for another, or give the file's own address. It is fetched at one commit,
 compared with its published SHA-256, given to Ollama, checked like any other model, and
 then used. `--download-only` stops before the check. An image reader (mmproj) comes with
-it where there is room; `--vision` insists on it (as a model of its own, `…-vision`). `use` and `purge` take the address, too.
+it where there is room; `--vision` insists on it (as a model of its own, `…-vision`). `use` and `remove` take the address, too.
 Whether Ollama can run a model's architecture shows when it is loaded: if it can't, what
 was in use stays.
 
@@ -182,8 +168,8 @@ second at 64K of context, where the 2-bit 27B managed 22 at 24K.
 Single-user, single-host, **loopback-bound by default**. A Host-header guard and
 no CORS mitigate DNS-rebinding, and a request sent by another web page is refused
 (a browser names its origin; only hearth's own is accepted). Off-loopback needs
-`--unsafe-bind`, which forces a key (`HEARTH_API_KEY`, or `--api-key`, which other
-accounts can see in the process list). On a computer shared by several
+`--unsafe-bind`, which forces a key (in `HEARTH_API_KEY`: on the command line, other
+accounts could see it). On a computer shared by several
 accounts, any of them can reach the loopback port. What the engine writes (config, logs,
 the folders you trust, the window's chats) only its owner can read.
 

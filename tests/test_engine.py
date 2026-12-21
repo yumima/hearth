@@ -47,7 +47,7 @@ def test_01_installed_with_the_ollama_of_the_release(world):
 
 def test_02_a_model_is_downloaded_checked_and_assigned(world):
     # (It is small: what it cannot do is not what is tested.)
-    r = world.hearth("model", "install", MODEL, "--anyway", ok=None)
+    r = world.hearth("model", "install", MODEL, "--force", ok=None)
     print(r.stdout[-1500:], r.stderr[-1500:])
     assert r.returncode == 0
     assert (world.data / "models" / "blobs").is_dir()
