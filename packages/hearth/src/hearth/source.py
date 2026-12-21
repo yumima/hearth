@@ -33,7 +33,7 @@ _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 # The chat format and parser Ollama has for an architecture but does not choose by
 # itself for a file that comes without them: it would use the file's template, and
 # leave the thinking in the answer.
-_FORMATS = {"muse-glimmer": "glimmer", "qwen4exp": "qwen4", "nemotron_h_moe": "nemotron-3-nano"}
+FORMATS = {"muse-glimmer": "glimmer", "qwen4exp": "qwen4", "nemotron_h_moe": "nemotron-3-nano"}
 _VISION = "-vision"  # ends the name of one built with an image reader there is no room for
 _USUAL = "Q4_K_M"  # beyond this size there is little to gain, and context to lose
 _QUANT = re.compile(r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+(?:_[A-Z0-9]+)*|TQ\d(?:_\d)?|BF16|F16|F32|FP16|MXFP4))$", re.I)
@@ -148,9 +148,37 @@ def matching(src: Source, names: list[str]) -> list[str]:
     out = []
     for n in names:
         name, _, tag = (n if ":" in n.rsplit("/", 1)[-1] else n + ":latest").lower().rpartition(":")
+        name = re.sub(r"^huggingface\.co/", "hf.co/", name)  # (Ollama takes both for its name)
         if name == base and (tag in tags if tags else tag.removesuffix(_VISION).endswith(src.suffix.lower())):
             out.append(n)
     return out
+
+
+def _parts(name: str) -> tuple[str, str]:
+    """(what it is called where it is from, its tag)"""
+    last, _, tag = name.rsplit("/", 1)[-1].partition(":")
+    return last, tag or "latest"
+
+
+def short(name: str, names: list[str]) -> str:
+    """The name of a model from a web host, without the host and owner. With its tag
+    where one of `names` is another version of it; whole where the short one could be
+    taken for another model."""
+    if name.count("/") < 2:
+        return name
+    last, tag = _parts(name)
+    alike = [n for n in names if n != name and _parts(n)[0].lower() == last.lower()]
+    if any(n.rsplit("/", 1)[0].lower() != name.rsplit("/", 1)[0].lower() for n in alike):
+        return name
+    return f"{last}:{tag}" if alike else last
+
+
+def called(text: str, names: list[str]) -> list[str]:
+    """Of the models here, the one that is shown as `text`; all the versions of one, if that is all it says."""
+    text = text.lower()
+    shown = {n: short(n, names) for n in names if short(n, names) != n}
+    return ([n for n, s in shown.items() if text in (s.lower(), ":".join(_parts(n)).lower())]
+            or [n for n in shown if text == _parts(n)[0].lower()])
 
 
 # ── what a repository has ─────────────────────────────────────────────────────
@@ -457,7 +485,7 @@ def resolve(src: Source, hw: Hardware, vision: bool = False) -> dict:
         name = re.sub(r"[^\w.-]", "_", f.path.rsplit("/", 1)[-1]).lstrip(".-")
         return {"name": name, "sha256": f.sha256, "size": f.size, "url": f.url}
 
-    fmt = _FORMATS.get(info.get("general.architecture", ""), "")
+    fmt = FORMATS.get(info.get("general.architecture", ""), "")
     return {"model": f"{src.base}:{tags[chosen]}{src.suffix}{_VISION if vision and not fits else ''}", "repo": src.url, "commit": commit, "note": note.strip(),
             "files": [entry(chosen), *([entry(reader)] if with_reader and reader else [])],
             **({"renderer": fmt, "parser": fmt} if fmt else {})}

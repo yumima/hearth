@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`7146191`](https://github.com/yumima/hearth/commit/7146191) 0.5.5 is out (R.10)
 - [`ab45edb`](https://github.com/yumima/hearth/commit/ab45edb) 0.5.5: a Hugging Face model's small files are given to Ollama, which can fail at them (R.10)
 - [`420c479`](https://github.com/yumima/hearth/commit/420c479) 0.5.4 is out (R.9)
 - [`d77ffe5`](https://github.com/yumima/hearth/commit/d77ffe5) site: hearth in ember red, apart from finterm's amber
@@ -103,8 +104,8 @@ it. What was in use stays in use if that fails.
 
 ```bash
 hearth model install https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF
-hearth model use     hf.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:IQ2_M   # back to it later
-hearth model purge   hf.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:IQ2_M   # not while it is used
+hearth model use     Muse-Glimmer-1.5-30B-Uncensored-GGUF   # its short name, as `list` shows it; back to it later
+hearth model purge   Muse-Glimmer-1.5-30B-Uncensored-GGUF   # not while it is used
 ```
 
 A Hugging Face repository with GGUF files, or one of any git host that keeps them in

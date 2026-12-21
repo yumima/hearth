@@ -310,6 +310,7 @@ def cmd_model_list(args: argparse.Namespace) -> int:
         except (httpx.HTTPError, ValueError):
             pass
     from .provision import same_model
+    from .source import short
 
     used: dict[tuple[str, str], list[str]] = {}
     for role, r in cfg.roles.items():
@@ -320,7 +321,7 @@ def cmd_model_list(args: argparse.Namespace) -> int:
     for name, size in here.items():
         roles = used.pop((ollama.name, name), [])
         mark = f"  ⚠ {ollama.name}" if ollama.is_remote else ""
-        print(f"{name:52s} {size / 1e9:6.1f} GB  {', '.join(roles) or '—'}{mark}")
+        print(f"{short(name, list(here)):52s} {size / 1e9:6.1f} GB  {', '.join(roles) or '—'}{mark}")
     far = ollama is not None and ollama.is_remote
     for (backend, name), roles in used.items():
         remote = cfg.role_is_remote(roles[0])
@@ -605,6 +606,14 @@ class _Jobs:
             if _ensure_ollama(cfg) is None:
                 raise RuntimeError("Ollama is not available: " + (ollama_supervisor.last_lines(3) or "no program found"))
             self.own = Provisioner(cfg)
+        else:  # it does the work: an older one does it as it did then
+            try:
+                runs = httpx.get(f"{self.base}/admin/version", timeout=3.0).json()["version"]
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                runs = __version__
+            if runs != __version__:
+                print(f"⚠ the hearth that is running is {runs}, and this command is {__version__}: `hearth restart` first, "
+                      "or it may not do what this command says.", file=sys.stderr)
 
     def _ask(self, method: str, path: str, timeout: float = 30.0, **kw) -> dict:
         try:
@@ -695,17 +704,28 @@ def cmd_model_suggest(args: argparse.Namespace) -> int:
 
 
 def _from_address(text: str, names: list[str]) -> str:
-    """The model here that came from a web address; what is no address as it is.
-    Raises source.Problem if there is none, or more than one."""
+    """The model here that came from a web address or is called this for short; what
+    is neither as it is. Raises source.Problem if there is no such one, or more than one."""
     from . import source
     from .provision import same_model
 
-    if any(same_model(text, n) for n in names) or catalog.find(text) or not (src := source.parse(text)):
+    if any(same_model(text, n) for n in names) or catalog.find(text):
         return text
-    found = sorted(set(source.matching(src, names)))
+    src = source.parse(text)
+    found = sorted(set(source.matching(src, names) if src else source.called(text, names)))
+    if not src and not found:
+        return text
     if len(found) == 1:
         return found[0]
     raise source.Problem(f"which one? {', '.join(found)}" if found else f"no model from {text} is here (`hearth model list`)")
+
+
+def _named_here(base: str, text: str) -> str:
+    """The whole name of the model that `hearth model list` shows as this; else as it is."""
+    from . import source
+
+    found = source.called(text, _chat_models(base)[0]) if text else []
+    return found[0] if len(found) == 1 else text
 
 
 def _names_here(ollama_base_url: str) -> list[str]:
@@ -803,9 +823,8 @@ def cmd_model_remove(args: argparse.Namespace) -> int:
         return 1
     try:
         model = args.model
-        if "/" in model:  # perhaps the address it came from
-            state = jobs.state()
-            model = _from_address(model, [m["model"] for m in state["installed"]] + state.get("partial", []))
+        state = jobs.state()
+        model = _from_address(model, [m["model"] for m in state["installed"]] + state.get("partial", []))
         size = jobs.remove(model)
     except (RuntimeError, Problem, httpx.HTTPError) as e:
         print(e, file=sys.stderr)
@@ -862,19 +881,24 @@ def cmd_model_use(args: argparse.Namespace) -> int:
         print("--context must be >= 0", file=sys.stderr)
         return 2
     model, measured = args.model, not args.roles and args.context is None
-    if provider == ollama and "/" in model:
+    if provider == ollama and not catalog.find(model):  # an address, or the short name of one that is here
         from . import source
 
+        src = None
         try:
-            src = None if catalog.find(model) else source.parse(model)
-            if src and (up := _ensure_ollama(cfg)) is None:
+            src = source.parse(model)
+            if _ensure_ollama(cfg) is None and src:
                 raise source.Problem("Ollama is not available")
-            names = _names_here(up.base_url) if src else []
-            if src and (source.matching(src, names) or not measured):  # (one that is not here is installed)
+            names = _names_here(cfg.backends[ollama].base_url)
+            if not src or source.matching(src, names) or not measured:  # (one that is not here is installed)
                 model = _from_address(model, names)
-        except (source.Problem, httpx.HTTPError, ValueError, KeyError) as e:
+        except source.Problem as e:
             print(e, file=sys.stderr)
             return 1
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            if src:  # (a name can stay as it is)
+                print(f"Ollama did not answer: {e}", file=sys.stderr)
+                return 1
     if measured and provider == ollama:
         return _run_job("model", model, args.anyway)
     cfgmod.remember_roles(cfg)  # once, before all the roles change: rollback undoes the whole of it
@@ -1361,7 +1385,7 @@ def _code_mode(args: argparse.Namespace) -> int:
         return 1
 
     from .code_agent import CodeAgent, image_url
-    model = args.model or "coding"
+    model = _named_here(base, args.model) or "coding"
     # The loop runs in the engine's agent core (2.1), unless HEARTH_AGENT_CORE=0 keeps it in this process.
     if getattr(args, "core", False) or os.environ.get("HEARTH_AGENT_CORE", "1") != "0":
         from .agent_client import RemoteAgent as CodeAgent  # noqa: F811
@@ -1626,8 +1650,8 @@ def _code_mode(args: argparse.Namespace) -> int:
         if user == "/model" or user.startswith("/model "):
             arg = user[len("/model"):].strip()
             if arg:
-                agent.model = arg
-                print(f"{dim}(model → {arg}){reset}")
+                agent.model = _named_here(base, arg)
+                print(f"{dim}(model → {agent.model}){reset}")
             else:
                 concrete, roles = _chat_models(base)
                 print(f"{dim}models: {'  '.join(concrete)}\nroles:  {'  '.join(roles)} "
@@ -1958,7 +1982,7 @@ def _chat_mode(args: argparse.Namespace) -> int:
     if base is None:
         return 1
 
-    model = args.model or "primary_chat"
+    model = _named_here(base, args.model) or "primary_chat"
     think_on = not bool(getattr(args, "no_think", False))    # deep-think, default on
     research: str | None = None  # 3.10: /research [heavy|off]
     show_think = bool(getattr(args, "show_thinking", False))  # show full reasoning text
@@ -2048,7 +2072,7 @@ def _chat_mode(args: argparse.Namespace) -> int:
         if user == "/model" or user.startswith("/model "):
             arg = user[len("/model"):].strip()
             if arg:
-                model = arg
+                model = _named_here(base, arg)
                 print(f"{dim}(model → {model}){reset}")
                 continue
             concrete, roles = _chat_models(base)
