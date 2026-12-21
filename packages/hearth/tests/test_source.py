@@ -164,7 +164,7 @@ def test_the_largest_file_that_fits_is_taken_at_one_commit(hub):
     assert r["model"] == NAME + ":IQ2_M"  # 12 GB: Q2_K would leave less than 16K of context
     assert [f["name"] for f in r["files"]] == ["Muse-Glimmer-1.5-30B-Uncensored-IQ2_M.gguf"]
     assert f"/resolve/{COMMIT}/" in r["files"][0]["url"] and len(r["files"][0]["sha256"]) == 64
-    assert (r["renderer"], r["parser"]) == ("glimmer", "glimmer")
+    assert (r["renderer"], r["parser"]) == ("glimmer-1.5", "glimmer")
     assert "Q8_0" in r["note"] and "LoRA" not in r["note"] and "text only" in r["note"] and "--vision" in r["note"]
 
 
@@ -294,7 +294,7 @@ def test_the_lfs_server_is_asked_when_it_is_time(monkeypatch):
 
 @pytest.fixture
 def recipe(files, monkeypatch):  # noqa: F811
-    r = {"model": NAME + ":IQ2_M", "repo": MUSE, "commit": COMMIT, "note": "IQ2_M was chosen.", "renderer": "glimmer", "parser": "glimmer",
+    r = {"model": NAME + ":IQ2_M", "repo": MUSE, "commit": COMMIT, "note": "IQ2_M was chosen.", "renderer": "glimmer-1.5", "parser": "glimmer",
          "files": [{"name": "m.gguf", "sha256": hashlib.sha256(_Files.data).hexdigest(), "size": len(_Files.data), "url": files}]}
     monkeypatch.setattr(source, "resolve", lambda src, hw, vision=False: r)
     return r
@@ -305,7 +305,7 @@ def test_installed_from_an_address_then_used_by_name_and_purged(prov, ollama, re
     name = NAME + ":IQ2_M"
     assert job.stage == "done", job.message
     assert name in job.message and "IQ2_M was chosen" in job.message and job.as_dict()["model"] == name
-    assert ollama.pulled == [EMBED] and ollama.created[0]["renderer"] == "glimmer"
+    assert ollama.pulled == [EMBED] and ollama.created[0]["renderer"] == "glimmer-1.5"
     assert prov.cfg.roles["primary_chat"].model == name
     with pytest.raises(Problem, match="hearth model use OTHER"):
         prov.remove(name)
@@ -346,6 +346,47 @@ def test_an_image_reader_ollama_does_not_know_is_left_out(prov, ollama, monkeypa
     assert job.stage == "failed" and "without an image reader" in job.message
     assert ollama.pulled == [EMBED] and prov.cfg.roles["primary_chat"].model == name
     assert prov.cfg.roles["vision"].model != name if "vision" in prov.cfg.roles else True
+
+
+def test_each_glimmer_has_the_format_of_its_version():
+    old, new = {"renderer": "glimmer", "parser": "glimmer"}, {"renderer": "glimmer-1.5", "parser": "glimmer"}
+    for name, template, want in ((MUSE, "", new), ("o/muse_glimmer_1.5-GGUF", "", new), ("o/Muse-Glimmer-30B", "", old),
+                                 ("mine", "{%- set reasoning_effort_map = {} -%}", new), ("o/Glimmer-15B", "", old)):
+        assert source.format_of("muse-glimmer", name, template) == want, name
+    assert source.format_of("qwen4exp", "Glimmer-1.5") == {"renderer": "qwen4", "parser": "qwen4"}
+    assert source.format_of("llama", MUSE) == {}
+
+
+def test_a_drafter_beside_the_models_is_not_one_of_them(hub):
+    hub.files = {**hub.files, "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf": 2959526912, "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf": 1573620736}
+    try:
+        r = resolve(parse(MUSE), GOOD_HW)
+    finally:
+        hub.files = {k: v for k, v in hub.files.items() if "dflash" not in k}
+    assert r["model"] == NAME + ":IQ2_M" and "dflash" not in r["note"]
+
+
+def test_a_format_an_older_ollama_has_not_is_said_before_the_download(prov, ollama, recipe):  # noqa: F811
+    ollama.version = "0.40.21"
+    job = _do(prov, what=MUSE)
+    assert job.stage == "failed" and "needs Ollama 0.40.25" in job.message and "hearth update ollama" in job.message
+    assert not ollama.created and not ollama.blobs
+    ollama.version = "0.40.25"
+    assert _do(prov, what=MUSE).stage == "done"
+
+
+def test_a_glimmer_built_with_the_format_before_gets_its_own(prov, ollama, monkeypatch):  # noqa: F811
+    name = NAME + ":Q4_K_M"
+    ollama.models[name] = "d" * 64
+    monkeypatch.setattr(provision, "about", lambda base, model: {
+        "renderer": ollama.created[-1]["renderer"] if ollama.created else "glimmer", "parser": "glimmer",
+        "capabilities": ["completion"], "model_info": {"general.architecture": "muse-glimmer"}})
+    ollama.version = "0.40.21"
+    assert "needs Ollama 0.40.25" in _do(prov, what=name).message and not ollama.created
+    ollama.version = "0.40.25"
+    for _ in range(2):  # once is enough
+        assert _do(prov, what=name).stage == "done"
+    assert ollama.created == [{"model": name, "from": name, "stream": False, "renderer": "glimmer-1.5", "parser": "glimmer"}]
 
 
 def test_what_is_left_of_a_stopped_download_is_purged(prov, ollama, recipe):  # noqa: F811

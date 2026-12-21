@@ -306,3 +306,26 @@ def test_a_leftover_that_cannot_be_removed_costs_nothing(monkeypatch, tmp_path):
     with pytest.raises(Problem, match="could not be removed"):
         install.build_env(rel, "client", lambda t: None, again=True)
     assert (env / ".complete").is_file()
+
+
+def test_an_update_is_counted_once_unless_it_is_not_to_be(monkeypatch):
+    from hearth import install
+
+    sent, said = [], []
+    monkeypatch.setattr(install.httpx, "post", lambda url, **kw: sent.append(url))
+    for k in ("CI", "HEARTH_NO_COUNT", "DO_NOT_TRACK"):
+        monkeypatch.delenv(k, raising=False)
+    rel = install.Release({"version": "9"}, "https://github.com/yumima/hearth/releases/download/v9/")
+    install._count(rel, said.append)
+    assert sent == [install.COUNTER] and "DO_NOT_TRACK=1" in said[0]
+    install._count(install.Release({"version": "9"}, "http://127.0.0.1:1/"), said.append)  # a test's
+    for k in ("CI", "HEARTH_NO_COUNT", "DO_NOT_TRACK"):
+        monkeypatch.setenv(k, "1")
+        install._count(rel, said.append)
+        monkeypatch.delenv(k)
+    assert len(sent) == len(said) == 1
+
+    def down(url, **kw):
+        raise install.httpx.ConnectError("no")
+    monkeypatch.setattr(install.httpx, "post", down)
+    install._count(rel, said.append)  # the update does not mind
