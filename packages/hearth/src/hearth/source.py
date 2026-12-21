@@ -34,11 +34,13 @@ _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 # itself for a file that comes without them: it would use the file's template, and
 # leave the thinking in the answer.
 FORMATS = {"muse-glimmer": "glimmer", "qwen4exp": "qwen4", "nemotron_h_moe": "nemotron-3-nano"}
+# The Ollama that first has a format; an older one would build the model and then not run it right.
+SINCE = {"glimmer-1.5": "0.40.25"}
 _VISION = "-vision"  # ends the name of one built with an image reader there is no room for
 _USUAL = "Q4_K_M"  # beyond this size there is little to gain, and context to lose
 _QUANT = re.compile(r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+(?:_[A-Z0-9]+)*|TQ\d(?:_\d)?|BF16|F16|F32|FP16|MXFP4))$", re.I)
 _PART = re.compile(r"-\d{5}-of-\d{5}$")
-_NOT_MODELS = re.compile(r"(?:^|[-_.])(?:lora|adapter|imatrix|draft|mtp)(?:[-_.]|$)", re.I)
+_NOT_MODELS = re.compile(r"(?:^|[-_.])(?:lora|adapter|imatrix|draft|dflash|mtp)(?:[-_.]|$)", re.I)
 
 
 class Problem(Exception):
@@ -375,6 +377,16 @@ def shape(model: str, size: int, info: dict, extra: int = 0) -> catalog.Model:
         experts_mib=int((size >> 20) * 0.85) if get("expert_count") else 0)
 
 
+def format_of(arch: str, name: str, template: str = "") -> dict:
+    """The chat format and parser a recipe gives a model of this architecture; {} if
+    Ollama finds them itself. `name`: where it is from, as a file does not say which
+    Glimmer it is (its chat template does, but comes after megabytes of vocabulary)."""
+    fmt = FORMATS.get(arch, "")
+    if fmt == "glimmer" and (re.search(r"glimmer[-_. ]?1[._]5", name, re.I) or "reasoning_effort_map" in template):
+        return {"renderer": "glimmer-1.5", "parser": "glimmer"}
+    return {"renderer": fmt, "parser": fmt} if fmt else {}
+
+
 def room(m: catalog.Model, hw: Hardware) -> int:
     """The context it can have here at a usable speed, 0 for none."""
     g = hw.best_gpu()
@@ -485,7 +497,6 @@ def resolve(src: Source, hw: Hardware, vision: bool = False) -> dict:
         name = re.sub(r"[^\w.-]", "_", f.path.rsplit("/", 1)[-1]).lstrip(".-")
         return {"name": name, "sha256": f.sha256, "size": f.size, "url": f.url}
 
-    fmt = FORMATS.get(info.get("general.architecture", ""), "")
     return {"model": f"{src.base}:{tags[chosen]}{src.suffix}{_VISION if vision and not fits else ''}", "repo": src.url, "commit": commit, "note": note.strip(),
             "files": [entry(chosen), *([entry(reader)] if with_reader and reader else [])],
-            **({"renderer": fmt, "parser": fmt} if fmt else {})}
+            **format_of(info.get("general.architecture", ""), f"{src.repo}/{chosen.path}")}

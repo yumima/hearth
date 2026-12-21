@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`8f48f10`](https://github.com/yumima/hearth/commit/8f48f10) site: why Muse Glimmer 1.5 doesn't work yet, and a command that names a build
 - [`a334c58`](https://github.com/yumima/hearth/commit/a334c58) comfyui: found beside the checkout, wherever that is
 - [`abd63c5`](https://github.com/yumima/hearth/commit/abd63c5) 0.5.6 is out (R.12)
 - [`50417a7`](https://github.com/yumima/hearth/commit/50417a7) 0.5.6: hearth update ollama, hearth model update, the command line gone over (R.12)
@@ -43,7 +44,7 @@ do, and lists the models that suit it. Options: `--no-client`, `--no-autostart`,
 `--no-open`.
 
 The install command adds one to a public count of downloads by country, shown on the
-map on https://yumima.github.io/. Only the country is kept, never the address. Set
+map on https://yumima.github.io/. Only the country is kept, never the address; `hearth update` does the same. Set
 `DO_NOT_TRACK=1` first to not be counted. hearth itself reports nothing.
 
 | | |

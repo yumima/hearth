@@ -25,6 +25,7 @@ from .catalog import CONTEXT_STEPS, LEAST_CONTEXT
 SLOW_GPU, SLOW_CPU = 8.0, 2.0
 _ON_GPU = 0.995   # Ollama's own two numbers differ by rounding
 _TIMEOUT = 600.0
+_THINKING = 600     # tokens, for one that can't be told not to
 
 
 @dataclass
@@ -84,7 +85,7 @@ class Checker:
                 raise
             return self._post("/api/chat", {
                 "model": self.model, "messages": messages, "stream": False, "keep_alive": "5m",
-                "options": {**self._options, "num_ctx": context, "num_predict": predict + 600, "temperature": 0,
+                "options": {**self._options, "num_ctx": context, "num_predict": predict + _THINKING, "temperature": 0,
                             "seed": 7}, **more})
 
     # ── loading ──────────────────────────────────────────────────────────────
@@ -153,10 +154,19 @@ class Checker:
         return path if path and os.path.isfile(path) else ""
 
     # ── what it has to be able to do ─────────────────────────────────────────
+    def _answer(self, messages: list[dict], context: int, predict: int, **more) -> dict:
+        """_chat_any, for one that thinks although told not to (Glimmer 1.5) and was cut
+        off in the middle of it: again, with room for that. What is checked is the answer."""
+        r = self._chat_any(messages, context, predict, **more)
+        m = r.get("message") or {}
+        if m.get("thinking") and r.get("done_reason") == "length":
+            r = self._chat_any(messages, context, predict + _THINKING, **more)
+        return r
+
     def _json(self, c: int) -> bool:
-        r = self._chat_any([{"role": "user", "content":
-                             "Reply with a JSON object with the keys \"city\" (string) and \"population\" (number) "
-                             "for a city with 120000 people called Lund."}], c, 120, format="json")
+        r = self._answer([{"role": "user", "content":
+                           "Reply with a JSON object with the keys \"city\" (string) and \"population\" (number) "
+                           "for a city with 120000 people called Lund."}], c, 120, format="json")
         try:
             d = json.loads(r["message"]["content"])
         except (ValueError, KeyError, TypeError):
@@ -164,7 +174,7 @@ class Checker:
         return isinstance(d, dict) and d.get("city") == "Lund" and d.get("population") == 120000
 
     def _tool(self, c: int) -> bool:
-        r = self._chat_any(
+        r = self._answer(
             [{"role": "user", "content": "What is the weather in Oslo, in celsius? Use the tool."}], c, 200,
             tools=[{"type": "function", "function": {
                 "name": "get_weather", "description": "Current weather in a city",
@@ -182,10 +192,10 @@ class Checker:
                 and "oslo" in str(args.get("city", "")).lower() and args.get("unit") == "celsius")
 
     def _figures(self, c: int) -> bool:
-        r = self._chat_any([{"role": "user", "content":
-                             "Revenue was 4,817.36 million and the margin 23.45%. Earnings per share were -0.072. "
-                             "Repeat the three figures exactly as given, separated by semicolons, and nothing else."}],
-                           c, 80)
+        r = self._answer([{"role": "user", "content":
+                           "Revenue was 4,817.36 million and the margin 23.45%. Earnings per share were -0.072. "
+                           "Repeat the three figures exactly as given, separated by semicolons, and nothing else."}],
+                         c, 80)
         # (Without the thousands' comma it is the same figure; with a minus sign of
         # another kind, too.)
         text = re.sub(r"[\s,]", "", r.get("message", {}).get("content", "")).replace("\u2212", "-")
@@ -196,8 +206,8 @@ class Checker:
         lines = [f"Entry {i}: the shipment of crate {i * 37 % 991} was recorded at gate {i % 9 + 1}." for i in
                  range(max(40, min(c, 16384) * 5 // 8 // 22))]
         lines.insert(len(lines) * 2 // 3, "Entry X: the vault code is 58213.")
-        r = self._chat_any([{"role": "user", "content": "\n".join(lines) + "\n\nWhat is the vault code? Answer with the number only."}],
-                           c, 30)
+        r = self._answer([{"role": "user", "content": "\n".join(lines) + "\n\nWhat is the vault code? Answer with the number only."}],
+                         c, 30)
         return "58213" in r.get("message", {}).get("content", "")
 
     CHECKS = (("it does not answer in JSON when asked to", "_json"),

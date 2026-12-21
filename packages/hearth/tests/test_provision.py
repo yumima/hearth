@@ -43,6 +43,8 @@ class FakeOllama:
         self.slow_pull = False
         self.cannot = set()               # checks it fails
         self.chat_error = ""
+        self.version = "fake"
+        self.thinks = 0                   # tokens it thinks for, told not to
         self.refuses_think = self.refuses_tools = self.stalls = False
         self.pulled: list[str] = []
         self.blobs: dict[str, int] = {}   # digest → bytes received
@@ -69,7 +71,7 @@ class FakeOllama:
                     self._reply({"models": [{"name": n, "size": 1000, "size_vram": 1000 if c <= outer.fits else 900}
                                             for n, c in outer.loaded.items()]})
                 else:
-                    self._reply({"version": "fake"})
+                    self._reply({"version": outer.version})
 
             def do_HEAD(self):
                 self.send_response(200 if self.path.rsplit("/", 1)[-1] in outer.blobs else 404)
@@ -88,7 +90,7 @@ class FakeOllama:
                     return self._reply({}, 201)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/api/create":
-                    if any(d not in outer.blobs for d in body["files"].values()):
+                    if any(d not in outer.blobs for d in body.get("files", {}).values()):
                         return self._reply({"error": "blob not found"}, 400)
                     outer.created.append(body)
                     outer.models[body["model"]] = outer.serves.get(body["model"], catalog.digest_of(body["model"]) or "d" * 64)
@@ -107,6 +109,9 @@ class FakeOllama:
                     if outer.refuses_tools and body.get("tools"):
                         return self._reply({"error": "m does not support tools"}, 400)
                     outer.loaded = {body["model"]: body["options"]["num_ctx"]}
+                    if body["options"]["num_predict"] < outer.thinks:
+                        return self._reply({"message": {"content": "", "thinking": "Hm"}, "done_reason": "length",
+                                            "eval_count": 100, "eval_duration": 1e9})
                     self._reply({"message": outer.answer(body), "load_duration": 2e9,
                                  "eval_count": 100, "eval_duration": int(100 / outer.speed * 1e9)})
                 else:
@@ -857,6 +862,15 @@ def test_a_figure_written_another_way_is_the_same_figure(ollama, monkeypatch):
         c = model_check.Checker(ollama.url, "m:1b")
         assert c._figures(8192) is ok, text
         c.close()
+
+
+def test_one_that_thinks_although_told_not_to_is_checked_by_its_answer(ollama):
+    ollama.thinks = 400
+    c = model_check.Checker(ollama.url, "m:1b")
+    assert c.run(40960, True).failed == []
+    ollama.thinks = 5000  # never done
+    assert len(c.run(40960, True).failed) == 4
+    c.close()
 
 
 def test_the_checks_know_a_wrong_answer(ollama):

@@ -286,11 +286,41 @@ def finished_with(where: Path) -> None:
         pass
 
 
+def _knows(base_url: str, renderer: str) -> None:
+    """Raises Problem if this Ollama is older than the chat format a model needs."""
+    since = source.SINCE.get(renderer)
+    if not since:
+        return
+    try:
+        have = str(httpx.get(f"{base_url}/api/version", timeout=10.0).json().get("version") or "")
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return  # (what comes next says what is wrong with it)
+    if (got := paths.version_tuple(have)) and got < paths.version_tuple(since):  # (() for one such as 0.40.25-rc1)
+        raise Problem(f"This model needs Ollama {since} or newer, and this is {have}. Get it with "
+                      "`hearth update ollama`, then try again.")
+
+
+def reformat(base_url: str, model: str) -> bool:
+    """Gives a Glimmer 1.5 that is here the chat format of its version: hearth up to 0.5.6
+    built it with the one before. Nothing is downloaded. False if there is nothing to do."""
+    known = about(base_url, model)
+    want = source.format_of((known.get("model_info") or {}).get("general.architecture", ""), model,
+                            str(known.get("template") or ""))
+    if known.get("renderer") != "glimmer" or want.get("renderer") != "glimmer-1.5":
+        return False
+    _knows(base_url, want["renderer"])
+    r = httpx.post(f"{base_url}/api/create", timeout=600.0, json={"model": model, "from": model, "stream": False, **want})
+    if r.status_code >= 400:
+        raise Problem(f"Ollama could not give {model} its chat format: {_error(r) or r.status_code}")
+    return True
+
+
 def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
     """A model built here from its published files: each downloaded whole and
     checked (an interrupted one goes on where it was), handed to Ollama, and
     put together with the chat format and parser it needs. The files are
     removed once Ollama has its own copy."""
+    _knows(base_url, recipe.get("renderer", ""))
     files = recipe["files"]
     job.done, job.total = 0, sum(f["size"] for f in files)
     begun(model)
@@ -409,8 +439,10 @@ def without_reader(base_url: str, model: str) -> bool:
     keep = {k: known[k] for k in ("renderer", "parser", "template", "system") if known.get(k)}
     if re.search(r"^TEMPLATE \{\{ \.Prompt \}\}$", known["modelfile"], re.M):  # none of its own: what is told is the file's
         keep.pop("template", None)
-    if fmt := source.FORMATS.get((known.get("model_info") or {}).get("general.architecture", "")):
-        keep = {"renderer": fmt, "parser": fmt, **keep}
+    if fmt := source.format_of((known.get("model_info") or {}).get("general.architecture", ""), model,
+                               str(known.get("template") or "")):
+        keep = {**fmt, **keep}
+        _knows(base_url, keep["renderer"])
     params: dict = {}
     for name, value in re.findall(r"^(\w+)[ \t]+(.+?)[ \t]*$", str(known.get("parameters") or ""), re.M):
         try:
@@ -667,6 +699,8 @@ class Provisioner:
             job.message = f"{model} is here. To use it: hearth model use {model}" + (f"\n{note}" if note else "")
             return
         self._embedding(base, job)
+        if offer is None and reformat(base, model):
+            info = _named(_models(base), model) or info
         res, on_gpu, split, vision = self._measure(job, base, hw, model, offer, info)
         if "unknown projector type" in res.error and offer is None and not job.vision and without_reader(base, model):
             return self._put_to_use(job, base, hw, model, None, {}, (
