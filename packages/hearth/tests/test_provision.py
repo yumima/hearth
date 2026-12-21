@@ -3,6 +3,7 @@ Ollama that does what the real one's API does, and no model."""
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import socketserver
@@ -178,6 +179,7 @@ def prov(ollama, tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HEARTH_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(provision.hardware, "_disk_free", lambda p: 500_000)  # not this machine's
+    monkeypatch.setattr(provision, "HF", "http://127.0.0.1:9")  # nobody there: no test asks Hugging Face
     cfg = cfgmod.Config(backends={"ollama": cfgmod.Backend("ollama", "ollama", ollama.url)},
                         path=tmp_path / "home" / "config.yaml")
     p = Provisioner(cfg, lambda: GOOD_HW)
@@ -342,6 +344,97 @@ def test_a_download_that_is_refused(prov, ollama):
     ollama.pull_error = "requires a newer version of Ollama"
     job = _do(prov)
     assert job.stage == "failed" and "newer version" in job.message
+
+
+class _HF(http.server.BaseHTTPRequestHandler):
+    """Hugging Face as Ollama asks it: a model, its licence and a file that is not what it says."""
+    licence = b"Apache License 2.0 " * 600
+    asked: list[str] = []
+    busy = 0  # how many times it fails at the settings, which are asked for first
+
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        type(self).asked.append(self.path)
+        if type(self).busy and "/blobs/" in self.path:
+            type(self).busy -= 1
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        digest = "sha256:" + hashlib.sha256(self.licence).hexdigest()
+        if self.path == "/v2/o/m-GGUF/manifests/Q4_K_M":
+            body = json.dumps({"config": {"digest": "sha256:" + hashlib.sha256(b"other").hexdigest(), "size": 5},
+                               "layers": [{"digest": "sha256:" + "a" * 64, "size": 17_000_000_000},
+                                          {"digest": digest, "size": len(self.licence)},
+                                          {"digest": "sha256:" + "b" * 64, "size": 5}]}).encode()
+        elif self.path == f"/v2/o/m-GGUF/blobs/{digest}":
+            self.send_response(307)
+            self.send_header("Location", "/licence")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        else:
+            body = self.licence if self.path == "/licence" else b"other"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def hf(monkeypatch):
+    s = socketserver.TCPServer(("127.0.0.1", 0), _HF)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    monkeypatch.setattr(provision, "HF", f"http://127.0.0.1:{s.server_address[1]}")
+    monkeypatch.setattr(_HF, "asked", [])
+    monkeypatch.setattr(_HF, "busy", 0)
+    yield _HF
+    s.shutdown()
+    s.server_close()
+
+
+def _sizes(*files):
+    return {"sha256:" + hashlib.sha256(d).hexdigest(): len(d) for d in files}
+
+
+def test_ollama_is_given_the_small_files_it_cannot_get_itself(prov, ollama, hf):
+    provision.pull(ollama.url, "hf.co/o/m-GGUF:Q4_K_M", provision.Job(1, "model", ""))
+    # the settings and the licence, whole; neither the model itself nor what is not the published file
+    assert ollama.blobs == _sizes(b"other", hf.licence)
+    assert not any("a" * 64 in p for p in hf.asked)
+    assert ollama.pulled == ["hf.co/o/m-GGUF:Q4_K_M"] and not provision.partial()
+
+
+def test_a_small_file_that_fails_does_not_keep_the_others_and_is_tried_again(prov, ollama, hf, monkeypatch):
+    job = provision.Job(1, "model", "")
+    hf.busy = 1
+    provision.small_files(ollama.url, "hf.co/o/m-GGUF:Q4_K_M", job)
+    assert ollama.blobs == _sizes(hf.licence)
+    monkeypatch.setattr(provision, "RETRY_AFTER", (0,))
+    ollama.blobs.clear()
+    ollama.pull_error, hf.busy = "http: no Location header in response", 1
+    with pytest.raises(provision.Problem):
+        provision.pull(ollama.url, "hf.co/o/m-GGUF:Q4_K_M", job)
+    assert ollama.blobs == _sizes(b"other", hf.licence)
+
+
+def test_stopping_among_the_small_files(prov, ollama, hf):
+    job = provision.Job(1, "model", "")
+    job.stop.set()
+    with pytest.raises(provision.Stopped):
+        provision.pull(ollama.url, "hf.co/o/m-GGUF:Q4_K_M", job)
+    assert not ollama.blobs and not ollama.pulled
+
+
+def test_an_answer_without_the_files_address_is_asked_for_again(prov, ollama, monkeypatch):
+    monkeypatch.setattr(provision, "RETRY_AFTER", (0, 0))
+    ollama.pull_error = "http: no Location header in response"
+    job = _do(prov)
+    assert job.stage == "failed" and "no Location header" in job.message
+    assert len(ollama.pulled) == 3
+    monkeypatch.setattr(provision, "RETRY_AFTER", (0.5,))
+    threading.Timer(0.2, lambda: setattr(ollama, "pull_error", "")).start()
+    assert _do(prov).stage == "done"
 
 
 def test_no_ollama(prov, ollama):

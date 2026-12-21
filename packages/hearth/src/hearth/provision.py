@@ -33,6 +33,9 @@ CHAT_ROLES = ("primary_chat", "fast_chat", "coding")
 WHISPER_SIZE = "small"
 _WHOSE = "model.name"  # in a build's folder: which model's it is
 _LAYERS = "ollama.layers"  # … and what Ollama was getting of it
+HF = source.HF
+RETRY_AFTER = (2, 5, 15)  # seconds
+SMALL = 4 << 20  # bytes: a file that Hugging Face may answer with itself
 _WHISPER = "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/"
 _WHISPER_FILES = {
     "config.json": "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
@@ -127,10 +130,60 @@ def same_model(a: str, b: str) -> bool:
     return a.removesuffix(":latest") == b.removesuffix(":latest")
 
 
+def small_files(base_url: str, model: str, job: Job) -> None:
+    """Hands Ollama the small files of a Hugging Face model (its licence, its chat
+    format). Hugging Face answers with these itself, and Ollama fails ("no Location
+    header in response") when that answer does not also say where the file is, which
+    some cached ones do not. One that Ollama has, it does not ask for. Best effort:
+    what goes wrong here, Ollama's own download says."""
+    m = re.fullmatch(r"(?:hf\.co|huggingface\.co)/([^/:]+/[^/:]+)(?::(.+))?", model)
+    if not m:
+        return
+    where = f"{HF}/v2/{m[1]}"
+    with httpx.Client(timeout=5.0, follow_redirects=True) as client:
+        try:
+            r = client.get(f"{where}/manifests/{m[2] or 'latest'}")
+            r.raise_for_status()
+            manifest = r.json()
+            files = [(str(f["digest"]), int(f["size"])) for f in (manifest.get("config"), *manifest["layers"]) if f]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.info("the small files of %s: %s", model, e)
+            return
+        for digest, size in files:
+            if job.stop.is_set():
+                raise Stopped
+            if size > SMALL or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                continue
+            blob = f"{base_url}/api/blobs/{digest}"
+            try:
+                if client.head(blob).status_code == 200:
+                    continue
+                got = client.get(f"{where}/blobs/{digest}")
+                got.raise_for_status()
+                if "sha256:" + hashlib.sha256(got.content).hexdigest() == digest:
+                    begun(model, digest)
+                    client.post(blob, content=got.content).raise_for_status()
+            except httpx.HTTPError as e:  # the others may do
+                log.info("a small file of %s: %s", model, e)
+
+
 def pull(base_url: str, model: str, job: Job) -> None:
     """Ollama keeps what it has of an interrupted download and goes on from it."""
-    layers: dict[str, tuple[int, int]] = {}
     begun(model)
+    for wait in (*RETRY_AFTER, None):
+        small_files(base_url, model, job)
+        try:
+            return _pull(base_url, model, job)
+        except Problem as e:  # an answer without the file's address: another may have it
+            if wait is None or "no Location header" not in str(e):
+                raise
+            log.info("%s: %s; again in %s s", model, e, wait)
+            if job.stop.wait(wait):
+                raise Stopped from None
+
+
+def _pull(base_url: str, model: str, job: Job) -> None:
+    layers: dict[str, tuple[int, int]] = {}
     finished = threading.Event()
     with httpx.Client(timeout=httpx.Timeout(None, connect=10.0)) as client, \
             client.stream("POST", f"{base_url}/api/pull", json={"model": model, "stream": True}) as r:
