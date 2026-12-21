@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`ab45edb`](https://github.com/yumima/hearth/commit/ab45edb) 0.5.5: a Hugging Face model's small files are given to Ollama, which can fail at them (R.10)
 - [`420c479`](https://github.com/yumima/hearth/commit/420c479) 0.5.4 is out (R.9)
 - [`d77ffe5`](https://github.com/yumima/hearth/commit/d77ffe5) site: hearth in ember red, apart from finterm's amber
 - [`7b847b7`](https://github.com/yumima/hearth/commit/7b847b7) 0.5.4: the install command counts the download by country (R.9)
