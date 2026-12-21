@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`026a3a1`](https://github.com/yumima/hearth/commit/026a3a1) model check: 2,000 tokens for one that thinks all the same (R.13)
 - [`314109b`](https://github.com/yumima/hearth/commit/314109b) 0.5.7: Muse Glimmer 1.5 in its own chat format; hearth update is counted (R.13)
 - [`8f48f10`](https://github.com/yumima/hearth/commit/8f48f10) site: why Muse Glimmer 1.5 doesn't work yet, and a command that names a build
 - [`a334c58`](https://github.com/yumima/hearth/commit/a334c58) comfyui: found beside the checkout, wherever that is
