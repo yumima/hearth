@@ -331,9 +331,9 @@ def test_an_image_reader_ollama_does_not_know_is_left_out(prov, ollama, monkeypa
         whole = not ollama.created
         ollama.chat_error = ollama.chat_error if whole else ""
         return {"capabilities": ["completion", *(["vision"] if whole else [])], "model_info": {"general.architecture": "muse-glimmer"},
-                "template": "{{ .Prompt }}", "system": "Be brief.", "parser": "own",
+                "template": "{%- set tools = tools -%}", "system": "Be brief.", "parser": "own",
                 "parameters": 'temperature    0.7\nstop           "<|a b|>"\nstop           "<|c|>"',
-                "modelfile": f"# FROM x\nFROM /m/blobs/sha256-{gguf}\n" + (f"FROM /m/blobs/sha256-{reader}\n" if whole else "")}
+                "modelfile": f"# FROM x\nTEMPLATE {{{{ .Prompt }}}}\nFROM /m/blobs/sha256-{gguf}\n" + (f"FROM /m/blobs/sha256-{reader}\n" if whole else "")}
     monkeypatch.setattr(provision, "about", about)
     job = _do(prov, what=name, vision=True)  # asked for with it
     assert job.stage == "failed" and "projector" in job.message and not ollama.created

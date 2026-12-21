@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`66c048c`](https://github.com/yumima/hearth/commit/66c048c) site: Muse Glimmer 1.5 doesn't work with hearth yet
 - [`27a75a9`](https://github.com/yumima/hearth/commit/27a75a9) models: short names, an engine of another version is said, an unknown image reader is left out (R.11)
 - [`7146191`](https://github.com/yumima/hearth/commit/7146191) 0.5.5 is out (R.10)
 - [`ab45edb`](https://github.com/yumima/hearth/commit/ab45edb) 0.5.5: a Hugging Face model's small files are given to Ollama, which can fail at them (R.10)
