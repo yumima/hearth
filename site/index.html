@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hearth — local AI engine, uncensored</title>
-<meta name="description" content="Local AI engine, uncensored. Open-weight models on Ollama — by default an uncensored Qwen that doesn't refuse, or the standard one if you choose — fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.">
+<meta name="description" content="Local AI engine, uncensored. Open-weight models on Ollama — uncensored by default, or standard if you choose — fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.">
 <!-- ?v=: the stylesheet's own hash, put in at the build: a browser holding an earlier one fetches the new one. -->
 <link rel="stylesheet" href="style.css?v=@CSS@">
 </head>
@@ -14,6 +14,7 @@
   <span class="brand">hearth</span>
   <nav class="links" aria-label="This page">
     <a href="#setup">Setup</a>
+    <a href="#models">Models</a>
     <a href="#api">API</a>
     <a href="https://github.com/yumima/hearth">GitHub</a>
     <a class="cta" href="#install">Install</a>
@@ -21,7 +22,7 @@
 </header>
 <main>
   <h1>Local AI engine, uncensored</h1>
-  <p class="lead">Open-weight models on Ollama — by default an uncensored Qwen that doesn't refuse, or the standard one if you choose — fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.</p>
+  <p class="lead">Open-weight models on Ollama — uncensored by default, or standard if you choose — fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.</p>
 
   <p class="dim">Version @VERSION@ · @DATE@ · Clones (total: <span id="clones">@CLONES@</span>, unique: <span id="clones-unique">@UNIQUE@</span>), Downloads (total: <span id="count" data-clones="@CLONES@" data-unique="@UNIQUE@" data-built="@DOWNLOADS@">@DOWNLOADS@</span>)</p>
   <script>
@@ -69,6 +70,22 @@
   <section aria-labelledby="setup">
     <h2 id="setup">Setup</h2>
     <p>The setup page (<code>http://127.0.0.1:11435/</code>) ranks models by hardware fit. The selected model is downloaded, verified against the tested build, loaded with the largest context that stays on the GPU, benchmarked and checked before use.</p>
+  </section>
+
+  <section aria-labelledby="models">
+    <h2 id="models">Models</h2>
+    <table>
+      <thead><tr><th scope="col">Model</th><th scope="col"><code>hearth model install …</code></th><th scope="col">In hearth</th></tr></thead>
+      <tbody>
+        <tr><td><a href="https://huggingface.co/hletrd/Qwen4-35B-A3B-Uncensored-GGUF">Qwen4 35B-A3B, uncensored</a></td><td><code>qwen4-uncensored:35b-a3b</code></td><td>Tested, 34 tokens/s. The default where it fits. Reads images.</td></tr>
+        <tr><td><a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4 35B-A3B</a></td><td><code>qwen4:35b-a3b</code></td><td>Tested, 43–46 tokens/s. Reads images.</td></tr>
+        <tr><td><a href="https://huggingface.co/unsloth/Qwen3.8-27B-GGUF">Qwen 3.8 27B, 2-bit</a></td><td><code>hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_S</code></td><td>Tested, 31 tokens/s. Reads images.</td></tr>
+        <tr><td><a href="https://ollama.com/library/qwen3.5">Qwen 3.5 9B, 4B, 2B</a></td><td><code>qwen3.5:9b</code></td><td>Tested, 66–172 tokens/s. For smaller GPUs. Reads images.</td></tr>
+        <tr><td><a href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">NVIDIA Nemotron Cascade 3 30B-A3B</a></td><td><code>nemotron-cascade-3:30b-a3b</code></td><td>Tested, 32 tokens/s. Text only. Much weaker than Qwen4 with tools and long chats, and follows instructions planted in web pages.</td></tr>
+        <tr><td><a href="https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF">Meta Muse Glimmer 1.5 30B, uncensored</a></td><td><code>https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF</code></td><td>Installs from its URL. Not tested with hearth yet.</td></tr>
+      </tbody>
+    </table>
+    <p class="dim">Speeds are from an RTX 5070 Ti Laptop (12&nbsp;GB) with 32&nbsp;GB RAM. Other models: any name from <a href="https://ollama.com/library">Ollama's library</a>, or the URL of a public Hugging Face or git repository with GGUF files. Each is checked on your computer before use.</p>
   </section>
 
   <section aria-labelledby="api">
