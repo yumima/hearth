@@ -40,6 +40,7 @@ import httpx
 
 from . import __version__, background, hardware, paths, procs, service, tokens
 from . import config as cfgmod
+from .paths import version_tuple
 from .provision import Problem, fetch
 
 RELEASES = "https://github.com/yumima/hearth/releases"
@@ -114,13 +115,6 @@ def release(url: str = "", digest: str = "") -> Release:
     if data.get("schema") != 1:
         raise Problem("This release needs a newer installer — get hearth again from its page.")
     return Release(data, base)
-
-
-def version_tuple(v: str) -> tuple[int, ...]:
-    try:
-        return tuple(int(x) for x in v.split("."))
-    except ValueError:
-        return ()
 
 
 # ── what is installed ─────────────────────────────────────────────────────────
@@ -621,17 +615,29 @@ def _tidy() -> None:
     cur = current()
     prev = cur.get("previous") or {}
     versions = {cur.get("version", ""), prev.get("version", "")}
-    engines = {cur.get("ollama", ""), prev.get("ollama", "")}
-    for folder, wanted in (("versions", versions), ("ollama", engines)):
-        d = root() / folder
-        for p in d.iterdir() if d.is_dir() else []:
-            if p.name not in wanted:
-                shutil.rmtree(p, ignore_errors=True)
+    d = root() / "versions"
+    for p in d.iterdir() if d.is_dir() else []:
+        if p.name not in versions:
+            shutil.rmtree(p, ignore_errors=True)
+    tidy_engines()
     for name in ("downloads", "cache"):
         shutil.rmtree(root() / name, ignore_errors=True)
     backups = sorted((root() / "backups").iterdir()) if (root() / "backups").is_dir() else []
     for p in backups[:-5]:
         if p.name != prev.get("backup"):
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def tidy_engines() -> None:
+    """The Ollamas nothing uses: not this version's, the one before's, or the person's own choice."""
+    cur = current()
+    used = paths.ollama_version()
+    if used == cur.get("ollama"):  # hearth has caught up with what was chosen
+        paths.chosen_ollama().unlink(missing_ok=True)
+    wanted = {used, cur.get("ollama"), (cur.get("previous") or {}).get("ollama")}
+    d = root() / "ollama"
+    for p in d.iterdir() if d.is_dir() else []:
+        if p.is_dir() and p.name not in wanted:
             shutil.rmtree(p, ignore_errors=True)
 
 

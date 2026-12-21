@@ -37,9 +37,10 @@ def test_bare_hearth_is_the_coding_agent():
     (["start"], "cmd_start"), (["serve"], "cmd_serve"), (["stop"], "cmd_stop"), (["restart"], "cmd_restart"),
     (["status"], "cmd_status"), (["logs", "-f"], "cmd_logs"), (["autostart"], "cmd_autostart"), (["autostart", "on"], "cmd_autostart"),
     (["model", "list"], "cmd_model_list"), (["model", "suggest"], "cmd_model_suggest"), (["model", "install", "m"], "cmd_model_install"),
-    (["model", "add", "m"], "cmd_model_install"), (["model", "use", "m"], "cmd_model_use"), (["model", "remove", "m"], "cmd_model_remove"),
+    (["model", "use", "m"], "cmd_model_use"), (["model", "remove", "m"], "cmd_model_remove"), (["model", "update"], "cmd_model_update"),
+    (["model"], "cmd_model_list"), (["voice"], "cmd_voice_list"), (["provider"], "cmd_provider"), (["update", "ollama"], "cmd_update"),
     (["voice", "list"], "cmd_voice_list"), (["voice", "install", "kokoro"], "cmd_voice_install"), (["voice", "remove", "x"], "cmd_voice_remove"),
-    (["provider", "list"], "cmd_provider"), (["provider", "add", "n", "--base-url", "u"], "cmd_provider"), (["provider", "remove", "n"], "cmd_provider"),
+    (["provider", "list"], "cmd_provider"), (["provider", "add", "n", "u"], "cmd_provider"), (["provider", "remove", "n"], "cmd_provider"),
     (["setup"], "cmd_setup"), (["update"], "cmd_update"), (["uninstall"], "cmd_uninstall"),
     (["start", "--background"], "cmd_start"),  # as apps say it
 ])
@@ -50,31 +51,70 @@ def test_every_command(argv, func):
 def test_the_help_names_every_command_and_no_other():
     import argparse
 
-    p = build_parser()
-    subs = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction)).choices
-    text = cli._HELP
+    def commands(parser):
+        return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+
+    subs, text = commands(build_parser()), cli._HELP
     for name, sp in subs.items():
+        if name == "comfyui-guard":  # for one page of the README
+            continue
         assert re.search(rf"\b{name}\b", text), name
-        for g in (a for a in sp._actions if isinstance(a, argparse._SubParsersAction)):
-            line = next(ln for ln in text.splitlines() if ln.strip().startswith(f"hearth {name} "))
-            assert set(re.findall(r"[a-z]+", line.split("…", 1)[1].split(":")[0])) == set(g.choices) - {"add"} | (
-                {"add"} if name in ("provider", "token", "schedule") else set())
-    named = set(re.findall(r"^  hearth ([a-z][a-z-]*)", text, re.M)) | set(re.findall(r"· ([a-z]+)", "\n".join(
-        ln for ln in text.splitlines() if re.match(r"  hearth (start|update)", ln))))
+        if commands(sp):
+            line = next(ln for ln in text.splitlines() if ln.strip().startswith(f"hearth {name} …"))
+            assert re.findall(r"[a-z]+", line.split("…", 1)[1].split("(")[0]) == list(commands(sp)), name
+    named = set(re.findall(r"^  hearth ([a-z][a-z-]*)", text, re.M))
     assert named <= set(subs)
 
 
+def test_every_command_and_option_says_what_it_is():
+    import argparse
+
+    def look(p):
+        assert p.prog == "hearth" or p.description or p.prog == "hearth client", p.prog
+        p.format_help()  # (a stray % in a text fails here)
+        for a in p._actions:
+            if isinstance(a, argparse._SubParsersAction):
+                for s in a.choices.values():
+                    look(s)
+            else:
+                assert a.help or a.metavar or a.choices, (p.prog, a.dest)
+    look(build_parser())
+
+
 def test_one_name_for_one_thing():
-    for old in ("models", "pull", "bind", "swap", "roles", "plan", "hardware", "install", "remove", "backend", "service"):
+    for old in ("pull", "bind", "swap", "roles", "plan", "hardware", "install", "remove", "backend", "service"):
         with pytest.raises(SystemExit):
             build_parser().parse_args([old])
 
 
-def test_a_group_without_a_command_says_which_there_are(capsys):
-    for g in ("model", "voice", "provider"):
-        with pytest.raises(SystemExit):
-            cli.main([g])
-        assert f"hearth {g}" in capsys.readouterr().err
+@pytest.mark.parametrize("argv,says", [
+    (["modle"], "Did you mean `hearth model`?"), (["model", "lst"], "Did you mean `hearth model list`?"),
+    (["fix the bug"], 'hearth -p "fix the bug"'), (["model", "install"], "missing: MODEL|URL"), (["xyzzy"], "no command 'xyzzy'"),
+])
+def test_what_was_mistyped_is_said_in_a_line(argv, says, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(argv)
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and says in err and len(err.splitlines()) == 2
+
+
+def test_the_words_people_try(monkeypatch, capsys):
+    did = []
+    monkeypatch.setattr(cli, "cmd_model_remove", lambda a: did.append(a.model) or 0)
+    monkeypatch.setattr(cli, "cmd_update", lambda a: did.append(a.what) or 0)
+    assert cli.main(["model", "purge", "m"]) == 0 and cli.main(["upgrade", "ollama"]) == 0 and did == ["m", "ollama"]
+    for argv, says in ((["--version"], f"hearth {cli.__version__}"), (["version"], "hearth "), (["help"], "Keep it up to date"),
+                       (["help", "model", "install"], "MODEL|URL")):
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        assert e.value.code == 0 and says in capsys.readouterr().out
+
+
+def test_ctrl_c_is_not_a_traceback(monkeypatch):
+    def stopped(args):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "cmd_status", stopped)
+    assert cli.main(["status"]) == 130
 
 
 @pytest.mark.parametrize("argv", [
@@ -192,6 +232,7 @@ def _bind(role, model, *argv):
 
 
 def _gateway_says(monkeypatch, status):
+    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: None)  # (what is here is not known)
     monkeypatch.setattr(cli.httpx, "put", lambda url, **kw: httpx.Response(
         status, request=httpx.Request("PUT", url)))
 
@@ -235,53 +276,6 @@ def test_bind_explicit_zero_context_still_clears(tmp_path, monkeypatch):
     assert cli.cfgmod.load().roles["fast_chat"].context == 0
 
 
-def test_pull_refused_by_old_daemon_names_the_version(monkeypatch, capsys):
-    class Refused:
-        status_code = 412
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def iter_lines(self):
-            return iter(())
-
-        def read(self):
-            return b""
-
-        def json(self):
-            return {"error": "requires a newer version of Ollama"}
-
-    monkeypatch.setattr(cli.httpx, "stream", lambda *a, **kw: Refused())
-    monkeypatch.setattr(cli.httpx, "get", lambda url, **kw: httpx.Response(200, json={"version": "0.30.4"}))
-    assert cli._pull_model("http://127.0.0.1:1", "new-model") == 1
-    err = capsys.readouterr().err
-    assert "requires a newer version" in err and "Ollama 0.30.4" in err
-
-
-def test_download_only_builds_a_model_no_registry_has(monkeypatch, capsys):
-    """--download-only on a catalog model with a build recipe builds it from its
-    files, as the setup page would, instead of asking a registry that has none."""
-    from hearth import provision
-
-    built = []
-    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: type("B", (), {"base_url": "http://o"})())
-    monkeypatch.setattr(cli, "_pull_model", lambda *a: pytest.fail("pulled from a registry"))
-    monkeypatch.setattr(provision, "build", lambda base, model, recipe, where, job: built.append((model, recipe["url"])))
-    model = next(m.model for m in cli.catalog.chat_models() if m.build)
-    assert cli.main(["model", "install", "--download-only", model]) == 0
-    assert built and built[0][0] == model and "is built" in capsys.readouterr().out
-
-    def broken(*a):
-        raise provision.Problem("Ollama could not build it")
-    monkeypatch.setattr(provision, "build", broken)
-    assert cli.main(["model", "install", "--download-only", model]) == 1
-    assert "could not build it" in capsys.readouterr().err
-
-
-
 # ── `hearth model use`, `voice`, `restart` ────────────────────────────────────
 
 @pytest.fixture
@@ -291,28 +285,39 @@ def conf(tmp_path, monkeypatch):
     jobs = []
     monkeypatch.setattr(cli, "_run_job", lambda *a, **k: jobs.append(a) or 0)
     monkeypatch.setattr("hearth.provision.about", lambda *a: {})  # no Ollama is asked
+    monkeypatch.setattr(cli, "_ensure_ollama", lambda cfg: cfg.backends["ollama"])
+    monkeypatch.setattr(cli, "_names_here", lambda url: ["m:1b", "hf.co/o/M-GGUF:Q4_K_M"])
     return type("C", (), {"jobs": jobs, "load": staticmethod(cli.cfgmod.load)})()
+
+
+def test_use_never_downloads(conf, capsys):
+    for said, says in (("m:1", "Did you mean m:1b?"), ("other:7b", "hearth model install other:7b"),
+                       ("https://huggingface.co/o/Other", "hearth model install https://huggingface.co/o/Other")):
+        assert cli.main(["model", "use", said]) == 1 and says in capsys.readouterr().err
+    assert cli.main(["model", "use", "other:7b", "--for", "coding"]) == 1
+    assert conf.jobs == [] and cli.main(["model", "use", "m-gguf"]) == 0
+    assert conf.jobs == [("model", "hf.co/o/M-GGUF:Q4_K_M", False)]
 
 
 def test_a_local_model_is_used_as_it_is_installed(conf):
     """Measured and checked: not only written down."""
-    assert cli.main(["model", "use", "m:1b"]) == 0 and cli.main(["model", "use", "m:1b", "--anyway"]) == 0
+    assert cli.main(["model", "use", "m:1b"]) == 0 and cli.main(["model", "use", "m:1b", "--force"]) == 0
     assert conf.jobs == [("model", "m:1b", False), ("model", "m:1b", True)]
 
 
 def test_a_provider_off_the_network_must_be_meant(conf, capsys):
     """5.6: hearth is local; a server that takes chats off the machine is refused unless said."""
-    assert cli.main(["provider", "add", "far", "--base-url", "https://c.example/v1", "--api-key-env", "K"]) == 2
+    assert cli.main(["provider", "add", "far", "https://c.example/v1", "--api-key-env", "K"]) == 2
     assert "leaves the machine" in capsys.readouterr().err and "far" not in conf.load().backends
-    assert cli.main(["provider", "add", "far", "--base-url", "ftp://x"]) == 2
-    assert cli.main(["provider", "add", "box", "--base-url", "http://192.168.1.20:8000/v1"]) == 0  # (no key needed)
-    assert cli.main(["provider", "add", "me", "--base-url", "http://localhost:8080/v1"]) == 0
+    assert cli.main(["provider", "add", "far", "ftp://x"]) == 2
+    assert cli.main(["provider", "add", "box", "http://192.168.1.20:8000/v1"]) == 0  # (no key needed)
+    assert cli.main(["provider", "add", "me", "http://localhost:8080/v1"]) == 0
     assert cli._where("http://8.8.8.8/v1") == "off" and cli._where("http://10.0.0.2/v1") == "local"
     assert cli._where("http://nas.local:8000/v1") == "local" and cli._where("http://[::1]:1/v1") == "local"
 
 
 def test_a_providers_model_answers_for_chat_and_agent(conf):
-    assert cli.main(["provider", "add", "cloud", "--base-url", "https://c.example/v1", "--api-key-env", "K",
+    assert cli.main(["provider", "add", "cloud", "https://c.example/v1", "--api-key-env", "K",
                      "--off-machine"]) == 0
     assert cli.main(["model", "use", "big", "--provider", "cloud"]) == 0 and conf.jobs == []
     roles = conf.load().roles

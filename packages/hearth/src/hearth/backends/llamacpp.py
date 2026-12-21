@@ -10,7 +10,7 @@ evals); Ollama stays the default.
 The person runs llama-server (one model per server, `--jinja` for tool calls):
 
     llama-server -m qwen.gguf --jinja -c 65536 -np 2 --port 8080
-    hearth provider add llama --type llamacpp --base-url http://127.0.0.1:8080/v1
+    hearth provider add llama http://127.0.0.1:8080/v1 --type llamacpp
 
 It speaks OpenAI's API, so this is the OpenAI adapter plus what is its own:
 capabilities read from /props, hearth's `think` as the chat template's

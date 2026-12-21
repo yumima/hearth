@@ -104,6 +104,31 @@ def current() -> dict:
         return {}
 
 
+def version_tuple(v: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(x) for x in v.split("."))
+    except ValueError:
+        return ()
+
+
+def chosen_ollama() -> Path:
+    """Where the version `hearth update ollama` got is written down."""
+    return data_dir() / "ollama" / "chosen"
+
+
+def ollama_version() -> str:
+    """Which of data_dir()/ollama to run: the one the person got, unless hearth has
+    come with a newer one since. "" if there is none. (A source checkout's vendor/
+    has no version written down: there, the one the person got is run until
+    `hearth update ollama --rollback`.)"""
+    came = str(current().get("ollama") or "")
+    try:
+        got = chosen_ollama().read_text(encoding="utf-8").strip()
+    except OSError:
+        return came
+    return got if version_tuple(got) > version_tuple(came) else came
+
+
 def voices_dir(engine: str) -> Path:
     """Where `engine`'s ("kokoro", "piper") voices are downloaded to."""
     return data_dir() / "voices" / engine

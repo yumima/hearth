@@ -437,6 +437,8 @@ def test_on_the_command_line(prov, ollama, recipe, monkeypatch, capsys):  # noqa
     called = name.rsplit("/", 1)[-1].split(":")[0]
     assert cli.main(["model", "purge", called]) == 1 and "hearth model use OTHER" in capsys.readouterr().err
     assert cli.main(["model", "use", called, "--for", "vision"]) == 0 and cfgmod.load().roles["vision"].model == name
+    assert cli.main(["model", "use", "qwen3.5:9b", "--for", "vision"]) == 1  # not here
+    ollama.models["qwen3.5:9b"] = catalog.digest_of("qwen3.5:9b")
     assert cli.main(["model", "use", "qwen3.5:9b", "--for", "vision"]) == 0
     assert cli.main(["model", "use", "qwen3.5:9b"]) == 0
     assert cli.main(["model", "use", MUSE, "--for", "coding"]) == 0 and cfgmod.load().roles["coding"].model == name

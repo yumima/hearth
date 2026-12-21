@@ -88,17 +88,14 @@ def test_a_saved_config_is_the_owners(tmp_path):
     assert _mode(cfg.path) == 0o600
 
 
-def test_the_key_can_come_from_the_environment(monkeypatch, capsys):
+def test_the_key_can_come_from_the_environment(monkeypatch):
     import argparse
     monkeypatch.setenv("HEARTH_API_KEY", "from-env")
-    assert cli._api_key(argparse.Namespace(api_key=None, unsafe_bind=True)) == "from-env"
-    assert capsys.readouterr().err == ""
-    assert cli._api_key(argparse.Namespace(api_key="on-the-line", unsafe_bind=True)) == "on-the-line"
-    assert "HEARTH_API_KEY" in capsys.readouterr().err
+    assert cli._api_key(argparse.Namespace(unsafe_bind=True)) == "from-env"
     # a loopback engine: hearth's own tools send no key, so none is asked for
-    assert cli._api_key(argparse.Namespace(api_key=None, unsafe_bind=False)) is None
+    assert cli._api_key(argparse.Namespace(unsafe_bind=False)) is None
     monkeypatch.delenv("HEARTH_API_KEY")
-    assert cli._api_key(argparse.Namespace(api_key=None, unsafe_bind=True)) is None
+    assert cli._api_key(argparse.Namespace(unsafe_bind=True)) is None
 
 
 @pytest.mark.parametrize("token, ok", [("secret", True), ("secre", False), ("secretx", False), ("sécret", False), ("", False)])

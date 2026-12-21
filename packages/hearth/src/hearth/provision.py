@@ -8,6 +8,7 @@ others go on.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -22,7 +23,7 @@ from typing import Callable
 
 import httpx
 
-from . import catalog, hardware, paths, source
+from . import catalog, filelock, hardware, paths, source
 from . import config as cfgmod
 from .model_check import SLOW_CPU, SLOW_GPU, Checker, Stopped
 from .source import Problem
@@ -34,6 +35,7 @@ WHISPER_SIZE = "small"
 _WHOSE = "model.name"  # in a build's folder: which model's it is
 _LAYERS = "ollama.layers"  # … and what Ollama was getting of it
 HF = source.HF
+REGISTRY = "https://registry.ollama.ai"
 RETRY_AFTER = (2, 5, 15)  # seconds
 SMALL = 4 << 20  # bytes: a file that Hugging Face may answer with itself
 _WHISPER = "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/"
@@ -48,7 +50,7 @@ _WHISPER_FILES = {
 @dataclass
 class Job:
     id: int
-    kind: str              # "model" | "kokoro" | "stt"
+    kind: str              # "model" | "update" (of a model) | "kokoro" | "stt"
     what: str              # the model's name, or its web address; "" for the others
     overrule: set = field(default_factory=set)  # what the person said to go on in spite of: "changed", "checks"
     reason: str = ""       # why it failed, if that is one of those
@@ -58,6 +60,7 @@ class Job:
     total: int = 0
     result: dict | None = None
     vision: bool = False   # with its image reader, whether or not there is room for it
+    only_get: bool = False  # neither checked nor used
     model: str = ""        # the name of the one an address turned out to be
     stop: threading.Event = field(default_factory=threading.Event)
 
@@ -182,6 +185,15 @@ def pull(base_url: str, model: str, job: Job) -> None:
                 raise Stopped from None
 
 
+def _refused(model: str, why: str) -> str:
+    """Why Ollama would not download it, and what to do about it."""
+    if "file does not exist" in why or "manifest unknown" in why:
+        return f"There is no model {model} to download. `hearth model suggest` lists what suits this computer."
+    if "newer version of Ollama" in why:
+        return f"{model} needs a newer Ollama: `hearth update ollama`, then this again."
+    return why
+
+
 def _pull(base_url: str, model: str, job: Job) -> None:
     layers: dict[str, tuple[int, int]] = {}
     finished = threading.Event()
@@ -189,7 +201,7 @@ def _pull(base_url: str, model: str, job: Job) -> None:
             client.stream("POST", f"{base_url}/api/pull", json={"model": model, "stream": True}) as r:
         if r.status_code >= 400:
             r.read()
-            raise Problem(_error(r) or f"the download answered HTTP {r.status_code}")
+            raise Problem(_refused(model, _error(r) or f"the download answered HTTP {r.status_code}"))
 
         def watch() -> None:  # a stalled download says nothing: stopping cannot wait for its next line
             while not finished.wait(0.3):
@@ -214,7 +226,7 @@ def _pull(base_url: str, model: str, job: Job) -> None:
                 except ValueError:
                     continue
                 if o.get("error"):
-                    raise Problem(str(o["error"]))
+                    raise Problem(_refused(model, str(o["error"])))
                 if o.get("digest") and o.get("total"):
                     if o["digest"] not in layers:
                         begun(model, o["digest"])
@@ -325,6 +337,49 @@ def about(base_url: str, model: str) -> dict:
         return {}
 
 
+def newer(base_url: str, model: str, have: dict, hw: hardware.Hardware) -> tuple[bool, dict]:
+    """(is there another build of a model that is here, how to build it if Ollama can't
+    just download it). Raises Problem where that can't be told."""
+    if want := catalog.digest_of(model):  # the one hearth was tested with; a later hearth may come with another
+        return have.get("digest") != want, catalog.build_of(model)
+    if src := source.parse(model):
+        recipe = source.resolve(src, hw)
+        return f"sha256-{recipe['files'][0]['sha256']}" not in str(about(base_url, model).get("modelfile")), recipe
+    if (about(base_url, model).get("details") or {}).get("parent_model"):  # (one that was downloaded has none)
+        raise Problem("made on this computer")  # maybe under a name that ollama.com has, too
+    name, _, tag = model.partition(":")
+    r = httpx.get(f"{REGISTRY}/v2/{name if '/' in name else 'library/' + name}/manifests/{tag or 'latest'}",
+                  timeout=15.0, follow_redirects=True)
+    if r.status_code == 404:
+        raise Problem("not published at ollama.com")
+    if r.status_code != 200:
+        raise Problem(f"ollama.com answered HTTP {r.status_code}")
+    return hashlib.sha256(r.content).hexdigest() != have.get("digest"), {}
+
+
+_KEPT = "-before-update"
+
+
+@contextlib.contextmanager
+def updating():
+    """One update of models at a time: what another has put aside is not left over."""
+    paths.data_dir().mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(filelock.exclusive(paths.data_dir() / ".model-update.lock", wait=False))
+        except BlockingIOError:
+            raise Problem("Another `hearth model update` is running. Try again when it is done.") from None
+        yield
+
+
+def put_back(base_url: str) -> None:
+    """What an update that was cut off (the computer went down) had put aside is itself again.
+    Only while updating()."""
+    for kept in [n for n in _models(base_url) if n.endswith(_KEPT)]:
+        _copy(base_url, kept, kept.removesuffix(_KEPT))
+        httpx.request("DELETE", f"{base_url}/api/delete", json={"model": kept}, timeout=60.0)
+
+
 def without_reader(base_url: str, model: str) -> bool:
     """Makes a model that is here one without its image reader, of the file that
     Ollama has, all else as it was: nothing is downloaded. False if it has none."""
@@ -354,6 +409,13 @@ def without_reader(base_url: str, model: str) -> bool:
         raise Problem(f"{model}: this Ollama does not know its image reader, and would not leave it out: "
                       f"{_error(r) or r.status_code}")
     return True
+
+
+def _copy(base_url: str, model: str, to: str) -> None:
+    """Another name for the same files."""
+    r = httpx.post(f"{base_url}/api/copy", json={"source": model, "destination": to}, timeout=30.0)
+    if r.status_code >= 400:
+        raise Problem(f"Ollama could not copy {model} to {to}: {_error(r) or r.status_code}")
 
 
 def _error(r: httpx.Response) -> str:
@@ -442,8 +504,9 @@ class Provisioner:
                 "partial": sorted(partial()), "jobs": jobs}
 
     # ── jobs ─────────────────────────────────────────────────────────────────
-    def submit(self, kind: str, what: str = "", anyway: bool = False, vision: bool = False) -> Job:
-        if kind not in ("model", "kokoro", "stt"):
+    def submit(self, kind: str, what: str = "", anyway: bool = False, vision: bool = False,
+               only_get: bool = False) -> Job:
+        if kind not in ("model", "update", "kokoro", "stt"):
             raise Problem(f"unknown kind {kind!r}")
         if kind == "model" and not (what and len(what) < 500 and all(c.isprintable() and not c.isspace() for c in what)):
             raise Problem("a model's name is needed")
@@ -458,7 +521,7 @@ class Provisioner:
             if before is not None and not before.finished:
                 before.overrule |= overrule
                 return before  # asked for twice is asked for once
-            job = Job(self._next, kind, what, overrule, vision=vision)
+            job = Job(self._next, kind, what, overrule, vision=vision, only_get=only_get)
             self._next += 1
             self._jobs.append(job)
             if self._thread is None or not self._thread.is_alive():
@@ -502,7 +565,7 @@ class Provisioner:
                     continue
                 job.stage = "download"
             try:
-                {"model": self._model, "kokoro": self._kokoro, "stt": self._stt}[job.kind](job)
+                {"model": self._model, "update": self._update, "kokoro": self._kokoro, "stt": self._stt}[job.kind](job)
                 job.stage = "done"
             except Stopped:
                 job.stage, job.message = "stopped", "Stopped. What was downloaded is kept, and used if it is started again."
@@ -563,7 +626,10 @@ class Provisioner:
         hw = self._probe()
         embed = catalog.embedding()
         if same_model(job.what, embed["model"]):
-            self._embedding(base, job)
+            if job.only_get:
+                self._get(base, embed["model"], job, embed["download"])
+            else:
+                self._embedding(base, job)
             job.message = f"{embed['title']} is ready."
             return
         offer = next((o for o in catalog.offers(hw) if o.model == job.what), None)
@@ -578,38 +644,11 @@ class Provisioner:
                     note: str) -> None:
         """Got if it is not here, checked, and given the roles."""
         info = self._get(base, model, job, offer.download if offer else sum(f["size"] for f in recipe.get("files", [])), recipe)
+        if job.only_get:
+            job.message = f"{model} is here. To use it: hearth model use {model}" + (f"\n{note}" if note else "")
+            return
         self._embedding(base, job)
-
-        job.stage = "check"
-        on_gpu = offer.fit != "cpu" and hw.best_gpu() is not None if offer else catalog.verdict(hw)[0] in ("recommended", "works")
-        split, vision = bool(offer and offer.fit == "split"), bool(offer and offer.vision)
-        bound = self.cfg.context_of_model(model)
-        context = offer.context if offer and offer.context else 0
-        if offer is None:  # one hearth has no figures for: from its own description
-            known = about(base, model)
-            can = known.get("capabilities") or []
-            if can and "completion" not in can:
-                raise Problem(f"{model} is here, but it is not a model to chat with ({', '.join(can)}). It was not chosen for chat.")
-            vision = "vision" in can
-            if can and job.vision and not vision:
-                raise Problem(f"{model} is here without an image reader. To get it with one: hearth model purge it, then "
-                              "install it with --vision.")
-            m = source.shape(model, info.get("size") or 0, known.get("model_info") or {})
-            g = hw.best_gpu()
-            split = bool(on_gpu and g and m.experts_mib and not catalog.context_in(m, g.vram_mib) >= catalog.LEAST_CONTEXT
-                         and catalog.split_context(m, g, hw.ram_total_mib or 0))
-            context = bound or (source.room(m, hw) if known.get("model_info") else 0)
-        context = context or bound or (16384 if on_gpu else 8192)
-
-        def say(text: str) -> None:
-            job.message = text
-
-        checker = Checker(base, model, job.stop.is_set, say)
-        try:
-            res = checker.run(context, on_gpu, split)
-        finally:
-            checker.close()
-        job.result = res.as_dict()
+        res, on_gpu, split, vision = self._measure(job, base, hw, model, offer, info)
         if "unknown projector type" in res.error and offer is None and not job.vision and without_reader(base, model):
             return self._put_to_use(job, base, hw, model, None, {}, (
                 f"{note} It is text only: this Ollama does not know its image reader, which was left out.").strip())
@@ -633,6 +672,92 @@ class Provisioner:
             job.message += f" It is called {model}."
         if note:
             job.message += " " + note
+
+    def _update(self, job: Job) -> None:
+        """The newer build of a model that is here, under its name, for whatever uses it:
+        checked, and the one it had put back if that fails."""
+        with updating():
+            self._update_alone(job)
+
+    def _update_alone(self, job: Job) -> None:
+        base, hw = self.ollama().base_url, self._probe()
+        put_back(base)
+        have = _named(_models(base), job.what)
+        if have is None:
+            raise Problem(f"{job.what} is not installed")
+        model = job.model = have["name"]
+        job.message = f"Looking for a newer {model}…"
+        try:
+            is_newer, recipe = newer(base, model, have, hw)
+        except Problem as e:
+            raise Problem(f"{model}: {e}") from None
+        if not is_newer:
+            job.message = f"{model} is up to date."
+            return
+        kept = model + _KEPT
+        _copy(base, model, kept)
+        try:
+            job.message = f"Downloading {model}…"
+            if recipe:
+                self._need_disk(2 * sum(f["size"] for f in recipe["files"]), self.build_dir(model))
+                build(base, model, recipe, self.build_dir(model), job)
+            else:
+                pull(base, model, job)
+            info = _named(_models(base), model) or {}
+            if (want := catalog.digest_of(model)) and info.get("digest") != want:
+                raise Problem("what is published now is not what was tested with hearth. Update hearth")
+            if "completion" in (about(base, model).get("capabilities") or []):
+                offer = next((o for o in catalog.offers(hw) if o.model == model), None)
+                res = self._measure(job, base, hw, model, offer, info)[0]
+                if "unknown projector type" in res.error and offer is None and without_reader(base, model):
+                    info = _named(_models(base), model) or {}
+                    res = self._measure(job, base, hw, model, None, info)[0]
+                if res.error or res.failed:
+                    raise Problem(res.error or "; ".join(res.failed))
+                _remember(info.get("digest", ""), job.result or {})
+        except BaseException as e:
+            _copy(base, kept, model)
+            self._delete(kept)
+            if isinstance(e, Problem):
+                raise Problem(f"The newer {model} was not kept: {e}. The one that was here is back.") from e
+            raise
+        self._delete(kept)
+        _forget(have.get("digest", ""))
+        job.message = f"{model} is updated." + (f" {job.result['tokens_per_second']:.0f} tokens a second." if job.result else "")
+
+    def _measure(self, job: Job, base: str, hw: hardware.Hardware, model: str, offer, info: dict):
+        """(what the checks found, on the GPU?, its experts partly in memory?, reads images?)"""
+        job.stage = "check"
+        on_gpu = offer.fit != "cpu" and hw.best_gpu() is not None if offer else catalog.verdict(hw)[0] in ("recommended", "works")
+        split, vision = bool(offer and offer.fit == "split"), bool(offer and offer.vision)
+        bound = self.cfg.context_of_model(model)
+        context = offer.context if offer and offer.context else 0
+        if offer is None:  # one hearth has no figures for: from its own description
+            known = about(base, model)
+            can = known.get("capabilities") or []
+            if can and "completion" not in can:
+                raise Problem(f"{model} is here, but it is not a model to chat with ({', '.join(can)}). It was not chosen for chat.")
+            vision = "vision" in can
+            if can and job.vision and not vision:
+                raise Problem(f"{model} is here without an image reader. To get it with one: hearth model remove it, then "
+                              "install it with --vision.")
+            m = source.shape(model, info.get("size") or 0, known.get("model_info") or {})
+            g = hw.best_gpu()
+            split = bool(on_gpu and g and m.experts_mib and not catalog.context_in(m, g.vram_mib) >= catalog.LEAST_CONTEXT
+                         and catalog.split_context(m, g, hw.ram_total_mib or 0))
+            context = bound or (source.room(m, hw) if known.get("model_info") else 0)
+        context = context or bound or (16384 if on_gpu else 8192)
+
+        def say(text: str) -> None:
+            job.message = text
+
+        checker = Checker(base, model, job.stop.is_set, say)
+        try:
+            res = checker.run(context, on_gpu, split)
+        finally:
+            checker.close()
+        job.result = res.as_dict()
+        return res, on_gpu, split, vision
 
     def _outcome(self, res, on_gpu: bool, hw: hardware.Hardware, model: str, split: bool = False) -> str:
         text = f"Ready: {res.tokens_per_second:.0f} tokens a second, {res.context} tokens of context."

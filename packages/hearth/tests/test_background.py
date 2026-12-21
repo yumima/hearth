@@ -154,7 +154,7 @@ def test_what_was_asked_for_is_passed_on(home, monkeypatch):
 def test_an_exposed_gateway_is_not_started_in_the_background(home, monkeypatch):
     monkeypatch.setattr(background, "start", lambda *a: pytest.fail("started"))
     assert cli.main(["start", "--bind", "0.0.0.0:1"]) == 2
-    for extra in (["--unsafe-bind", "--api-key", "k"], ["--api-key", "k"]):
+    for extra in (["--unsafe-bind"], ["--api-key", "k"]):
         with pytest.raises(SystemExit):
             cli.main(["start", *extra])  # that is `serve`'s
 

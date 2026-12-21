@@ -1,4 +1,4 @@
-"""hearth CLI — start, models, pull, bind, swap, roles, hardware.
+"""The `hearth` command (build_parser() at the end has all of it).
 
 `hearth start` is the one-shot: it brings up the bundled Ollama (if not
 already running), then serves the OpenAI-compatible gateway on loopback.
@@ -17,9 +17,11 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -145,15 +147,9 @@ def _unit_is(state: str) -> bool:
 
 def _api_key(args: argparse.Namespace) -> str | None:
     """The key for an engine others can reach (--unsafe-bind): from the
-    environment, where other accounts can't read it; on the command line it is in
-    every process listing, which is said. A loopback engine takes none, even with
-    HEARTH_API_KEY set: hearth's own tools don't send one."""
-    if args.api_key:
-        print("note: a key given with --api-key can be read by other accounts here (ps); "
-              "HEARTH_API_KEY keeps it out of sight", file=sys.stderr)
-    if not getattr(args, "unsafe_bind", False):
-        return args.api_key or None
-    return args.api_key or os.environ.get("HEARTH_API_KEY") or None
+    environment, where other accounts can't read it. A loopback engine takes none,
+    even with HEARTH_API_KEY set: hearth's own tools don't send one."""
+    return os.environ.get("HEARTH_API_KEY") or None if getattr(args, "unsafe_bind", False) else None
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -167,7 +163,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     allow_any_host = bool(args.unsafe_bind)
     api_key = _api_key(args)
     if allow_any_host and not api_key:
-        print("--unsafe-bind requires a key: HEARTH_API_KEY (or --api-key, which others here can see)", file=sys.stderr)
+        print("--unsafe-bind requires a key: HEARTH_API_KEY", file=sys.stderr)
         return 2
     if cfg.bind_host not in _LOOPBACK and not allow_any_host:
         print(f"{cfg.bind_host} can be reached by others: that takes --unsafe-bind and a key in HEARTH_API_KEY", file=sys.stderr)
@@ -291,6 +287,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     app.state.shutdown = lambda: setattr(server, "should_exit", True)
     if supervisor is not None:
         app.state.at_shutdown.append(supervisor.stop_watching)
+    if threading.current_thread() is threading.main_thread():
+        # uvicorn, done, raises the SIGTERM that ended it once more: as the system takes
+        # it, nothing registered for the exit would run, and Ollama would stay.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.run(sockets=[sock])
     except KeyboardInterrupt:
@@ -318,6 +318,10 @@ def cmd_model_list(args: argparse.Namespace) -> int:
         if ollama is not None and r.backend == ollama.name:
             name = next((n for n in here if same_model(n, r.model)), r.model)
         used.setdefault((r.backend, name), []).append(role)
+    if args.json:
+        print(json.dumps([{"model": n, "short": short(n, list(here)), "bytes": size, "roles": used.get((ollama.name, n), [])}
+                          for n, size in here.items()], indent=2))
+        return 0 if ollama is not None else 1
     for name, size in here.items():
         roles = used.pop((ollama.name, name), [])
         mark = f"  ⚠ {ollama.name}" if ollama.is_remote else ""
@@ -343,74 +347,6 @@ def cmd_model_list(args: argparse.Namespace) -> int:
             if m.get("owned_by") != "hearth-role":
                 print(f"  {m['id']:50s} {m.get('owned_by', '')}")
     return 0
-
-
-def _pull_model(ollama_base_url: str, model: str) -> int:
-    """Stream an Ollama pull with a progress line. Returns 0 on success."""
-    from .provision import begun, build_dir, finished_with
-
-    print(f"pulling {model} ...")
-    seen = set()
-    last = ""
-    try:
-        with httpx.stream(
-            "POST", f"{ollama_base_url}/api/pull",
-            json={"model": model, "stream": True}, timeout=None,
-        ) as r:
-            for line in r.iter_lines():
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if (layer := obj.get("digest")) and layer not in seen:
-                    seen.add(layer)
-                    begun(model, layer)
-                status = obj.get("status", "")
-                total, completed = obj.get("total"), obj.get("completed")
-                if total and completed:
-                    msg = f"\r{status} {100.0*completed/total:5.1f}% ({completed/1e9:.2f}/{total/1e9:.2f} GB)"
-                else:
-                    msg = f"\r{status}"
-                if msg != last:
-                    sys.stdout.write(msg.ljust(70))
-                    sys.stdout.flush()
-                    last = msg
-                if obj.get("error"):
-                    print(f"\nerror: {obj['error']}", file=sys.stderr)
-                    print(_ollama_upgrade_hint(ollama_base_url), file=sys.stderr)
-                    return 1
-            if r.status_code >= 400:
-                r.read()
-                detail = _pull_error(r)
-                print(f"\npull failed: {detail}", file=sys.stderr)
-                print(_ollama_upgrade_hint(ollama_base_url), file=sys.stderr)
-                return 1
-    except httpx.HTTPError as e:
-        print(f"\npull failed: {e}", file=sys.stderr)
-        return 1
-    finished_with(build_dir(model))
-    print("\ndone")
-    return 0
-
-
-def _pull_error(r: httpx.Response) -> str:
-    try:
-        return str(r.json().get("error") or f"HTTP {r.status_code}")
-    except ValueError:
-        return r.text.strip() or f"HTTP {r.status_code}"
-
-
-def _ollama_upgrade_hint(ollama_base_url: str) -> str:
-    """A new model refused by an old daemon otherwise reads as a dead end."""
-    try:
-        version = httpx.get(f"{ollama_base_url}/api/version", timeout=3.0).json().get("version")
-    except (httpx.HTTPError, ValueError):
-        version = None
-    have = f"Ollama {version}" if version else "your Ollama"
-    return (f"hint: {have} may be too old for this model. Update it "
-            "(https://github.com/ollama/ollama/releases, into vendor/ollama) and retry.")
 
 
 def _ensure_ollama(cfg: cfgmod.Config):
@@ -596,9 +532,10 @@ def cmd_voice_remove(args: argparse.Namespace) -> int:
 class _Jobs:
     """The running gateway's jobs, or ones of our own when there is none."""
 
-    def __init__(self, cfg: cfgmod.Config):
+    def __init__(self, cfg: cfgmod.Config, own: bool = False):
+        """`own`: here in any case (what changes no setting needs no gateway)."""
         self.cfg = cfg
-        self.base = _admin_base(cfg) if _gateway_identity(cfg) else None
+        self.base = _admin_base(cfg) if not own and _gateway_identity(cfg) else None
         self.own = None
         if self.base is None:
             from .provision import Provisioner
@@ -634,9 +571,10 @@ class _Jobs:
             return self.own.remove(model)
         return int(self._ask("DELETE", f"/admin/models/{model}", timeout=120.0).get("bytes") or 0)
 
-    def run(self, kind: str, what: str = "", anyway: bool = False, vision: bool = False) -> dict:
+    def run(self, kind: str, what: str = "", anyway: bool = False, vision: bool = False, only_get: bool = False) -> dict:
         """Submit, show its progress, return it finished. Ctrl-C stops it."""
-        body = {"kind": kind, "what": what, "anyway": anyway, **({"vision": True} if vision else {})}
+        body = {"kind": kind, "what": what, "anyway": anyway, **({"vision": True} if vision else {}),
+                **({"only_get": True} if only_get else {})}
         job = self.own.submit(**body).as_dict() if self.own else self._ask("POST", "/admin/jobs", json=body)
         shown = ""
         width = max(40, shutil.get_terminal_size((80, 24)).columns - 1)
@@ -657,38 +595,41 @@ class _Jobs:
                 if found is None:
                     raise RuntimeError("hearth was restarted meanwhile. Run this again to go on.")
                 job = found
-        except KeyboardInterrupt:
-            if self.own:
+        except (KeyboardInterrupt, SystemExit) as e:
+            if self.own:  # (it ends with this process: what it has to put back, first)
                 self.own.stop_job(job["id"])
+                self.own.wait(next(j for j in self.own._jobs if j.id == job["id"]))
             else:
                 self._ask("POST", f"/admin/jobs/{job['id']}/stop")
             job = {**job, "stage": "stopped", "message": "Stopped. Start it again to go on."}
+            if isinstance(e, SystemExit):  # (the terminal was closed: install.ended_in_order)
+                raise
         print("\r" + " " * width + "\r" + job["message"])
         return job
 
 
-def _jobs() -> _Jobs | None:
+def _jobs(own: bool = False) -> _Jobs | None:
     try:
-        return _Jobs(cfgmod.load())
+        return _Jobs(cfgmod.load(), own)
     except RuntimeError as e:
         print(e, file=sys.stderr)
         return None
 
 
-def _run_job(kind: str, what: str = "", anyway: bool = False, vision: bool = False) -> int:
+def _run_job(kind: str, what: str = "", anyway: bool = False, vision: bool = False, only_get: bool = False) -> int:
     from .provision import Problem
 
-    jobs = _jobs()
+    jobs = _jobs(own=only_get or kind == "update")
     if jobs is None:
         return 1
     try:
-        job = jobs.run(kind, what, anyway, vision)
+        job = jobs.run(kind, what, anyway, vision, only_get)
     except (RuntimeError, Problem) as e:
         print(f"\n{e}", file=sys.stderr)
         return 1
     if job.get("can_anyway"):
-        print(f"to use it all the same:  hearth model use {job.get('model') or what} --anyway", file=sys.stderr)
-    return 0 if job["stage"] == "done" else 1
+        print(f"to use it all the same:  hearth model use {job.get('model') or what} --force", file=sys.stderr)
+    return 0 if job["stage"] == "done" else 130 if job["stage"] == "stopped" else 1
 
 
 def cmd_model_suggest(args: argparse.Namespace) -> int:
@@ -717,7 +658,7 @@ def _from_address(text: str, names: list[str]) -> str:
         return text
     if len(found) == 1:
         return found[0]
-    raise source.Problem(f"which one? {', '.join(found)}" if found else f"no model from {text} is here (`hearth model list`)")
+    raise source.Problem(f"which one? {', '.join(found)}" if found else f"no model from {text} is on this computer: hearth model install {text}")
 
 
 def _named_here(base: str, text: str) -> str:
@@ -732,87 +673,69 @@ def _names_here(ollama_base_url: str) -> list[str]:
     return [m["name"] for m in httpx.get(f"{ollama_base_url}/api/tags", timeout=5.0).json()["models"]]
 
 
-def cmd_model_install(args: argparse.Namespace) -> int:
-    if not args.download_only:
-        return _run_job("model", args.model, args.anyway, vision=args.vision)
-    from . import source
-
+def _yes(question: str, default: bool = True) -> bool | None:
+    """None: there is nobody to answer."""
     try:
-        src = None if catalog.find(args.model) else source.parse(args.model)
-    except source.Problem as e:
-        print(e, file=sys.stderr)
-        return 1
+        said = input(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    except EOFError:
+        print("\n(nobody to ask: --yes does it without asking)", file=sys.stderr)
+        return None
+    return default if not said else said in ("y", "yes")
+
+
+def cmd_model_install(args: argparse.Namespace) -> int:
+    return _run_job("model", args.model, args.force, vision=args.vision, only_get=args.download_only)
+
+
+def cmd_model_update(args: argparse.Namespace) -> int:
+    """A newer build of one model, or of all that are here."""
+    from . import install, provision, source
+
+    install.ended_in_order()
     ollama = _ensure_ollama(cfgmod.load())
     if ollama is None:
         print("Ollama is not available", file=sys.stderr)
         return 1
-    if catalog.build_of(args.model):  # no registry has it: built here from its published files
-        return _build_model(ollama.base_url, args.model, catalog.build_of(args.model))
-    if src:
-        try:
-            print(f"looking at {src.url} ...")
-            recipe = source.resolve(src, hardware.probe(), args.vision)
-        except (source.Problem, httpx.HTTPError, ValueError) as e:
-            print(e, file=sys.stderr)
-            return 1
-        if recipe["note"]:
-            print(recipe["note"])
-        try:
-            here = _names_here(ollama.base_url)
-        except (httpx.HTTPError, ValueError, KeyError) as e:
-            print(f"Ollama did not answer: {e}", file=sys.stderr)
-            return 1
-        if recipe["model"] in here:
-            print("it is here already")
-            rc = 0
-        elif catalog.find(recipe["model"]):  # got as it was tested
-            rc = _pull_model(ollama.base_url, recipe["model"])
-        else:
-            rc = _build_model(ollama.base_url, recipe["model"], recipe)
-        if rc == 0:
-            print(f"to use it:  hearth model use {recipe['model']}")
-        return rc
-    return _pull_model(ollama.base_url, args.model)
-
-
-def _build_model(ollama_base_url: str, model: str, recipe: dict) -> int:
-    """A model with a build recipe (the catalog's, or a web address's), downloaded, checked and handed to
-    Ollama, with a progress line. Returns 0 on success."""
-    import threading
-
-    from . import provision
-
-    job = provision.Job(0, "model", model)
-    where = provision.build_dir(model)
-    failed: list[str] = []
-
-    def work() -> None:
-        try:
-            provision.build(ollama_base_url, model, recipe, where, job)
-        except Exception as e:  # shown below, whatever it was
-            failed.append(str(e) or type(e).__name__)
-
-    t = threading.Thread(target=work, daemon=True)
-    t.start()
-    print(f"building {model} from its published files ...")
     try:
-        while t.is_alive():
-            t.join(1)
-            if job.total:
-                sys.stdout.write(f"\r{job.message or 'downloading'} {100.0 * job.done / job.total:5.1f}% "
-                                 f"({job.done / 1e9:.2f}/{job.total / 1e9:.2f} GB)".ljust(70))
-                sys.stdout.flush()
-    except KeyboardInterrupt:
-        job.stop.set()
-        t.join()
-        print("\nstopped; run it again to go on where it was", file=sys.stderr)
+        with provision.updating():
+            provision.put_back(ollama.base_url)
+        here = provision._models(ollama.base_url)
+        name = _from_address(args.model, list(here)) if args.model else ""
+    except (source.Problem, httpx.HTTPError, ValueError, KeyError) as e:
+        print(e, file=sys.stderr)
         return 1
-    print()
-    if failed:
-        print(f"error: {failed[0]}", file=sys.stderr)
+    names = [n for n in here if not name or provision.same_model(n, name)]
+    if not names:
+        print(f"{name} is not on this computer: hearth model install {name}" if name else "There are no models here.",
+              file=sys.stderr)
         return 1
-    print(f"{model} is built")
-    return 0
+    newer = _newer_models(ollama.base_url, {n: here[n] for n in names})
+    if args.check or not newer:
+        return 0
+    if not args.yes and not (yes := _yes(f"Update {', '.join(source.short(n, list(here)) for n in newer)}?")):
+        return 1 if yes is None else 0
+    codes = []
+    for n in newer:
+        codes.append(_run_job("update", n))
+        if codes[-1] == 130:  # stopped: the others, too
+            break
+    return max(codes)
+
+
+def _newer_models(base_url: str, here: dict) -> list[str]:
+    """Says of each whether there is a newer build; those that have one."""
+    from . import provision, source
+
+    hw, out = hardware.probe(), []
+    for n, have in here.items():
+        try:
+            is_newer = provision.newer(base_url, n, have, hw)[0]
+            says = "a newer build is published" if is_newer else "up to date"
+        except (source.Problem, httpx.HTTPError, ValueError, KeyError) as e:
+            is_newer, says = False, f"can't tell: {str(e) or type(e).__name__}"
+        print(f"{source.short(n, list(here)):52s} {says}", flush=True)
+        out += [n] if is_newer else []
+    return out
 
 
 def cmd_model_remove(args: argparse.Namespace) -> int:
@@ -852,12 +775,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if best["uncensored"]:
         print("It is uncensored: it does not refuse. For one that declines some requests, as its makers trained it: "
               "hearth setup --standard")
-    if not args.yes:
-        try:
-            if input("Install it? [Y/n] ").strip().lower() in ("n", "no"):
-                return 0
-        except EOFError:
-            return 1
+    if not args.yes and not (yes := _yes("Install it?")):
+        return 1 if yes is None else 0
     if (rc := _run_job("model", best["model"])) != 0:
         return rc
     if not args.no_voice:
@@ -881,26 +800,34 @@ def cmd_model_use(args: argparse.Namespace) -> int:
         print("--context must be >= 0", file=sys.stderr)
         return 2
     model, measured = args.model, not args.roles and args.context is None
-    if provider == ollama and not catalog.find(model):  # an address, or the short name of one that is here
-        from . import source
+    if provider == ollama:  # one that is here, by its name, its short one or its address; never a download
+        import difflib
 
-        src = None
+        from . import source
+        from .provision import same_model
+
+        names = None
         try:
-            src = source.parse(model)
-            if _ensure_ollama(cfg) is None and src:
-                raise source.Problem("Ollama is not available")
-            names = _names_here(cfg.backends[ollama].base_url)
-            if not src or source.matching(src, names) or not measured:  # (one that is not here is installed)
+            if _ensure_ollama(cfg) is not None:
+                names = _names_here(cfg.backends[ollama].base_url)
                 model = _from_address(model, names)
+            elif not catalog.find(model) and source.parse(model):
+                raise source.Problem("Ollama is not available")
         except source.Problem as e:
             print(e, file=sys.stderr)
             return 1
         except (httpx.HTTPError, ValueError, KeyError) as e:
-            if src:  # (a name can stay as it is)
+            if not catalog.find(model) and source.parse(model):
                 print(f"Ollama did not answer: {e}", file=sys.stderr)
-                return 1
+                return 1  # (a name can stay as it is)
+        if names is not None and not any(same_model(model, n) for n in names) and (
+                measured or set(args.roles or CHAT_ROLES) <= {*CHAT_ROLES, "vision", "embedding"}):
+            near = difflib.get_close_matches(model, [source.short(n, names) for n in names], 1)
+            print(f"{model} is not on this computer." + (f" Did you mean {near[0]}?" if near else "")
+                  + f"\nTo download it: hearth model install {model}", file=sys.stderr)
+            return 1
     if measured and provider == ollama:
-        return _run_job("model", model, args.anyway)
+        return _run_job("model", model, args.force)
     cfgmod.remember_roles(cfg)  # once, before all the roles change: rollback undoes the whole of it
     return max(_bind(cfg, role, model, provider, args.context) for role in (args.roles or CHAT_ROLES))
 
@@ -1123,24 +1050,24 @@ def cmd_provider(args: argparse.Namespace) -> int:
         return 0
 
     if action == "add":
-        where = _where(args.base_url)
+        where = _where(args.url)
         if where is None:
-            print(f"not a server address: {args.base_url!r} (e.g. http://192.168.1.20:8000/v1)", file=sys.stderr)
+            print(f"not a server address: {args.url!r} (e.g. http://192.168.1.20:8000/v1)", file=sys.stderr)
             return 2
         if where == "off" and not getattr(args, "off_machine", False):
-            print(f"{args.base_url} is off this computer and its network: every chat, file and memory sent to a model\n"
+            print(f"{args.url} is off this computer and its network: every chat, file and memory sent to a model\n"
                   "there leaves the machine, which hearth otherwise never does. Add --off-machine if that is what you "
                   "mean.", file=sys.stderr)
             return 2
         if where == "off":
             print("warning: this provider is off the machine: what goes to its models leaves it.", file=sys.stderr)
-        if args.type == "openai" and where == "off" and not (args.api_key or args.api_key_env):
-            print("an openai provider off the machine needs --api-key or --api-key-env", file=sys.stderr)
+        if args.type == "openai" and where == "off" and not args.api_key_env:
+            print("an openai provider off the machine needs --api-key-env", file=sys.stderr)
             return 2
         cfg.backends[args.name] = cfgmod.Backend(
-            args.name, args.type, args.base_url, args.api_key or "", args.api_key_env or "")
+            args.name, args.type, args.url, "", args.api_key_env or "")
         cfgmod.save(cfg)
-        print(f"added provider {args.name!r} ({args.type}) -> {args.base_url}")
+        print(f"added provider {args.name!r} ({args.type}) -> {args.url}")
         print("next: the engine loads it when it is restarted  →  hearth restart")
         print(f"      then use a model of it                    →  hearth model use <model> --provider {args.name}")
         return 0
@@ -1387,7 +1314,7 @@ def _code_mode(args: argparse.Namespace) -> int:
     from .code_agent import CodeAgent, image_url
     model = _named_here(base, args.model) or "coding"
     # The loop runs in the engine's agent core (2.1), unless HEARTH_AGENT_CORE=0 keeps it in this process.
-    if getattr(args, "core", False) or os.environ.get("HEARTH_AGENT_CORE", "1") != "0":
+    if os.environ.get("HEARTH_AGENT_CORE", "1") != "0":
         from .agent_client import RemoteAgent as CodeAgent  # noqa: F811
     # Non-interactive mode: one task, then exit, for a Makefile, a git hook or
     # another agent. There is nobody to ask, so only what needs no asking is
@@ -1719,10 +1646,24 @@ def cmd_status(args: argparse.Namespace) -> int:
         ver = httpx.get(f"{base}/admin/version", timeout=3.0).json()
         health = httpx.get(f"{base}/admin/health", timeout=3.0).json()
     except httpx.HTTPError:
+        if args.json:
+            print(json.dumps({"running": False, "url": base}))
+            return 1
         print(f"hearth: NOT running at {base}  (start with `hearth start`)")
         print(f"at login: {_at_login()}")
         return 1
-    print(f"hearth {ver.get('version')}  (contract {ver.get('contract')})  @ {base}")
+    from . import ollama_update
+    engine = ollama_update.running(cfg) if "ollama" in cfg.backends else ""
+    if args.json:
+        try:
+            roles = httpx.get(f"{base}/admin/roles", timeout=3.0, headers=tokens.own_header()).json().get("roles", {})
+        except (httpx.HTTPError, ValueError):
+            roles = {}
+        print(json.dumps({"running": True, "url": base, "version": ver.get("version"), "contract": ver.get("contract"),
+                          "ollama": engine, "status": health.get("status"), "backends": health.get("backends"),
+                          "roles": roles}, indent=2))
+        return 0
+    print(f"hearth {ver.get('version')}  (contract {ver.get('contract')})  @ {base}" + (f"   Ollama {engine}" if engine else ""))
     print(f"status: {health.get('status')}   providers: {health.get('backends')}   at login: {_at_login()}")
     try:
         roles = httpx.get(f"{base}/admin/roles", timeout=3.0, headers=tokens.own_header()).json().get("roles", {})
@@ -2470,7 +2411,15 @@ def cmd_restart(args: argparse.Namespace) -> int:
             print("a hearth answers, and its process was not found (another user's?): it was not restarted", file=sys.stderr)
             return 1
         return cmd_start(build_parser().parse_args(["start"]))
-    # As it was started — and what could not be started again is not stopped.
+    start = _started_as(pid)
+    if start is None:  # what could not be started again is not stopped
+        print("it was started with options of its own (hearth serve …): end that, and run it again", file=sys.stderr)
+        return 2
+    return cmd_stop(args) or cmd_start(start)
+
+
+def _started_as(pid: int) -> argparse.Namespace | None:
+    """`hearth start` as this one was started; None if that can't be done again."""
     argv = procs.argv(pid)
     how = argv[argv.index("serve") + 1:] if "serve" in argv else []
     try:
@@ -2482,10 +2431,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
     host = cfgmod.load().bind_host
     if served is not None and served.bind:
         host = served.bind.rpartition(":")[0] or host
-    if start is None or host not in _LOOPBACK:
-        print("it was started with options of its own (hearth serve …): end that, and run it again", file=sys.stderr)
-        return 2
-    return cmd_stop(args) or cmd_start(start)
+    return start if host in _LOOPBACK else None
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
@@ -2494,14 +2440,14 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
     jc = shutil.which("journalctl")
     if jc and _has_service() and (_unit_runs() or _engine_pid()[0] is None):  # also when it failed: it is where it says why
-        tail = ["-f"] if args.follow else ["-n", "200", "--no-pager"]
+        tail = ["-n", str(args.lines), *(["-f"] if args.follow else ["--no-pager"])]
         return subprocess.run([jc, "--user", "-u", _UNIT_NAME, *tail], env=_sc_env()).returncode
     p = background.log_path()
     if not p.exists():
         print(f"no log yet ({p})")
         return 0
     with open(p, encoding="utf-8", errors="replace") as f:
-        sys.stdout.writelines(deque(f, maxlen=200))
+        sys.stdout.writelines(deque(f, maxlen=args.lines))
         try:
             while args.follow:
                 sys.stdout.write(f.read())
@@ -2549,36 +2495,9 @@ def cmd_update(args: argparse.Namespace) -> int:
     from . import install
     from .provision import Problem
 
-    say = install.say
     install.ended_in_order()
     try:
-        if args.rollback:
-            prev = install.rollback_to()
-            print(f"This goes back to hearth {prev['version']}, with the settings and chats from before the update. "
-                  "Those of now are kept in a folder.")
-            if not args.yes:
-                try:
-                    if input("Go back? [y/N] ").strip().lower() not in ("y", "yes"):
-                        return 0
-                except EOFError:
-                    return 1
-            install.rollback(say)
-            return 0
-        rel = install.available()
-        if rel is None:
-            print(f"hearth {install.current().get('version') or __version__} is the latest.")
-            return 0
-        print(f"hearth {rel.version} is available (you have {install.current().get('version') or __version__}).")
-        if args.check:
-            return 0
-        if not args.yes:
-            try:
-                if input("Update now? [Y/n] ").strip().lower() in ("n", "no"):
-                    return 0
-            except EOFError:
-                return 1
-        install.update(rel, say)
-        return 0
+        return (_update_ollama if args.what == "ollama" else _update_hearth)(args)
     except Problem as e:
         print(e, file=sys.stderr)
         return 1
@@ -2590,18 +2509,80 @@ def cmd_update(args: argparse.Namespace) -> int:
         return 1
 
 
+def _update_hearth(args: argparse.Namespace) -> int:
+    from . import install
+
+    if args.rollback:
+        prev = install.rollback_to()
+        print(f"This goes back to hearth {prev['version']}, with the settings and chats from before the update. "
+              "Those of now are kept in a folder.")
+        if not args.yes and not (yes := _yes("Go back?", default=False)):
+            return 1 if yes is None else 0
+        install.rollback(install.say)
+        return 0
+    have, rel = install.current().get("version") or __version__, install.available()
+    print(f"hearth {rel.version} is available (you have {have})." if rel else f"hearth {have} is the latest.")
+    if rel is None or args.check:
+        return 0
+    if not install.managed():
+        print("This is a source checkout: update it with git.")
+        return 1
+    if not args.yes and not (yes := _yes("Update now?")):
+        return 1 if yes is None else 0
+    install.update(rel, install.say)
+    return 0
+
+
+def _restarter(cfg: cfgmod.Config, args: argparse.Namespace):
+    """How the hearth that runs is started again; None if none runs. Raises Problem, before
+    anything is downloaded, if it can't be."""
+    from .provision import Problem
+
+    if not (_has_service() and _unit_runs()):
+        pid, _ = _engine_pid()
+        answers = _gateway_identity(cfg) is not None
+        if pid is None and not answers:
+            return None
+        if pid is None or not answers or _started_as(pid) is None:
+            raise Problem("The hearth that runs can't be started again from here (it is busy, or was started with options of "
+                          "its own). End it, and run this again.")
+    return lambda: cmd_restart(args)
+
+
+def _update_ollama(args: argparse.Namespace) -> int:
+    from . import install, ollama_update
+
+    cfg = cfgmod.load()
+    restart = None if args.check else _restarter(cfg, args)
+    if args.rollback:
+        ollama_update.rollback(cfg, restart, install.say)
+        return 0
+    rel = ollama_update.latest()
+    new, archives = rel.ollama(hardware.probe())
+    have = ollama_update.installed(cfg)
+    if have and paths.version_tuple(have) >= paths.version_tuple(new):
+        print(f"Ollama {have} is the latest.")
+        return 0
+    print(f"Ollama {new} is available (you have {have or 'none'}), {sum(a['size'] for a in archives) / 1e9:.1f} GB.")
+    if args.check:
+        return 0
+    if restart:
+        print("hearth restarts with it, and goes back to the one it has if your chat model does not answer.")
+    if not args.yes and not (yes := _yes("Update now?")):
+        return 1 if yes is None else 0
+    ollama_update.update(cfg, rel, restart, install.say)
+    return 0
+
+
 def cmd_uninstall(args: argparse.Namespace) -> int:
     from . import install
     from .provision import Problem
 
     keep = args.keep_models
     if not args.yes:
-        try:
-            if input("Remove hearth from this computer? [y/N] ").strip().lower() not in ("y", "yes"):
-                return 0
-            if not keep:
-                keep = input("Keep the downloaded models and voices? [y/N] ").strip().lower() in ("y", "yes")
-        except EOFError:
+        if not (yes := _yes("Remove hearth from this computer?", default=False)):
+            return 1 if yes is None else 0
+        if not keep and (keep := _yes("Keep the downloaded models and voices?", default=False)) is None:
             return 1
     try:
         install.uninstall(keep, args.keep_settings, lambda t: print(t, flush=True))
@@ -2614,246 +2595,276 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 _HELP = """\
 AI on your own computer.
 
-  hearth                      a coding agent in this folder (asks before it changes anything)
-  hearth -p "…"               one task for it, without asking; its answer (-q: nothing else)
-  hearth code FOLDER          the same for another folder, and its options
+Use it
+  hearth                      a coding agent in this folder; it asks before it changes anything
+  hearth -p "…"               one task for it, and the answer (for scripts)
+  hearth code FOLDER          the same in another folder
   hearth chat                 chat in the terminal
-  hearth client               the chat window; `client install` puts it in the app menu
+  hearth client               the chat window (`client install` adds it to the app menu)
+  hearth search "…"           search the web, without a model
 
-  hearth setup                the model that suits this computer, and natural voices
-  hearth model …              list · suggest · install · use · rollback · remove · purge
+Set it up
+  hearth setup                install the model that suits this computer, and natural voices
+  hearth model …              list · suggest · install · use · update · remove · rollback
   hearth voice …              list · install · remove
-  hearth provider …           list · add · remove: other servers on your network
-  hearth token …              list · add · remove · require: each program's own key to the API
-  hearth schedule …           list · add · remove · run · log · on · off: tasks the engine runs at a time
+  hearth provider …           list · add · remove (model servers on your network)
+  hearth schedule …           list · add · remove · run · log · on · off (tasks at set times)
+  hearth token …              list · add · remove · require (keys for programs that use the API)
 
-  hearth start · stop · restart · status · logs
-  hearth autostart on|off     start the engine at login
-  hearth serve                the engine in the foreground (what a service runs)
+Run it
+  hearth status               what runs, and which model does what
+  hearth start · stop · restart · logs
+  hearth autostart on|off     start at login
+  hearth serve                run in the foreground (for a service)
 
-  hearth search "…"           the engine's web search, without a model
-  hearth comfyui-guard        the flag that guards a ComfyUI of your own against web pages
-  hearth update · uninstall
+Keep it up to date
+  hearth update               hearth itself
+  hearth update ollama        the Ollama that runs the models
+  hearth model update         the models
+  hearth uninstall            remove hearth
 
-`hearth <command> --help` has the rest."""
+`hearth help COMMAND` says more. `hearth --version` prints the version."""
+
+
+class _Layout(argparse.HelpFormatter):
+    def _format_action(self, action):  # the commands without a line of their own that says "command"
+        text = super()._format_action(action)
+        return text.split("\n", 1)[1] if isinstance(action, argparse._SubParsersAction) and "\n" in text else text
+
+
+class _Parser(argparse.ArgumentParser):
+    """What was mistyped is said in a line, with what may have been meant."""
+
+    def __init__(self, **kw):
+        super().__init__(**{"formatter_class": _Layout, **kw})
+
+    def error(self, message: str):
+        import difflib
+
+        if m := re.match(r"argument command: invalid choice: '(.*?)' \(choose from (.*)\)$", message, re.S):
+            said, choices = m[1], re.findall(r"[\w-]+", m[2])
+            near = difflib.get_close_matches(said, choices, 1)
+            message = f"there is no command {said!r}." + (
+                f' For a task: {self.prog} -p "{said}"' if " " in said else f" Did you mean `{self.prog} {near[0]}`?" if near else "")
+        elif message.startswith("the following arguments are required: "):
+            message = f"missing: {message.split(': ', 1)[1]}"
+        self.exit(2, f"{self.prog}: {message}\n`{self.prog} --help` says how it is used.\n")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="hearth", usage="hearth [command] …", description=_HELP,
-                                formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False)
+    p = _Parser(prog="hearth", usage="hearth [COMMAND] …", description=_HELP,
+                formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False, allow_abbrev=False)
     p.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
-    # Bare `hearth` (no command) is the coding agent in this folder, like bare
-    # `claude`. A command's own set_defaults(func=...) overrides these.
-    p.set_defaults(func=cmd_code, model=None, path=".", yolo=False, max_rounds=60)
-    p.add_argument("-p", "--prompt", help=argparse.SUPPRESS)
-    p.add_argument("-q", "--quiet", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--yolo", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--core", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--output-format", choices=("text", "json", "stream-json"), help=argparse.SUPPRESS)
-    p.add_argument("--image", action="append", metavar="FILE", help=argparse.SUPPRESS)
-    p.add_argument("--mode", choices=MODES, help=argparse.SUPPRESS)
-    p.add_argument("--effort", choices=("low", "high", "deep"), help=argparse.SUPPRESS)
-    p.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
-                   help="go on with the last coding session in this folder (or the one named)")
+    p.add_argument("-V", "--version", action="version", version=f"hearth {__version__}", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="cmd", prog="hearth", metavar="command", help=argparse.SUPPRESS, required=False)
 
-    def group(name: str, what: str):
-        g = sub.add_parser(name, description=what)
-        return g.add_subparsers(dest="action", required=True, metavar="command")
-
-    # ── the engine
-    for name, func, what in (("start", cmd_start, "Start the engine; it keeps running."),
-                             ("serve", cmd_serve, "The engine in the foreground: what a service runs.")):
-        s = sub.add_parser(name, description=what)
-        s.add_argument("--bind", help="host:port override (default from config)")
-        s.add_argument("--no-manage", action="store_true", help="don't start/stop Ollama")
-        s.add_argument("--log-level", default="info")
-        if name == "serve":
-            s.add_argument("--unsafe-bind", action="store_true", help="allow non-loopback Host (requires a key: HEARTH_API_KEY or --api-key)")
-            s.add_argument("--api-key", help="bearer token required when --unsafe-bind (HEARTH_API_KEY keeps it out of the process list)")
-        else:
-            s.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how apps say it
+    def command(where, name: str, func, what: str, more: str = "", **kw) -> argparse.ArgumentParser:
+        s = where.add_parser(name, help=what[0].lower() + what[1:], description=f"{what}. {more}".strip(), allow_abbrev=False, **kw)
         s.set_defaults(func=func)
-    sub.add_parser("stop", description="Stop the engine, its Ollama with it.").set_defaults(func=cmd_stop)
-    sub.add_parser("restart", description="Stop it, and start it again.").set_defaults(func=cmd_restart)
-    sub.add_parser("status", description="Whether the engine runs, and which model answers for what.").set_defaults(func=cmd_status)
-    s = sub.add_parser("logs", description="The engine's log.")
-    s.add_argument("-f", "--follow", action="store_true", help="and what is added to it")
-    s.set_defaults(func=cmd_logs)
-    s = sub.add_parser("autostart", description="Start the engine at login. Without on or off: whether it is.")
-    s.add_argument("state", nargs="?", choices=["on", "off"])
-    s.add_argument("--boot", action="store_true", help="with on: at boot already, before login (Linux)")
-    s.set_defaults(func=cmd_autostart)
+        return s
 
-    # ── models
-    m = group("model", "Models: what is here, what suits this computer, what is used.")
-    s = m.add_parser("list", help="what is on this computer, and what it is used for")
-    s.add_argument("--all", action="store_true", help="and what the providers have")
-    s.set_defaults(func=cmd_model_list)
-    s = m.add_parser("suggest", help="which models suit this computer, best first")
-    s.add_argument("--json", action="store_true", help="with what was found out about the computer")
-    s.set_defaults(func=cmd_model_suggest)
-    s = m.add_parser("install", aliases=["add"], help="download a model, check that it works here, and use it",
-                     description="Download a model, check that it works here, and use it for the chat and the agent. What "
-                                 "was in use stays in use if that fails.")
-    s.add_argument("model", metavar="MODEL|URL",
-                   help="a name (`hearth model suggest`, or any of ollama.com's), or the address of a repository with GGUF "
-                        "files: https://huggingface.co/OWNER/MODEL, or a git one that keeps them in Git LFS. The largest "
-                        "file that suits this computer is taken; another: URL:Q5_K_M, or the file's own address")
-    s.add_argument("--vision", action="store_true", help="from a URL: with its image reader, even if it leaves less room")
-    s.add_argument("--anyway", action="store_true", help="use it although it changed, or failed a check")
-    s.add_argument("--download-only", action="store_true", help="neither check nor use it")
-    s.set_defaults(func=cmd_model_install)
-    m.add_parser("rollback", help="the roles' models as they were before the last change (again to undo)"
-                 ).set_defaults(func=cmd_model_rollback)
-    s = m.add_parser("use", help="which model answers (the chat and the agent, or --for a role)")
-    s.add_argument("model")
-    s.add_argument("--for", dest="roles", action="append", choices=cfgmod.ROLE_NAMES, metavar="ROLE",
-                   help=f"one of {', '.join(cfgmod.ROLE_NAMES)}; may be given more than once")
-    s.add_argument("--provider", help="where the model is, if not on this computer")
-    s.add_argument("--context", type=int, default=None, help="how many tokens it gets (default: measured)")
-    s.add_argument("--anyway", action="store_true", help="although it changed, or failed a check")
-    s.set_defaults(func=cmd_model_use)
-    s = m.add_parser("remove", aliases=["purge"], help="delete a model completely (not while it is used)",
-                     description="Delete a model completely: its files, what is left of a download that was stopped, and "
-                                 "what was measured. Not while a role uses it.")
-    s.add_argument("model", metavar="MODEL|URL", help="its name (`hearth model list`), or the address it was installed from")
-    s.set_defaults(func=cmd_model_remove)
-    s = sub.add_parser("setup", description="Install the model that suits this computer, and natural voices.")
-    s.add_argument("--yes", "-y", action="store_true", help="don't ask")
-    s.add_argument("--no-voice", action="store_true", help="without the voices")
-    s.add_argument("--standard", action="store_true", help="a standard model, as its makers trained it (it declines some "
-                   "requests), rather than hearth's uncensored pick")
-    s.set_defaults(func=cmd_setup)
+    def group(name: str, func, what: str, more: str = ""):
+        """Without a command of its own, it lists."""
+        g = command(sub, name, func, what, more)
+        g.set_defaults(action="list")
+        return g, g.add_subparsers(dest="action", metavar="command", title="commands")
 
-    # ── voices
-    v = group("voice", "Voices for reading aloud.")
-    v.add_parser("list", help="what is here").set_defaults(func=cmd_voice_list)
-    s = v.add_parser("install", help="get one")
-    s.add_argument("name", help=f"'{_KOKORO}' (the natural voices), or a Piper voice such as {_DEFAULT_VOICE}")
-    s.set_defaults(func=cmd_voice_install)
-    s = v.add_parser("remove", help="delete one")
-    s.add_argument("name")
-    s.set_defaults(func=cmd_voice_remove)
+    def yes(s) -> None:
+        s.add_argument("-y", "--yes", action="store_true", help="don't ask")
 
-    # ── providers
-    b = group("schedule", "Tasks for the coding agent that the engine runs at a time, with nobody there (5.9): "
-                          "unattended, so what would be asked is refused; the answers kept in ~/.hearth/schedules.")
-    b.add_parser("list", help="which there are, and when next").set_defaults(func=cmd_schedule)
-    s = b.add_parser("add", help="a task: add NAME (--at 08:30 [--days mon-fri] | --every 6h) [--dir D] -- PROMPT")
-    s.add_argument("name")
-    s.add_argument("--at", help="a time of day, 08:30")
-    s.add_argument("--days", help="mon-fri, sat,sun, daily (with --at; daily by default)")
-    s.add_argument("--every", help="30m, 6h, 1d (15 minutes at least)")
-    s.add_argument("--dir", default=None, help="the folder it works in (here by default)")
-    s.add_argument("--mode", choices=["plan", "edits"], default="plan",
-                   help="plan (reads and answers, changes nothing; the default) or edits (may change files: "
-                        "a folder you trust only). Neither runs commands a rule doesn't allow, nor uses the web")
-    s.add_argument("prompt", nargs="+", help="what to do")
-    s.set_defaults(func=cmd_schedule)
-    for name, what in (("remove", "take one out"), ("run", "run one now, here"), ("log", "its last answers"),
-                       ("on", "turn one back on"), ("off", "keep it, but don't run it")):
-        s = b.add_parser(name, help=what)
-        s.add_argument("name")
-        s.set_defaults(func=cmd_schedule)
+    def check(s) -> None:
+        s.add_argument("--check", action="store_true", help="only say whether there is anything newer")
 
-    b = group("token", "Each program that uses hearth's API gets its own token (5.13), taken back by name. "
-                       "Off until `hearth token require on`; hearth's terminal and window carry theirs.")
-    b.add_parser("list", help="which there are").set_defaults(func=cmd_token)
-    s = b.add_parser("add", help="a token for a program (printed once; also in ~/.hearth/tokens/<name>)")
-    s.add_argument("name")
-    s.set_defaults(func=cmd_token)
-    s = b.add_parser("remove", help="take one back")
-    s.add_argument("name")
-    s.set_defaults(func=cmd_token)
-    s = b.add_parser("require", help="on: every request needs a token; off: the Host and Origin checks alone")
-    s.add_argument("state", choices=["on", "off"])
-    s.set_defaults(func=cmd_token)
+    # ── use it. Bare `hearth` is `hearth code` in this folder, like bare `claude`.
+    def agent(s, shown: bool) -> None:
+        def add(*names, help: str, **kw) -> None:
+            s.add_argument(*names, help=help if shown else argparse.SUPPRESS, **kw)
 
-    b = group("provider", "Where models are, besides this computer's Ollama: another server on your network that "
-                          "speaks OpenAI's API (hearth is local: one off your network takes your chats off the machine).")
-    b.add_parser("list", help="which there are").set_defaults(func=cmd_provider)
-    s = b.add_parser("add", help="add one")
-    s.add_argument("name")
-    s.add_argument("--type", default="openai", choices=["ollama", "openai", "llamacpp"])
-    s.add_argument("--base-url", required=True, dest="base_url",
-                   help="versioned root, e.g. https://open.bigmodel.cn/api/paas/v4")
-    s.add_argument("--api-key", dest="api_key", help="literal API key (prefer --api-key-env)")
-    s.add_argument("--api-key-env", dest="api_key_env",
-                   help="name of an env var holding the API key (keeps it out of config)")
-    s.add_argument("--off-machine", action="store_true", dest="off_machine",
-                   help="a server off this computer's network, knowingly: what is sent to it leaves the machine")
-    s.set_defaults(func=cmd_provider)
-    s = b.add_parser("remove", help="take one out")
-    s.add_argument("name")
-    s.set_defaults(func=cmd_provider)
+        add("-p", "--prompt", metavar="TASK",
+            help="do one task without asking, and print the answer. It edits files in a trusted folder, and runs no "
+                 "commands and uses no web unless --yolo. What is piped in goes with it (git diff | hearth -p review); "
+                 "-p - reads the task from the pipe. Exit: 0 done, 1 no answer, 2 wrong use, 130 stopped")
+        add("-q", "--quiet", action="store_true", help="with -p: only the answer")
+        add("--output-format", choices=("text", "json", "stream-json"),
+            help="with -p: text (default), one JSON result, or each event as a line of JSON")
+        add("--image", action="append", metavar="FILE", help="with -p: a picture to go with the task")
+        add("--resume", nargs="?", const="last", metavar="SESSION", help="go on with the last session in this folder, or this one")
+        add("--model", help="the model, or a role (default: coding)")
+        add("--effort", choices=("low", "high", "deep"),
+            help="how much it thinks: low (default), high, or deep (several tries; the project's tests choose)")
+        add("--mode", choices=MODES, help="default (asks), accept_edits, plan (changes nothing) or bypass (the same as --yolo)")
+        add("--yolo", action="store_true", help="never ask: changes, commands and the web")
+        add("--max-rounds", type=int, default=60, metavar="N", help="steps before it stops and asks (default: 60)")
 
-    # ── talking to it
-    s = sub.add_parser("chat", description="Chat in the terminal.")
-    s.add_argument("--model", help="role alias or model id (default: primary_chat)")
-    s.add_argument("--system", help="system prompt (default: hearth's own; \"none\" for none)")
-    s.add_argument("--no-think", action="store_true",
-                   help="start with deep-think off (fast lane); toggle in-chat with /think on|off")
-    s.add_argument("--show-thinking", action="store_true",
-                   help="show the model's full reasoning text (default: compact indicator)")
-    s.set_defaults(func=cmd_chat)
-    s = sub.add_parser("code", description="The coding agent, as plain `hearth`, for a folder: it reads, and asks "
-                                           "before it changes a file, runs a command or goes to the web.")
-    s.add_argument("path", nargs="?", default=".", help="the folder (default: this one)")
-    s.add_argument("-p", "--prompt", help="one task, without asking, and its answer: edits in a trusted "
-                                          "folder, no commands or web unless --yolo. What is piped in goes "
-                                          "with it (git diff | hearth -p review); -p - reads the task from the "
-                                          "pipe. Exit: 0 done, 1 no answer, 2 wrong use, 130 stopped")
-    s.add_argument("-q", "--quiet", action="store_true", help="with -p: only the final answer, no tool trace")
-    s.add_argument("--model", help="role alias or model id (default: coding)")
-    s.add_argument("--max-rounds", type=int, default=60,
-                   help="tool rounds before the agent stops and asks (default 60)")
-    s.add_argument("--yolo", action="store_true", help="do not ask before changes, commands and the web")
-    s.add_argument("--output-format", choices=("text", "json", "stream-json"),
-                   help="with -p: the answer as text (default), one JSON result, or every event as a JSON line")
-    s.add_argument("--image", action="append", metavar="FILE", help="with -p: a picture to show with the task")
-    s.add_argument("--mode", choices=MODES, help="default (ask), accept_edits, plan (read and plan only) or bypass (= --yolo)")
-    s.add_argument("--effort", choices=("low", "high", "deep"),
-                   help="thinking: low (default), high, or deep (several tries, the project's tests choose)")
-    s.add_argument("--resume", nargs="?", const="last", metavar="SESSION",
-                   help="go on with a session of the agent core (default: the last one in this folder)")
-    s.add_argument("--core", action="store_true",
-                   help="run the agent in the engine's agent core (the default; HEARTH_AGENT_CORE=0 runs it here)")
-    s.set_defaults(func=cmd_code)
-    s = sub.add_parser("comfyui-guard", description="Write hearth's Host guard for ComfyUI and print the flag "
-                                                     "to start a ComfyUI of your own with (hearth's own uses it).")
-    s.set_defaults(func=cmd_comfyui_guard)
-    s = sub.add_parser("search", description="Query the web through the engine's search chain.")
-    s.add_argument("query", help="search query, or a URL with --fetch")
-    s.add_argument("-n", "--count", type=int, default=0, help="number of results")
-    s.add_argument("--provider", choices=["auto", "brave", "searxng", "brave_html", "wikipedia"],
-                   help="force one provider instead of the configured chain")
-    s.add_argument("--fetch", action="store_true",
-                   help="treat the argument as a URL and print the page text")
-    s.set_defaults(func=cmd_search)
+    agent(p, shown=False)
+    p.set_defaults(func=cmd_code, path=".")
+    s = command(sub, "code", cmd_code, "The coding agent, in a folder",
+                "It reads, and asks before it changes a file, runs a command or uses the web.")
+    s.add_argument("path", nargs="?", default=".", metavar="FOLDER", help="default: this one")
+    agent(s, shown=True)
+    s = command(sub, "chat", cmd_chat, "Chat in the terminal")
+    s.add_argument("--model", help="the model, or a role (default: primary_chat)")
+    s.add_argument("--system", metavar="TEXT", help='instructions for it, in place of hearth\'s own ("none" for none)')
+    s.add_argument("--no-think", action="store_true", help="answer at once (/think on changes it)")
+    s.add_argument("--show-thinking", action="store_true", help="show what it thinks, in full")
     # (The window's arguments are its own: main() passes them on unread.)
     sub.add_parser("client", add_help=False).set_defaults(func=cmd_client, rest=[])
+    s = command(sub, "search", cmd_search, "Search the web, without a model", "It shows which search service answered.")
+    s.add_argument("query", help="what to look for; with --fetch, a page's address")
+    s.add_argument("-n", "--count", type=int, default=0, metavar="N", help="how many results")
+    s.add_argument("--provider", choices=["auto", "brave", "searxng", "brave_html", "wikipedia"], help="use only this one")
+    s.add_argument("--fetch", action="store_true", help="print the text of the page")
 
-    # ── hearth itself
-    s = sub.add_parser("update", description="Update hearth and its chat window, or go back.")
-    s.add_argument("--check", action="store_true", help="only say whether there is one")
-    s.add_argument("--yes", "-y", action="store_true", help="don't ask")
-    s.add_argument("--rollback", action="store_true", help="go back to the version before")
-    s.set_defaults(func=cmd_update)
-    s = sub.add_parser("uninstall", description="Remove hearth from this computer.")
-    s.add_argument("--yes", "-y", action="store_true", help="don't ask")
-    s.add_argument("--keep-models", action="store_true", help="keep downloaded models and voices")
+    # ── set it up
+    s = command(sub, "setup", cmd_setup, "Install the model that suits this computer, and natural voices")
+    yes(s)
+    s.add_argument("--no-voice", action="store_true", help="without the voices")
+    s.add_argument("--standard", action="store_true",
+                   help="a standard model, which declines some requests, rather than hearth's uncensored pick")
+
+    def listing(s) -> None:
+        s.add_argument("--all", action="store_true", help="also what the providers have")
+        s.add_argument("--json", action="store_true", help="for scripts")
+
+    g, m = group("model", cmd_model_list, "Models: what is here, what suits this computer, what is used")
+    listing(g)
+    listing(command(m, "list", cmd_model_list, "What is on this computer, and what it is used for"))
+    s = command(m, "suggest", cmd_model_suggest, "What suits this computer, best first")
+    s.add_argument("--json", action="store_true", help="for scripts; with what was found out about the computer")
+    s = command(m, "install", cmd_model_install, "Download a model, check it, and use it",
+                "It is used for the chat and the agent if it passes; otherwise what was in use stays.")
+    s.add_argument("model", metavar="MODEL|URL",
+                   help="a name from `hearth model suggest` or ollama.com, or the address of a repository with GGUF "
+                        "files, such as https://huggingface.co/OWNER/MODEL. The largest file that suits this computer "
+                        "is taken; for another, URL:Q5_K_M")
+    s.add_argument("--vision", action="store_true", help="from a URL: with its image reader, even if that leaves less room")
+    s.add_argument("--download-only", action="store_true", help="neither check it nor use it")
+    s.add_argument("--force", action="store_true", help="use it even if it fails a check, or is not the tested build")
+    s = command(m, "use", cmd_model_use, "Use a model that is here", "It is checked first; `install` gets one that is not here.")
+    s.add_argument("model", metavar="MODEL", help="its name, as `hearth model list` shows it")
+    s.add_argument("--for", dest="roles", action="append", choices=cfgmod.ROLE_NAMES, metavar="ROLE",
+                   help=f"only for this (may be repeated): {', '.join(cfgmod.ROLE_NAMES)}. Default: the chat and the agent")
+    s.add_argument("--provider", metavar="NAME", help="it is on this provider, not on this computer")
+    s.add_argument("--context", type=int, default=None, metavar="TOKENS", help="how much it reads at once (default: measured)")
+    s.add_argument("--force", action="store_true", help="even if it fails a check, or is not the tested build")
+    s = command(m, "update", cmd_model_update, "Get the newer build of a model",
+                "It is checked, and the one that was here comes back if it fails. Without a name: all that are here.")
+    s.add_argument("model", nargs="?", metavar="MODEL")
+    check(s)
+    yes(s)
+    s = command(m, "remove", cmd_model_remove, "Delete a model and all that belongs to it",
+                "Its files, what is left of a stopped download, and what was measured. Not while it is used.")
+    s.add_argument("model", metavar="MODEL", help="its name, or the address it was installed from")
+    command(m, "rollback", cmd_model_rollback, "Use the models that were used before the last change", "Again to undo it.")
+
+    _, v = group("voice", cmd_voice_list, "Voices for reading aloud")
+    command(v, "list", cmd_voice_list, "What is here")
+    s = command(v, "install", cmd_voice_install, "Get a voice")
+    s.add_argument("name", metavar="NAME", help=f"{_KOKORO} (the natural voices), or a Piper voice such as {_DEFAULT_VOICE}")
+    s = command(v, "remove", cmd_voice_remove, "Delete a voice")
+    s.add_argument("name", metavar="NAME")
+
+    _, b = group("provider", cmd_provider, "Other places models are: a server on your network that speaks OpenAI's API")
+    command(b, "list", cmd_provider, "Which there are")
+    s = command(b, "add", cmd_provider, "Add one", "`hearth restart` makes the engine use it.")
+    s.add_argument("name", metavar="NAME")
+    s.add_argument("url", metavar="URL", help="such as http://192.168.1.20:8000/v1")
+    s.add_argument("--type", default="openai", choices=["ollama", "openai", "llamacpp"], help="default: openai")
+    s.add_argument("--api-key-env", metavar="VARIABLE", help="the environment variable that holds its key")
+    s.add_argument("--off-machine", action="store_true",
+                   help="allow one outside your network: what is sent to it leaves this computer")
+    s = command(b, "remove", cmd_provider, "Take one out")
+    s.add_argument("name", metavar="NAME")
+
+    _, b = group("schedule", cmd_schedule, "Tasks for the agent at set times",
+                 "Nobody is there to ask, so what would be asked about is refused. The answers are kept in ~/.hearth/schedules.")
+    command(b, "list", cmd_schedule, "Which there are, and when they run next")
+    s = command(b, "add", cmd_schedule, "Add a task",
+                "Such as: hearth schedule add news --at 08:30 --days mon-fri -- \"What changed in this project?\"")
+    s.add_argument("name", metavar="NAME")
+    s.add_argument("--at", metavar="TIME", help="a time of day: 08:30")
+    s.add_argument("--days", help="with --at: mon-fri, or sat,sun (default: daily)")
+    s.add_argument("--every", metavar="TIME", help="30m, 6h or 1d; at least 15m")
+    s.add_argument("--dir", metavar="FOLDER", help="where it works (default: this folder)")
+    s.add_argument("--mode", choices=["plan", "edits"], default="plan",
+                   help="plan changes nothing (default); edits may change files, in a folder you trust")
+    s.add_argument("prompt", nargs="+", metavar="TASK", help="what to do, after --")
+    for name, what in (("remove", "Take one out"), ("run", "Run one now"), ("log", "Show its last answer"),
+                       ("on", "Turn one back on"), ("off", "Keep one, but don't run it")):
+        command(b, name, cmd_schedule, what).add_argument("name", metavar="NAME")
+
+    _, b = group("token", cmd_token, "Keys for the programs that use hearth's API, one each",
+                 "Not asked for until `hearth token require on`. hearth's own terminal and window have theirs.")
+    command(b, "list", cmd_token, "Which there are")
+    command(b, "add", cmd_token, "Make one for a program", "It is printed once, and kept in ~/.hearth/tokens/NAME."
+            ).add_argument("name", metavar="NAME")
+    command(b, "remove", cmd_token, "Take one back").add_argument("name", metavar="NAME")
+    command(b, "require", cmd_token, "Whether every request needs one").add_argument("state", choices=["on", "off"])
+
+    # ── run it
+    command(sub, "status", cmd_status, "What runs, and which model does what").add_argument(
+        "--json", action="store_true", help="for scripts")
+    for name, func, what in (("start", cmd_start, "Start hearth; it keeps running"),
+                             ("serve", cmd_serve, "Run hearth in the foreground (for a service)")):
+        s = command(sub, name, func, what)
+        s.add_argument("--bind", metavar="HOST:PORT", help="where it listens (default: from the settings)")
+        s.add_argument("--no-manage", action="store_true", help="leave Ollama alone: neither start nor stop it")
+        s.add_argument("--log-level", default="info", metavar="LEVEL", help="debug, info (default), warning or error")
+        if name == "serve":
+            s.add_argument("--unsafe-bind", action="store_true",
+                           help="let other computers in; the key they need is in HEARTH_API_KEY")
+        else:
+            s.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # how apps say it
+    command(sub, "stop", cmd_stop, "Stop hearth, and its Ollama")
+    command(sub, "restart", cmd_restart, "Stop hearth, and start it again")
+    s = command(sub, "logs", cmd_logs, "What hearth has logged")
+    s.add_argument("-f", "--follow", action="store_true", help="go on printing what is added")
+    s.add_argument("-n", "--lines", type=int, default=200, metavar="N", help="how many lines (default: 200)")
+    s = command(sub, "autostart", cmd_autostart, "Start hearth at login", "Without on or off: says whether it does.")
+    s.add_argument("state", nargs="?", choices=["on", "off"])
+    s.add_argument("--boot", action="store_true", help="with on: when the computer starts, before login (Linux)")
+    command(sub, "comfyui-guard", cmd_comfyui_guard, "Print the option that guards a ComfyUI of your own against web pages")
+
+    # ── keep it up to date
+    s = command(sub, "update", cmd_update, "Update hearth, or the Ollama it runs models with",
+                "What does not work is taken back by itself. For models: hearth model update.")
+    s.add_argument("what", nargs="?", choices=["hearth", "ollama"], default="hearth", help="default: hearth")
+    check(s)
+    s.add_argument("--rollback", action="store_true", help="go back: hearth to the version before, Ollama to the one hearth came with")
+    yes(s)
+    s = command(sub, "uninstall", cmd_uninstall, "Remove hearth from this computer")
+    s.add_argument("--keep-models", action="store_true", help="keep the models and voices")
     s.add_argument("--keep-settings", action="store_true", help="keep ~/.hearth")
-    s.set_defaults(func=cmd_uninstall)
+    yes(s)
     return p
 
 
+# Other words for the same, which people type.
+_WORDS = {("version",): ["--version"], ("upgrade",): ["update"], ("model", "purge"): ["model", "remove"],
+          ("models",): ["model"]}
+
+
 def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["help"]:
+        argv = [*argv[1:], "--help"]
+    for said, meant in _WORDS.items():
+        if tuple(argv[:len(said)]) == said:
+            argv[:len(said)] = meant
     if argv[:1] == ["client"]:
         return cmd_client(argparse.Namespace(rest=argv[1:]))
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        code = args.func(args)
+        if sys.stdout is not None:  # (hearthw has none)
+            sys.stdout.flush()
+        return code
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
+    except BrokenPipeError:  # `hearth model list | head`: who read has gone
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
 
 
 if __name__ == "__main__":
