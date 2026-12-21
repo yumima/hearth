@@ -744,7 +744,11 @@ def test_the_persons_own_model_is_not_replaced_by_one_of_its_name(prov, ollama, 
     ollama.models["mistral:latest"] = "e" * 64
     registry["library/mistral/manifests/latest"] = b"theirs"
     job = _do(prov, "update", "mistral")
-    assert job.stage == "failed" and "made on this computer" in job.message and ollama.pulled == []
+    assert job.stage == "failed" and "maybe your own" in job.message and ollama.pulled == []
+    provision._downloaded("e" * 64)  # hearth got it: an older one (some published ones name a parent, too)
+    assert provision.newer(prov.ollama().base_url, "mistral:latest", {"digest": "e" * 64}, GOOD_HW)[0]
+    provision._downloaded(theirs := hashlib.sha256(b"theirs").hexdigest())
+    assert not provision.newer(prov.ollama().base_url, "mistral:latest", {"digest": theirs}, GOOD_HW)[0]
 
 
 def test_an_update_that_was_cut_off_is_put_right(prov, ollama, registry, monkeypatch):
