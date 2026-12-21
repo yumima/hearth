@@ -210,7 +210,7 @@ async def submit_job(request: Request):
     body = await _object(request)
     try:
         job = _provisioner(request).submit(str(body.get("kind") or ""), str(body.get("what") or "").strip(),
-                                           body.get("anyway") is True)
+                                           body.get("anyway") is True, body.get("vision") is True)
     except Problem as e:
         return JSONResponse({"error": str(e)}, 400)
     return job.as_dict()
@@ -250,9 +250,9 @@ async def pull_model(request: Request):
 @router.delete("/models/{model_id:path}")
 def delete_model(model_id: str, request: Request):
     try:
-        _provisioner(request).remove(model_id)
+        size = _provisioner(request).remove(model_id)
     except Problem as e:
         return JSONResponse({"error": str(e)}, 409)
     except httpx.HTTPError as e:
         return JSONResponse({"error": f"Ollama did not answer: {e}"}, 502)
-    return {"deleted": model_id}
+    return {"deleted": model_id, "bytes": size}

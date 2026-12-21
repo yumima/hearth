@@ -289,7 +289,8 @@ def conf(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_CONFIG", str(tmp_path / "config.yaml"))
     monkeypatch.setattr(cli.httpx, "put", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("none runs")))
     jobs = []
-    monkeypatch.setattr(cli, "_run_job", lambda *a: jobs.append(a) or 0)
+    monkeypatch.setattr(cli, "_run_job", lambda *a, **k: jobs.append(a) or 0)
+    monkeypatch.setattr("hearth.provision.about", lambda *a: {})  # no Ollama is asked
     return type("C", (), {"jobs": jobs, "load": staticmethod(cli.cfgmod.load)})()
 
 

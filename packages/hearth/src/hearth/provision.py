@@ -12,6 +12,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
@@ -20,14 +22,17 @@ from typing import Callable
 
 import httpx
 
-from . import catalog, hardware, paths
+from . import catalog, hardware, paths, source
 from . import config as cfgmod
 from .model_check import SLOW_CPU, SLOW_GPU, Checker, Stopped
+from .source import Problem
 
 log = logging.getLogger("hearth.provision")
 
 CHAT_ROLES = ("primary_chat", "fast_chat", "coding")
 WHISPER_SIZE = "small"
+_WHOSE = "model.name"  # in a build's folder: which model's it is
+_LAYERS = "ollama.layers"  # … and what Ollama was getting of it
 _WHISPER = "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/"
 _WHISPER_FILES = {
     "config.json": "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
@@ -37,15 +42,11 @@ _WHISPER_FILES = {
 }
 
 
-class Problem(Exception):
-    """Said to the person as it is."""
-
-
 @dataclass
 class Job:
     id: int
     kind: str              # "model" | "kokoro" | "stt"
-    what: str              # the model's name; "" for the others
+    what: str              # the model's name, or its web address; "" for the others
     overrule: set = field(default_factory=set)  # what the person said to go on in spite of: "changed", "checks"
     reason: str = ""       # why it failed, if that is one of those
     stage: str = "waiting"  # waiting | download | check | assign | done | failed | stopped
@@ -53,10 +54,12 @@ class Job:
     done: int = 0          # bytes
     total: int = 0
     result: dict | None = None
+    vision: bool = False   # with its image reader, whether or not there is room for it
+    model: str = ""        # the name of the one an address turned out to be
     stop: threading.Event = field(default_factory=threading.Event)
 
     def as_dict(self) -> dict:
-        return {**{k: getattr(self, k) for k in ("id", "kind", "what", "stage", "message", "done", "total", "result")},
+        return {**{k: getattr(self, k) for k in ("id", "kind", "what", "stage", "message", "done", "total", "result", "model")},
                 "can_anyway": bool(self.reason)}
 
     @property
@@ -74,7 +77,7 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def fetch(url: str, dest: Path, digest: str, job: Job | None = None) -> None:
+def fetch(url: str, dest: Path, digest: str, job: Job | None = None, headers: dict | None = None) -> None:
     """Download to dest, whole and checked, or not at all; an interrupted one
     goes on where it was. Nothing is at `dest` until it is the file it should be."""
     if dest.is_file() and sha256(dest) == digest:
@@ -82,13 +85,13 @@ def fetch(url: str, dest: Path, digest: str, job: Job | None = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
-    headers = {"Range": f"bytes={have}-"} if have else {}
+    headers = {**(headers or {}), **({"Range": f"bytes={have}-"} if have else {})}
     with httpx.stream("GET", url, follow_redirects=True, headers=headers,
                       timeout=httpx.Timeout(60.0, connect=15.0)) as r:
         if r.status_code == 416:  # nothing after what we have: whole, or not this file
             pass
         elif r.status_code not in (200, 206):
-            raise Problem(f"{url.rsplit('/', 1)[-1]}: the download answered HTTP {r.status_code}")
+            raise Problem(f"{dest.name}: the download answered HTTP {r.status_code}")
         else:
             if r.status_code == 200:
                 have = 0
@@ -127,6 +130,7 @@ def same_model(a: str, b: str) -> bool:
 def pull(base_url: str, model: str, job: Job) -> None:
     """Ollama keeps what it has of an interrupted download and goes on from it."""
     layers: dict[str, tuple[int, int]] = {}
+    begun(model)
     finished = threading.Event()
     with httpx.Client(timeout=httpx.Timeout(None, connect=10.0)) as client, \
             client.stream("POST", f"{base_url}/api/pull", json={"model": model, "stream": True}) as r:
@@ -159,6 +163,8 @@ def pull(base_url: str, model: str, job: Job) -> None:
                 if o.get("error"):
                     raise Problem(str(o["error"]))
                 if o.get("digest") and o.get("total"):
+                    if o["digest"] not in layers:
+                        begun(model, o["digest"])
                     layers[o["digest"]] = (int(o.get("completed") or 0), int(o["total"]))
                     job.done = sum(d for d, _ in layers.values())
                     job.total = sum(t for _, t in layers.values())
@@ -170,11 +176,26 @@ def pull(base_url: str, model: str, job: Job) -> None:
             finished.set()
     if job.stop.is_set():
         raise Stopped
+    shutil.rmtree(build_dir(model), ignore_errors=True)
 
 
 def build_dir(model: str) -> Path:
     """Where a built model's files wait until Ollama has them."""
     return paths.data_dir() / "model-files" / model.replace("/", "_").replace(":", "_")
+
+
+def begun(model: str, layer: str = "") -> None:
+    """Written down until the model is whole, so that what is left of a stopped
+    download can be removed by its name; `layer`: one that Ollama is getting."""
+    where = build_dir(model)
+    try:
+        where.mkdir(parents=True, exist_ok=True)
+        (where / _WHOSE).write_text(model, encoding="utf-8")
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", layer):
+            with open(where / _LAYERS, "a", encoding="utf-8") as f:
+                f.write(layer.replace(":", "-") + "\n")
+    except OSError:
+        pass  # (no reason not to download it)
 
 
 def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
@@ -184,14 +205,24 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
     removed once Ollama has its own copy."""
     files = recipe["files"]
     job.done, job.total = 0, sum(f["size"] for f in files)
-    for f in files:
-        fetch(recipe["url"] + f["name"], where / f["name"], f["sha256"], job)
-        job.done = sum(g["size"] for g in files[:files.index(f) + 1])
-    job.message = f"Adding {model} to Ollama…"
+    begun(model)
+    where.mkdir(parents=True, exist_ok=True)
     with httpx.Client(timeout=httpx.Timeout(None, connect=10.0)) as client:
+        def blob(f: dict) -> str:
+            return f"{base_url}/api/blobs/sha256:{f['sha256']}"
+
         for f in files:
-            blob = f"{base_url}/api/blobs/sha256:{f['sha256']}"
-            if client.head(blob).status_code == 200:
+            if client.head(blob(f)).status_code != 200:  # (another model may have the same file)
+                url, headers = (recipe["url"] + f["name"], {}) if "url" in recipe else source.link(recipe["repo"], f)
+                of = where / (f["name"] + ".sha256")
+                if of.is_file() and of.read_text() != f["sha256"]:  # another file by now: not to be gone on with
+                    (where / (f["name"] + ".part")).unlink(missing_ok=True)
+                of.write_text(f["sha256"])
+                fetch(url, where / f["name"], f["sha256"], job, headers)
+            job.done = sum(g["size"] for g in files[:files.index(f) + 1])
+        job.message = f"Adding {model} to Ollama…"
+        for f in files:
+            if client.head(blob(f)).status_code == 200:
                 continue
 
             def chunks(path=where / f["name"]):
@@ -201,7 +232,7 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
                             raise Stopped
                         yield block
 
-            r = client.post(blob, content=chunks())
+            r = client.post(blob(f), content=chunks())
             if r.status_code >= 400:
                 raise Problem(f"Ollama would not take {f['name']}: {_error(r) or r.status_code}")
         body = {"model": model, "files": {f["name"]: f"sha256:{f['sha256']}" for f in files}, "stream": False,
@@ -209,8 +240,28 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
         r = client.post(f"{base_url}/api/create", json=body)
         if r.status_code >= 400:
             raise Problem(f"Ollama could not build {model}: {_error(r) or r.status_code}")
-    for f in files:
-        (where / f["name"]).unlink(missing_ok=True)
+    shutil.rmtree(where, ignore_errors=True)
+
+
+def partial() -> dict[str, Path]:
+    """Models whose download was begun and not finished: name → its folder."""
+    out = {}
+    for p in (paths.data_dir() / "model-files").glob(f"*/{_WHOSE}"):
+        try:
+            out[p.read_text(encoding="utf-8").strip()] = p.parent
+        except OSError:
+            pass
+    return out
+
+
+def about(base_url: str, model: str) -> dict:
+    """What Ollama knows of a model that is here; {} if nothing."""
+    try:
+        r = httpx.post(f"{base_url}/api/show", json={"model": model}, timeout=30.0)
+        d = r.json() if r.status_code == 200 else {}
+        return d if isinstance(d, dict) else {}
+    except (httpx.HTTPError, ValueError):
+        return {}
 
 
 def _error(r: httpx.Response) -> str:
@@ -296,16 +347,18 @@ class Provisioner:
         return {"plan": catalog.plan(self._probe(), [m["model"] for m in installed]), "installed": installed, "voices": self.voices(),
                 "roles": {n: {"model": r.model, "backend": r.backend, "context": r.context}
                           for n, r in self.cfg.roles.items()},
-                "jobs": jobs}
+                "partial": sorted(partial()), "jobs": jobs}
 
     # ── jobs ─────────────────────────────────────────────────────────────────
-    def submit(self, kind: str, what: str = "", anyway: bool = False) -> Job:
+    def submit(self, kind: str, what: str = "", anyway: bool = False, vision: bool = False) -> Job:
         if kind not in ("model", "kokoro", "stt"):
             raise Problem(f"unknown kind {kind!r}")
-        if kind == "model" and not (what and len(what) < 200 and all(c.isprintable() and not c.isspace() for c in what)):
+        if kind == "model" and not (what and len(what) < 500 and all(c.isprintable() and not c.isspace() for c in what)):
+            raise Problem("a model's name is needed")
+        if kind == "model" and (catalog.find(what) or not source.parse(what)) and len(what) >= 200:
             raise Problem("a model's name is needed")
         with self._lock:
-            before = next((j for j in reversed(self._jobs) if (j.kind, j.what) == (kind, what)), None)
+            before = next((j for j in reversed(self._jobs) if (j.kind, j.what, j.vision) == (kind, what, vision)), None)
             overrule: set = set()
             if anyway:  # in spite of what they were told, and of nothing else
                 overrule = {*before.overrule, before.reason} - {""} if before and (before.reason or before.overrule) \
@@ -313,7 +366,7 @@ class Provisioner:
             if before is not None and not before.finished:
                 before.overrule |= overrule
                 return before  # asked for twice is asked for once
-            job = Job(self._next, kind, what, overrule)
+            job = Job(self._next, kind, what, overrule, vision=vision)
             self._next += 1
             self._jobs.append(job)
             if self._thread is None or not self._thread.is_alive():
@@ -376,12 +429,22 @@ class Provisioner:
             raise Problem(f"Not enough free disk space: it needs {bytes_wanted / 1e9:.1f} GB and some to spare, "
                           f"and {free * (1 << 20) / 1e9:.1f} GB are free.")
 
-    def _get(self, base: str, model: str, job: Job, size: int) -> dict:
+    def _from_address(self, base: str, src: source.Source, job: Job) -> tuple[str, dict]:
+        """(name, recipe) of the model at a web address; no recipe if it is here."""
+        job.message = f"Looking at {src.url}…"
+        recipe = source.resolve(src, self._probe(), job.vision)
+        name = recipe["model"]
+        if catalog.find(name) or _named(_models(base), name):  # the catalog's are got as they were tested
+            return name, {}
+        return name, recipe
+
+    def _get(self, base: str, model: str, job: Job, size: int, recipe: dict | None = None) -> dict:
         """The model, downloaded if it is not here. One that is here is never
-        downloaded over: a role may be using it as it is."""
-        have = _named(_models(base), model)
+        downloaded over: a role may be using it as it is. (`recipe`: of a web
+        address, given only if it is to be built.)"""
+        have = None if recipe else _named(_models(base), model)
         if have is None:
-            recipe = catalog.build_of(model)
+            recipe = recipe or catalog.build_of(model)
             job.message = f"Downloading {model}…"
             if recipe:
                 where = self.build_dir(model)
@@ -412,40 +475,61 @@ class Provisioner:
             job.message = f"{embed['title']} is ready."
             return
         offer = next((o for o in catalog.offers(hw) if o.model == job.what), None)
-        info = self._get(base, job.what, job, offer.download if offer else 0)
+        model, recipe = job.what, {}
+        if offer is None and (src := source.parse(model)) and _named(_models(base), model) is None:
+            model, recipe = self._from_address(base, src, job)
+            offer = next((o for o in catalog.offers(hw) if o.model == model), None)
+        job.model = model
+        info = self._get(base, model, job, offer.download if offer else sum(f["size"] for f in recipe.get("files", [])), recipe)
         self._embedding(base, job)
 
         job.stage = "check"
         on_gpu = offer.fit != "cpu" and hw.best_gpu() is not None if offer else catalog.verdict(hw)[0] in ("recommended", "works")
-        split = bool(offer and offer.fit == "split")
-        bound = self.cfg.context_of_model(job.what)
-        context = (offer.context if offer and offer.context else 0) or bound or (16384 if on_gpu else 8192)
+        split, vision = bool(offer and offer.fit == "split"), bool(offer and offer.vision)
+        bound = self.cfg.context_of_model(model)
+        context = offer.context if offer and offer.context else 0
+        if offer is None:  # one hearth has no figures for: from its own description
+            known = about(base, model)
+            can = known.get("capabilities") or []
+            if can and "completion" not in can:
+                raise Problem(f"{model} is here, but it is not a model to chat with ({', '.join(can)}). It was not chosen for chat.")
+            vision = "vision" in can
+            m = source.shape(model, info.get("size") or 0, known.get("model_info") or {})
+            g = hw.best_gpu()
+            split = bool(on_gpu and g and m.experts_mib and not catalog.context_in(m, g.vram_mib) >= catalog.LEAST_CONTEXT
+                         and catalog.split_context(m, g, hw.ram_total_mib or 0))
+            context = bound or (source.room(m, hw) if known.get("model_info") else 0)
+        context = context or bound or (16384 if on_gpu else 8192)
 
         def say(text: str) -> None:
             job.message = text
 
-        checker = Checker(base, job.what, job.stop.is_set, say)
+        checker = Checker(base, model, job.stop.is_set, say)
         try:
             res = checker.run(context, on_gpu, split)
         finally:
             checker.close()
         job.result = res.as_dict()
         if res.error:
-            raise Problem(f"{job.what} could not be run here: {res.error}")
+            raise Problem(f"{model} could not be run here: {res.error}")
         _remember(info.get("digest", ""), job.result)
         if res.failed and "checks" not in job.overrule:
             job.reason = "checks"
-            raise Problem(f"{job.what} runs, but " + "; ".join(res.failed) + ". It was not chosen for chat.")
+            raise Problem(f"{model} runs, but " + "; ".join(res.failed) + ". It was not chosen for chat.")
 
         job.stage = "assign"
         cfgmod.remember_roles(self.cfg)  # `hearth model rollback` goes back to what was before
-        roles = [*CHAT_ROLES, *(["vision"] if offer and offer.vision else [])]
+        roles = [*CHAT_ROLES, *(["vision"] if vision else [])]
         for role in roles:
-            self.cfg.roles[role] = cfgmod.RoleBinding(model=job.what, backend=self.ollama().name, context=res.context)
+            self.cfg.roles[role] = cfgmod.RoleBinding(model=model, backend=self.ollama().name, context=res.context)
         cfgmod.save(self.cfg)
-        job.message = self._outcome(res, on_gpu, hw, job.what, split)
+        job.message = self._outcome(res, on_gpu, hw, model, split)
         if res.failed:
             job.message += " In use although " + "; ".join(res.failed) + "."
+        if model != job.what:
+            job.message += f" It is called {model}."
+        if recipe.get("note"):
+            job.message += " " + recipe["note"]
 
     def _outcome(self, res, on_gpu: bool, hw: hardware.Hardware, model: str, split: bool = False) -> str:
         text = f"Ready: {res.tokens_per_second:.0f} tokens a second, {res.context} tokens of context."
@@ -473,13 +557,44 @@ class Provisioner:
             self.cfg.roles["embedding"] = cfgmod.RoleBinding(model=e["model"], backend=self.ollama().name)
             cfgmod.save(self.cfg)
 
-    def remove(self, model: str) -> None:
+    def remove(self, model: str) -> int:
+        """All of it: out of memory, its files, what is left of a download that
+        was stopped, what was measured. Returns the bytes it took. (A file that
+        another model has too stays, for that one.)"""
         roles = self.roles_of(model)
         if roles:
-            raise Problem(f"{model} is used for {', '.join(roles)}. Choose another model for it first.")
+            raise Problem(f"{model} is used for {', '.join(roles)}. Choose another model for it first: hearth model use OTHER"
+                          + ("" if set(roles) & set(CHAT_ROLES) else "".join(f" --for {r}" for r in roles)))
         with self._lock:
-            if any(not j.finished and same_model(j.what, model) for j in self._jobs):
-                raise Problem(f"{model} is being installed.")
+            for j in self._jobs:
+                # (one from an address has no name until it was looked at)
+                if not j.finished and j.kind == "model" and (same_model(j.model or j.what, model) or (
+                        not j.model and (src := source.parse(j.what)) and source.matching(src, [model]))):
+                    raise Problem(f"{model} is being installed.")
+        left = next((d for n, d in partial().items() if same_model(n, model)), None)
+        if left is None and catalog.build_of(model) and self.build_dir(model).is_dir():
+            left = self.build_dir(model)  # (begun by a hearth that did not write down whose it is)
+        files = [p for p in left.iterdir() if p.is_file()] if left else []
+        for layer in {ln for p in files if p.name == _LAYERS for ln in p.read_text(encoding="utf-8").split()}:
+            files += (self.models_dir() / "blobs").glob(f"{layer}-partial*")  # (a whole one may be another model's, too)
+        rest = sum(p.stat().st_size for p in files)
+        have = _named(_models(self.ollama().base_url), model)
+        if have is not None:
+            self._delete(model)
+            _forget(have.get("digest", ""))
+        elif left is None:
+            raise Problem(f"{model} is not installed")
+        if left:
+            for p in files:
+                p.unlink(missing_ok=True)
+            shutil.rmtree(left)
+        return rest + int((have or {}).get("size") or 0)
+
+    def _delete(self, model: str) -> None:
+        try:  # a file that is loaded keeps its place on the disk
+            httpx.post(f"{self.ollama().base_url}/api/generate", json={"model": model, "keep_alive": 0}, timeout=30.0)
+        except httpx.HTTPError:
+            pass
         r = httpx.request("DELETE", f"{self.ollama().base_url}/api/delete", json={"model": model}, timeout=60.0)
         if r.status_code == 404:
             raise Problem(f"{model} is not installed")
@@ -542,13 +657,21 @@ def _measured() -> dict:
 
 
 def _remember(digest: str, result: dict) -> None:
-    if not digest:
-        return
+    if digest:
+        _write_measured({**_measured(), digest: result})
+
+
+def _forget(digest: str) -> None:
+    if digest in (kept := _measured()):
+        _write_measured({k: v for k, v in kept.items() if k != digest})
+
+
+def _write_measured(data: dict) -> None:
     p = _measured_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({**_measured(), digest: result}, indent=1))
+        tmp.write_text(json.dumps(data, indent=1))
         tmp.replace(p)
     except OSError:
         pass

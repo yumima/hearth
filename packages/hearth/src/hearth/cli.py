@@ -346,7 +346,10 @@ def cmd_model_list(args: argparse.Namespace) -> int:
 
 def _pull_model(ollama_base_url: str, model: str) -> int:
     """Stream an Ollama pull with a progress line. Returns 0 on success."""
+    from .provision import begun, build_dir
+
     print(f"pulling {model} ...")
+    seen = set()
     last = ""
     try:
         with httpx.stream(
@@ -360,6 +363,9 @@ def _pull_model(ollama_base_url: str, model: str) -> int:
                     obj = json.loads(line)
                 except ValueError:
                     continue
+                if (layer := obj.get("digest")) and layer not in seen:
+                    seen.add(layer)
+                    begun(model, layer)
                 status = obj.get("status", "")
                 total, completed = obj.get("total"), obj.get("completed")
                 if total and completed:
@@ -383,6 +389,7 @@ def _pull_model(ollama_base_url: str, model: str) -> int:
     except httpx.HTTPError as e:
         print(f"\npull failed: {e}", file=sys.stderr)
         return 1
+    shutil.rmtree(build_dir(model), ignore_errors=True)
     print("\ndone")
     return 0
 
@@ -599,9 +606,9 @@ class _Jobs:
                 raise RuntimeError("Ollama is not available: " + (ollama_supervisor.last_lines(3) or "no program found"))
             self.own = Provisioner(cfg)
 
-    def _ask(self, method: str, path: str, **kw) -> dict:
+    def _ask(self, method: str, path: str, timeout: float = 30.0, **kw) -> dict:
         try:
-            r = httpx.request(method, self.base + path, timeout=30.0, **kw)
+            r = httpx.request(method, self.base + path, timeout=timeout, **kw)
             data = r.json() if r.content else {}
         except (httpx.HTTPError, ValueError) as e:
             raise RuntimeError(f"hearth stopped answering ({e or type(e).__name__}). Start it, and run this again to go on.") from e
@@ -612,15 +619,15 @@ class _Jobs:
     def state(self) -> dict:
         return self.own.state() if self.own else self._ask("GET", "/admin/setup")
 
-    def remove(self, model: str) -> None:
+    def remove(self, model: str) -> int:
+        """The bytes it took."""
         if self.own:
-            self.own.remove(model)
-        else:
-            self._ask("DELETE", f"/admin/models/{model}")
+            return self.own.remove(model)
+        return int(self._ask("DELETE", f"/admin/models/{model}", timeout=120.0).get("bytes") or 0)
 
-    def run(self, kind: str, what: str = "", anyway: bool = False) -> dict:
+    def run(self, kind: str, what: str = "", anyway: bool = False, vision: bool = False) -> dict:
         """Submit, show its progress, return it finished. Ctrl-C stops it."""
-        body = {"kind": kind, "what": what, "anyway": anyway}
+        body = {"kind": kind, "what": what, "anyway": anyway, **({"vision": True} if vision else {})}
         job = self.own.submit(**body).as_dict() if self.own else self._ask("POST", "/admin/jobs", json=body)
         shown = ""
         width = max(40, shutil.get_terminal_size((80, 24)).columns - 1)
@@ -659,19 +666,19 @@ def _jobs() -> _Jobs | None:
         return None
 
 
-def _run_job(kind: str, what: str = "", anyway: bool = False) -> int:
+def _run_job(kind: str, what: str = "", anyway: bool = False, vision: bool = False) -> int:
     from .provision import Problem
 
     jobs = _jobs()
     if jobs is None:
         return 1
     try:
-        job = jobs.run(kind, what, anyway)
+        job = jobs.run(kind, what, anyway, vision)
     except (RuntimeError, Problem) as e:
         print(f"\n{e}", file=sys.stderr)
         return 1
     if job.get("can_anyway"):
-        print(f"to use it all the same:  hearth model install {what} --anyway", file=sys.stderr)
+        print(f"to use it all the same:  hearth model use {job.get('model') or what} --anyway", file=sys.stderr)
     return 0 if job["stage"] == "done" else 1
 
 
@@ -687,20 +694,69 @@ def cmd_model_suggest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _from_address(text: str, names: list[str]) -> str:
+    """The model here that came from a web address; what is no address as it is.
+    Raises source.Problem if there is none, or more than one."""
+    from . import source
+    from .provision import same_model
+
+    if any(same_model(text, n) for n in names) or catalog.find(text) or not (src := source.parse(text)):
+        return text
+    found = sorted(set(source.matching(src, names)))
+    if len(found) == 1:
+        return found[0]
+    raise source.Problem(f"which one? {', '.join(found)}" if found else f"no model from {text} is here (`hearth model list`)")
+
+
+def _names_here(ollama_base_url: str) -> list[str]:
+    return [m["name"] for m in httpx.get(f"{ollama_base_url}/api/tags", timeout=5.0).json()["models"]]
+
+
 def cmd_model_install(args: argparse.Namespace) -> int:
     if not args.download_only:
-        return _run_job("model", args.model, args.anyway)
+        return _run_job("model", args.model, args.anyway, vision=args.vision)
+    from . import source
+
+    try:
+        src = None if catalog.find(args.model) else source.parse(args.model)
+    except source.Problem as e:
+        print(e, file=sys.stderr)
+        return 1
     ollama = _ensure_ollama(cfgmod.load())
     if ollama is None:
         print("Ollama is not available", file=sys.stderr)
         return 1
     if catalog.build_of(args.model):  # no registry has it: built here from its published files
-        return _build_model(ollama.base_url, args.model)
+        return _build_model(ollama.base_url, args.model, catalog.build_of(args.model))
+    if src:
+        try:
+            print(f"looking at {src.url} ...")
+            recipe = source.resolve(src, hardware.probe(), args.vision)
+        except (source.Problem, httpx.HTTPError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        if recipe["note"]:
+            print(recipe["note"])
+        try:
+            here = _names_here(ollama.base_url)
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            print(f"Ollama did not answer: {e}", file=sys.stderr)
+            return 1
+        if recipe["model"] in here:
+            print("it is here already")
+            rc = 0
+        elif catalog.find(recipe["model"]):  # got as it was tested
+            rc = _pull_model(ollama.base_url, recipe["model"])
+        else:
+            rc = _build_model(ollama.base_url, recipe["model"], recipe)
+        if rc == 0:
+            print(f"to use it:  hearth model use {recipe['model']}")
+        return rc
     return _pull_model(ollama.base_url, args.model)
 
 
-def _build_model(ollama_base_url: str, model: str) -> int:
-    """A catalog model with a build recipe, downloaded, checked and handed to
+def _build_model(ollama_base_url: str, model: str, recipe: dict) -> int:
+    """A model with a build recipe (the catalog's, or a web address's), downloaded, checked and handed to
     Ollama, with a progress line. Returns 0 on success."""
     import threading
 
@@ -712,7 +768,7 @@ def _build_model(ollama_base_url: str, model: str) -> int:
 
     def work() -> None:
         try:
-            provision.build(ollama_base_url, model, catalog.build_of(model), where, job)
+            provision.build(ollama_base_url, model, recipe, where, job)
         except Exception as e:  # shown below, whatever it was
             failed.append(str(e) or type(e).__name__)
 
@@ -746,11 +802,15 @@ def cmd_model_remove(args: argparse.Namespace) -> int:
     if jobs is None:
         return 1
     try:
-        jobs.remove(args.model)
+        model = args.model
+        if "/" in model:  # perhaps the address it came from
+            state = jobs.state()
+            model = _from_address(model, [m["model"] for m in state["installed"]] + state.get("partial", []))
+        size = jobs.remove(model)
     except (RuntimeError, Problem, httpx.HTTPError) as e:
         print(e, file=sys.stderr)
         return 1
-    print(f"removed {args.model}: its files are deleted")
+    print(f"removed {model}: its files are deleted" + (f" ({size / 1e9:.1f} GB)" if size else ""))
     return 0
 
 
@@ -801,10 +861,24 @@ def cmd_model_use(args: argparse.Namespace) -> int:
     if args.context is not None and args.context < 0:
         print("--context must be >= 0", file=sys.stderr)
         return 2
-    if not args.roles and provider == ollama and args.context is None:
-        return _run_job("model", args.model, args.anyway)
+    model, measured = args.model, not args.roles and args.context is None
+    if provider == ollama and "/" in model:
+        from . import source
+
+        try:
+            src = None if catalog.find(model) else source.parse(model)
+            if src and (up := _ensure_ollama(cfg)) is None:
+                raise source.Problem("Ollama is not available")
+            names = _names_here(up.base_url) if src else []
+            if src and (source.matching(src, names) or not measured):  # (one that is not here is installed)
+                model = _from_address(model, names)
+        except (source.Problem, httpx.HTTPError, ValueError, KeyError) as e:
+            print(e, file=sys.stderr)
+            return 1
+    if measured and provider == ollama:
+        return _run_job("model", model, args.anyway)
     cfgmod.remember_roles(cfg)  # once, before all the roles change: rollback undoes the whole of it
-    return max(_bind(cfg, role, args.model, provider, args.context) for role in (args.roles or CHAT_ROLES))
+    return max(_bind(cfg, role, model, provider, args.context) for role in (args.roles or CHAT_ROLES))
 
 
 def _bind(cfg: cfgmod.Config, role: str, model: str, backend: str, ctx_arg: int | None) -> int:
@@ -1721,6 +1795,13 @@ def cmd_model_rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _has_experts(base_url: str, model: str) -> bool:
+    """One the catalog does not know (installed from an address): what Ollama says of it."""
+    from . import provision
+
+    return any(k.endswith(".expert_count") and v for k, v in (provision.about(base_url, model).get("model_info") or {}).items())
+
+
 def _placement_warnings(cfg, probe=None, gpu_mode=None) -> list[str]:
     """Models Ollama has loaded that are not (wholly) in GPU memory. Ollama falls
     back to the CPU without saying so — when the GPU is off or its driver gone —
@@ -1739,7 +1820,8 @@ def _placement_warnings(cfg, probe=None, gpu_mode=None) -> list[str]:
                 continue
             # A mixture of experts keeps the experts the GPU has no room for in
             # system memory by design; only one wholly off the GPU is a fault.
-            if vram > 0 and catalog.splits((m.get("name") or m.get("model") or "").removesuffix(":latest")):
+            name = m.get("name") or m.get("model") or ""
+            if vram > 0 and (catalog.splits(name.removesuffix(":latest")) or _has_experts(b.base_url, name)):
                 continue
             where = ("on the CPU only" if vram <= 0
                      else f"partly on the CPU ({vram * 100 // size}% in GPU memory)")
@@ -2515,7 +2597,7 @@ AI on your own computer.
   hearth client               the chat window; `client install` puts it in the app menu
 
   hearth setup                the model that suits this computer, and natural voices
-  hearth model …              list · suggest · install · use · rollback · remove
+  hearth model …              list · suggest · install · use · rollback · remove · purge
   hearth voice …              list · install · remove
   hearth provider …           list · add · remove: other servers on your network
   hearth token …              list · add · remove · require: each program's own key to the API
@@ -2587,8 +2669,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = m.add_parser("suggest", help="which models suit this computer, best first")
     s.add_argument("--json", action="store_true", help="with what was found out about the computer")
     s.set_defaults(func=cmd_model_suggest)
-    s = m.add_parser("install", aliases=["add"], help="download a model, check that it works here, and use it")
-    s.add_argument("model")
+    s = m.add_parser("install", aliases=["add"], help="download a model, check that it works here, and use it",
+                     description="Download a model, check that it works here, and use it for the chat and the agent. What "
+                                 "was in use stays in use if that fails.")
+    s.add_argument("model", metavar="MODEL|URL",
+                   help="a name (`hearth model suggest`, or any of ollama.com's), or the address of a repository with GGUF "
+                        "files: https://huggingface.co/OWNER/MODEL, or a git one that keeps them in Git LFS. The largest "
+                        "file that suits this computer is taken; another: URL:Q5_K_M, or the file's own address")
+    s.add_argument("--vision", action="store_true", help="from a URL: with its image reader, even if it leaves less room")
     s.add_argument("--anyway", action="store_true", help="use it although it changed, or failed a check")
     s.add_argument("--download-only", action="store_true", help="neither check nor use it")
     s.set_defaults(func=cmd_model_install)
@@ -2602,8 +2690,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--context", type=int, default=None, help="how many tokens it gets (default: measured)")
     s.add_argument("--anyway", action="store_true", help="although it changed, or failed a check")
     s.set_defaults(func=cmd_model_use)
-    s = m.add_parser("remove", help="delete a model's files (not while it is used)")
-    s.add_argument("model")
+    s = m.add_parser("remove", aliases=["purge"], help="delete a model completely (not while it is used)",
+                     description="Delete a model completely: its files, what is left of a download that was stopped, and "
+                                 "what was measured. Not while a role uses it.")
+    s.add_argument("model", metavar="MODEL|URL", help="its name (`hearth model list`), or the address it was installed from")
     s.set_defaults(func=cmd_model_remove)
     s = sub.add_parser("setup", description="Install the model that suits this computer, and natural voices.")
     s.add_argument("--yes", "-y", action="store_true", help="don't ask")
