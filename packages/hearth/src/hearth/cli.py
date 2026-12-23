@@ -34,7 +34,7 @@ from . import config as cfgmod
 from . import catalog, hardware, ollama_supervisor, paths, procs, tokens, toolloop
 from .background import gateway_identity as _gateway_identity
 from . import mdterm
-from . import slash
+from . import commands, slash
 from . import term
 from .term import ask
 from .code_agent import MODES
@@ -1113,32 +1113,85 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
-_CODE_HELP = """\
-{dim}commands:
-  /add <file>     pin a file into the conversation context
-  /model [name]   show/switch the model or role (default: coding)
-  /auto           toggle auto-approve for edits, commands and the web (off by default)
-  /mode [m]       default · accept_edits · plan · bypass (no name: the next, bypass left out)
-  /plan           plan mode: read and plan only, then approve the plan
-  /rules          the deny / ask / allow rules in force (~/.hearth/agent/rules.json)
-  /chat           talk without files (/code comes back here)
-  /clear          forget the conversation (keep the project context)
-  /image <file>   show a picture with your next request
-  /undo           put the files and the conversation back as they were before the last request
-  /compact [reset] [focus]  summarise the conversation to make room (reset: the summary alone)
-  /verify [cmd|off|auto]    the tests run after the agent's changes (found from the project's files)
-  /sandbox [on|off]         where the agent's commands run: confined (no network, writes in the project)
-  /effort [low|high|deep [n]]  thinking: low (default), high, or deep: n tries (2-4), the tests choose
-  /hooks                    the hooks set (~/.hearth/agent/hooks.json; a project's, once approved)
-  /paste          a picture from the clipboard, with your next request
-  /context        how full the context is, and with what   /stats  tokens, time, tool calls
-  /init           write (or bring up to date) the project's AGENTS.md
-  /memory [edit|clear]  the agent's notes for this project, kept between sessions
-  @path  !cmd     a file/folder/picture in the request · run a shell line (Esc stops a task)
-  /help  /exit    (Ctrl-C ends the task, not the session)
-just type a request — the agent greps, reads, edits, runs shell and searches
-the web to do it. non-interactive:  hearth -p "fix the failing test"
-go on with the last session here:  hearth --resume{reset}"""
+REVIEW_PROMPT = """Review the changes in this folder that are not yet committed: `git status`, `git diff HEAD`, and the untracked files. {focus}
+
+Report, the most serious first:
+- bugs and wrong behaviour, each with file:line and the case that goes wrong
+- risks: security, lost data, races, what breaks for whoever calls this
+- what is missing: a test for the new behaviour, an error not handled
+
+Don't retell what the change does, don't list matters of style, and don't change any file. If nothing is wrong, say so in one line."""
+
+_MODE_SAYS = {"default": "asks before it edits, runs a command or goes to the web",
+              "accept_edits": "edits without asking; still asks for commands and the web",
+              "plan": "reads and plans only; you approve the plan",
+              "bypass": "asks nothing: edits, commands and the web"}
+_MODE_FOOT = {"accept_edits": "⏵⏵ accept edits on (shift+tab to cycle)", "plan": "⏸ plan mode on (shift+tab to cycle)",
+              "bypass": "⏵⏵ bypass on: nothing is asked (shift+tab to cycle)"}
+_FOOT = "/ for commands · @ for files · ! for shell"
+
+
+def _custom(root: str | Path | None = None) -> dict[str, dict]:
+    """Your own /commands; a project's only where you trust the folder (4.21)."""
+    root = Path(root) if root is not None else Path.cwd()
+    return slash.load(root if _trusted(root) is None else None)
+
+
+def _model_items(base: str) -> list[tuple[str, str, str]]:
+    """What /model lists: the roles (and the model each stands for), then the models."""
+    concrete, roles = _chat_models(base)
+    try:
+        stands = httpx.get(f"{base}/admin/roles", timeout=5.0, headers=tokens.own_header()).json().get("roles", {})
+    except (httpx.HTTPError, ValueError):
+        stands = {}
+    emb = re.compile("embed", re.I)  # (an embedding model can't chat)
+    out = [(r, r, f"role → {(stands.get(r) or {}).get('model') or '?'}") for r in roles if not emb.search(r)]
+    return out + [(m, m, "") for m in concrete if not emb.search(m)]
+
+
+def _choose_model(base: str, current: str, arg: str) -> str | None:
+    """The model /model switches to: the one named, or one picked from the list.
+    None: left as it is (and said why, if it is because there is no list)."""
+    if arg:
+        return _named_here(base, arg)
+    items = _model_items(base)
+    if not items:
+        print(f"\033[2m(could not list models at {base}: is the engine running?)\033[0m")
+        return None
+    return term.pick("Select model", items, current, "For this session. /model <name> switches without the list.")
+
+
+def _export_md(messages: list[dict]) -> tuple[str, int]:
+    """A conversation as Markdown: what was said, by whom (tool steps left out)."""
+    kept = [h for h in messages if h.get("role") in ("system", "user", "assistant") and h.get("content")]
+    return "\n".join(f"### {h['role']}\n\n" + (h["content"] if isinstance(h["content"], str) else " ".join(
+        p.get("text", "[image]") for p in h["content"] if isinstance(p, dict))) + "\n" for h in kept), len(kept)
+
+
+def _to_clipboard(text: str) -> bool:
+    """`text` on the clipboard: by the desktop's own tool, else by the terminal (OSC 52)."""
+    import base64
+    for argv in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["pbcopy"], ["clip.exe"]):
+        if shutil.which(argv[0]):
+            try:
+                if subprocess.run(argv, input=text.encode(), timeout=5, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode == 0:
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                continue
+    if sys.stdout.isatty() and len(text) < 75_000:
+        sys.stdout.write(f"\033]52;c;{base64.b64encode(text.encode()).decode()}\a")
+        sys.stdout.flush()
+        return True
+    return False
+
+
+def _last_answer(messages: list[dict]) -> str:
+    for h in reversed(messages):
+        if h.get("role") == "assistant" and isinstance(h.get("content"), str) and h["content"].strip():
+            return h["content"]
+    return ""
+
 
 _SWITCH = -1  # from one interactive mode to the other
 
@@ -1147,8 +1200,7 @@ def _modes(mode: str, args: argparse.Namespace) -> int:
     """The terminal's two modes: the coding agent (plain `hearth`), and the chat.
     Each keeps its conversation while the other is used."""
     # (4.19) history across sessions, Tab completion, bracketed paste
-    term.setup(re.findall(r"^\s+(/[a-z]+)", _CHAT_HELP + "\n" + _CODE_HELP, re.M) + ["/paste", "/thinking"]
-               + [f"/{n}" for n in slash.load(os.getcwd() if _trusted(Path.cwd()) is None else None)])  # (4.21: yours too)
+    term.setup(commands.names() + [f"/{n}" for n in _custom()])  # (4.21: yours too)
     args.models = {mode: args.model}  # the one asked for is for the mode it was started in
     other = {"chat": "code", "code": "chat"}
     came_from = None
@@ -1375,9 +1427,20 @@ def _code_mode(args: argparse.Namespace) -> int:
             agent.set_effort(args.effort)
 
     pending_images: list[str] = []
+    last_answer = ""
     bold, dim, reset = "\033[1m", "\033[2m", "\033[0m"
     print(f"{dim}hearth — {agent.root} · model {agent.model}"
           f"{' · AUTO-APPROVE' if agent.auto else ''} · /help · /exit{reset}")
+
+    def next_mode() -> str:  # (Shift+Tab, and /mode with nobody to pick: the next one round; bypass only by name)
+        cycle = [m for m in MODES if m != "bypass"]
+        args.agent.mode = cycle[(cycle.index(args.agent.mode) + 1) % len(cycle)] if args.agent.mode in cycle else "default"
+        return _MODE_FOOT.get(args.agent.mode, "default mode: asks first (shift+tab to cycle)")
+
+    # (4.23) what the editor shows for this session: its commands, its mode, Shift+Tab
+    term.ui.commands = commands.menu("code", _custom(agent.root))
+    term.ui.shift_tab = next_mode
+    term.ui.footer = lambda: _MODE_FOOT.get(getattr(args.agent, "mode", ""), _FOOT + " · shift+tab: mode")
     while True:
         try:
             user = term.ask_turn(f"\n{bold}hearth>{reset} ").strip()
@@ -1386,6 +1449,10 @@ def _code_mode(args: argparse.Namespace) -> int:
             break
         if not user:
             continue
+        mine = None  # (a command of the person's own that had its name before a built-in of 4.23 did)
+        if commands.gives_way(user, "code", (customs := _custom(agent.root))):
+            mine, user = slash.expand(user, customs), "\0"
+        user = commands.canonical(user, "code")  # (Claude Code's names, and the ones from before)
         if user.startswith("!") and len(user) > 1:  # (4.19) a shell line, the person's own; the deny rules still hold
             cmd = user[1:].strip()
             rules = getattr(agent, "rules", None)  # (in the agent core: its rules are read here too)
@@ -1446,13 +1513,88 @@ def _code_mode(args: argparse.Namespace) -> int:
         if user == "/chat":
             args.models["code"] = agent.model
             return _SWITCH
-        if user in ("/exit", "/quit"):
+        if user == "/exit":
             break
-        if user in ("/help", "/?"):
-            print(_CODE_HELP.format(dim=dim, reset=reset))
-            if (mine := slash.help_lines(slash.load(agent.root if _trusted(Path(agent.root)) is None else None))):
+        if user == "/help":
+            print(dim + commands.help_text("code") + reset)
+            if (mine := slash.help_lines(_custom(agent.root))):
                 print(f"{dim}your commands (.hearth/commands, ~/.hearth/commands):\n" + "\n".join(mine) + reset)
             continue
+        if user == "/status":
+            from . import sandbox
+            from . import termstatus as ts
+            up = _gateway_identity(cfgmod.load()) is not None
+            branch = ts.git_branch(agent.root)
+            print(f"{dim}hearth {__version__} · engine {base} ({'up' if up else 'down'})\n"
+                  f"folder: {agent.root}{f' · ⎇ {branch}' if branch else ''}\n"
+                  f"model: {agent.model} · mode: {agent.mode} · effort: {getattr(agent, 'effort', 'low')}"
+                  f"{f' · session {agent.id}' if hasattr(agent, 'id') else ''}\n"
+                  f"sandbox: {sandbox.describe()}{reset}")
+            continue
+        if user == "/copy":
+            text = last_answer or _last_answer(getattr(agent, "messages", []))
+            print(f"{dim}({'copied the last answer' if text and _to_clipboard(text) else 'nothing copied: no answer yet, or no clipboard here'}){reset}")
+            continue
+        if user == "/export" or user.startswith("/export "):
+            path = os.path.expanduser(user[len("/export"):].strip() or "hearth-session.md")
+            try:
+                msgs = agent.messages[1:] if hasattr(agent, "messages") else agent._call("GET", f"/sessions/{agent.id}")["transcript"]
+                body, n = _export_md(msgs)
+                Path(path).write_text(body, encoding="utf-8")
+                print(f"{dim}(saved {n} messages → {path}){reset}")
+            except (OSError, httpx.HTTPError, KeyError, ValueError) as e:
+                print(f"{dim}(not saved: {e}){reset}")
+            continue
+        if user == "/diff":
+            try:
+                got = subprocess.run(["git", "-c", "color.ui=always", "--no-pager", "status", "--short"], cwd=agent.root,
+                                     capture_output=True, text=True, timeout=20)
+                if got.returncode != 0:
+                    print(f"{dim}({(got.stderr or 'not a git repository').strip().splitlines()[-1]}){reset}")
+                    continue
+                diff = subprocess.run(["git", "-c", "color.ui=always", "--no-pager", "diff", "HEAD"], cwd=agent.root,
+                                      capture_output=True, text=True, timeout=30).stdout
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"{dim}(git: {e}){reset}")
+                continue
+            lines = diff.splitlines()
+            print(got.stdout.rstrip() or f"{dim}(nothing changed since the last commit){reset}")
+            if lines:
+                print("\n".join(lines[:400]) + (f"\n{dim}… {len(lines) - 400} more lines: git diff HEAD{reset}" if len(lines) > 400 else ""))
+            continue
+        if user == "/skills":
+            from . import skills
+            got = skills.load(agent.root, project=_trusted(Path(agent.root)) is None)
+            print(dim + ("\n".join(f"  {n}: {v['description']}" for n, v in sorted(got.items()))
+                         or "(no skills: a folder with a SKILL.md in ~/.hearth/skills, or the project's .hearth/skills)") + reset)
+            continue
+        if user == "/resume" or user.startswith("/resume "):
+            if CodeAgent.__name__ != "RemoteAgent":
+                print(f"{dim}(/resume needs the agent core: unset HEARTH_AGENT_CORE=0){reset}")
+                continue
+            sid = user[len("/resume"):].strip()
+            try:
+                if not sid:
+                    here = [x for x in agent._call("GET", "/sessions")["sessions"]
+                            if x.get("root") == str(agent.root) and x["id"] != agent.id and x.get("messages")]
+                    if not here:
+                        print(f"{dim}(no earlier session in {agent.root}){reset}")
+                        continue
+                    sid = term.pick("Resume a session", [(x["id"], x.get("title") or x["id"], time.strftime(
+                        "%b %d %H:%M", time.localtime(x["updated"])) + f" · {x['messages']} messages") for x in here],
+                        subtitle=f"Earlier sessions in {agent.root}, the newest first.")
+                    if not sid:
+                        continue
+                agent = args.agent = CodeAgent(str(root), base, model, session=sid)
+                last_answer = ""
+                print(f"{dim}(going on with: {agent.title or sid}){reset}")
+            except (httpx.HTTPError, KeyError, ValueError) as e:
+                print(f"{dim}(not resumed: {e}){reset}")
+            continue
+        if user == "/review" or user.startswith("/review "):
+            focus = user[len("/review"):].strip()
+            user = REVIEW_PROMPT.format(focus=f"Look especially at: {focus}." if focus else "").strip()
+            print(f"{dim}(reviewing what is not committed){reset}")
         if user == "/image" or user.startswith("/image "):
             arg = user[len("/image"):].strip()
             try:
@@ -1466,6 +1608,12 @@ def _code_mode(args: argparse.Namespace) -> int:
             continue
         if user == "/effort" or user.startswith("/effort "):
             words = user[len("/effort"):].split()
+            if not words and term.interactive():
+                got = term.pick("Effort", [("low", "low", "little thinking: the fastest (the default)"),
+                                           ("high", "high", "more thinking before each step"),
+                                           ("deep", "deep", f"{agent.attempts} tries, the project's tests choose")],
+                                agent.effort, "How much the agent thinks. /effort deep 4 sets the tries.")
+                words = [got] if got else []
             if words:
                 if words[0] not in ("low", "high", "deep") or (len(words) > 1 and not words[1].isdigit()):
                     print(f"{dim}(usage: /effort low|high|deep [2-4]){reset}")
@@ -1535,6 +1683,11 @@ def _code_mode(args: argparse.Namespace) -> int:
             continue
         if user in ("/mode", "/plan") or user.startswith("/mode "):
             arg = "plan" if user == "/plan" else user[len("/mode"):].strip().replace("-", "_")
+            if not arg and term.interactive():
+                arg = term.pick("Mode", [(m, m.replace("_", " "), _MODE_SAYS[m]) for m in MODES], agent.mode,
+                                "What the agent may do without asking. Shift+Tab goes to the next.")
+                if not arg:
+                    continue
             if not arg:  # the next one round; bypass only by name (/mode bypass, /auto, --yolo)
                 cycle = [m for m in MODES if m != "bypass"]
                 arg = cycle[(cycle.index(agent.mode) + 1) % len(cycle)] if agent.mode in cycle else "default"
@@ -1557,14 +1710,10 @@ def _code_mode(args: argparse.Namespace) -> int:
                     print(f"{dim}(ignored, a project can't allow: {', '.join(r.ignored)}){reset}")
             continue
         if user == "/model" or user.startswith("/model "):
-            arg = user[len("/model"):].strip()
-            if arg:
-                agent.model = _named_here(base, arg)
-                print(f"{dim}(model → {agent.model}){reset}")
-            else:
-                concrete, roles = _chat_models(base)
-                print(f"{dim}models: {'  '.join(concrete)}\nroles:  {'  '.join(roles)} "
-                      f"(current: {agent.model}){reset}")
+            got = _choose_model(base, agent.model, user[len("/model"):].strip())
+            if got:
+                agent.model = got
+            print(f"{dim}({'model → ' + agent.model if got else 'model: ' + agent.model + ', as it was'}){reset}")
             continue
         if user == "/add" or user.startswith("/add "):
             arg = user[len("/add"):].strip()
@@ -1575,10 +1724,10 @@ def _code_mode(args: argparse.Namespace) -> int:
             except (OSError, ValueError) as e:
                 print(f"{dim}(add failed: {e}){reset}")
             continue
-        if (custom := slash.expand(user, slash.load(agent.root if _trusted(Path(agent.root)) is None else None))) is not None:  # (4.21) yours; a project's only where you trust it
-            user = custom
+        if mine is not None or (mine := slash.expand(user, _custom(agent.root))) is not None:  # (4.21) yours; a project's only where you trust it
+            user = mine
         elif user.startswith("/"):
-            print(f"{dim}(unknown command {user.split()[0]!r} — /help){reset}")
+            print(f"{dim}(unknown command {user.split()[0]!r} — /help lists them){reset}")
             continue
         user, at_images, notes = term.expand_at(user, agent.root)  # (4.19) @file, @folder, @picture
         if notes:
@@ -1589,7 +1738,7 @@ def _code_mode(args: argparse.Namespace) -> int:
         st.begin()
         try:
             with term.esc_stops():
-                agent.ask(user, pending_images) if pending_images else agent.ask(user)
+                last_answer = (agent.ask(user, pending_images) if pending_images else agent.ask(user)) or last_answer
         except KeyboardInterrupt:  # (an Esc or Ctrl-C just as it ended: the session goes on)
             print()
         finally:
@@ -1856,28 +2005,6 @@ def _ask_to_stop(cfg: cfgmod.Config, pid: int, wait_s: float = 15.0) -> bool:
     return False
 
 
-_CHAT_HELP = """\
-{dim}commands:
-  /help  /?           show this help
-  /model [name]       switch model — no name shows a numbered picker
-  /models             list servable models + role aliases
-  /think on|off       deep-think (off = fast lane: fast_chat)
-  /research [heavy|off] research mode: plan, look into each angle, check quotes, write
-  /show               toggle full reasoning vs the compact spinner
-  /paste              a picture from the clipboard, with your next message
-  /context  /stats    how full the context is · tokens, time and turns so far
-  @path  !command     a file/folder/picture in the message · run a shell line
-  /thinking           read the last answer's thinking
-  /system [text]      show, or set, the system prompt
-  /status             model, deep-think, gateway health, turn count
-  /retry              regenerate the last reply
-  /save [file]        save the transcript (default: hearth-chat.md)
-  /code               the coding agent, in this folder (/chat comes back here)
-  /clear              clear the screen and the conversation
-  /reset              clear the conversation (keep the screen)
-  /exit  /quit        leave{reset}"""
-
-
 def _chat_models(base: str) -> tuple[list[str], list[str]]:
     """(concrete model ids, role aliases) from the gateway's /v1/models."""
     try:
@@ -1931,6 +2058,10 @@ def _chat_mode(args: argparse.Namespace) -> int:
         if text and text.strip().lower() != "none":
             history.append({"role": "system", "content": text})
 
+    # (4.23) what the editor shows for this session: its commands, and where things stand
+    term.ui.commands = commands.menu("chat", _custom())
+    term.ui.shift_tab = None
+    term.ui.footer = lambda: f"{model} · deep-think {'on' if think_on else 'off'} · {_FOOT}"
     while True:
         try:
             user = term.ask_turn(f"\n{bold}you>{reset} ").strip()
@@ -1939,6 +2070,10 @@ def _chat_mode(args: argparse.Namespace) -> int:
             break
         if not user:
             continue
+        mine = None
+        if commands.gives_way(user, "chat", (customs := _custom())):
+            mine, user = slash.expand(user, customs), "\0"
+        user = commands.canonical(user, "chat")  # (the same names as the coding agent's, and Claude Code's)
         if user.startswith("!") and len(user) > 1:  # (4.19) a shell line, the person's own
             rc, out = term.run_bang(user[1:].strip(), os.getcwd())
             shell_notes.append(term.bang_note(user[1:].strip(), rc, out))
@@ -1954,12 +2089,16 @@ def _chat_mode(args: argparse.Namespace) -> int:
             args.history, args.models["chat"], args.chat_settings = history, model, (think_on, show_think)
             args.own_system = own_system
             return _SWITCH
-        if user in ("/exit", "/quit"):
+        if user == "/exit":
             break
-        if user in ("/help", "/?", "/commands"):
-            print(_CHAT_HELP.format(dim=dim, reset=reset))
-            if (mine := slash.help_lines(slash.load(os.getcwd() if _trusted(Path.cwd()) is None else None))):
+        if user == "/help":
+            print(dim + commands.help_text("chat") + reset)
+            if (mine := slash.help_lines(_custom())):
                 print(f"{dim}your commands (.hearth/commands, ~/.hearth/commands):\n" + "\n".join(mine) + reset)
+            continue
+        if user == "/copy":
+            text = _last_answer(history)
+            print(f"{dim}({'copied the last answer' if text and _to_clipboard(text) else 'nothing copied: no answer yet, or no clipboard here'}){reset}")
             continue
         if user in ("/context", "/stats"):  # (4.20)
             from . import termstatus as ts
@@ -1993,33 +2132,9 @@ def _chat_mode(args: argparse.Namespace) -> int:
                     print(f"{dim}roles:   {'  '.join(roles)}{reset}")
             continue
         if user == "/model" or user.startswith("/model "):
-            arg = user[len("/model"):].strip()
-            if arg:
-                model = _named_here(base, arg)
-                print(f"{dim}(model → {model}){reset}")
-                continue
-            concrete, roles = _chat_models(base)
-            choices = concrete + roles
-            if not choices:
-                print(f"{dim}(could not list models at {base}){reset}")
-                continue
-            print(f"{dim}select a model:{reset}")
-            for i, m in enumerate(choices, 1):
-                tag = " (current)" if m == model else (" ·role" if m in roles else "")
-                print(f"  {dim}{i:>2}{reset} {m}{dim}{tag}{reset}")
-            try:
-                sel = ask(f"{bold}model #/name>{reset} ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                sel = ""
-            if not sel:
-                print(f"{dim}(unchanged){reset}")
-            elif sel.isascii() and sel.isdigit() and 1 <= int(sel) <= len(choices):
-                model = choices[int(sel) - 1]
-                print(f"{dim}(model → {model}){reset}")
-            else:
-                model = sel
-                print(f"{dim}(model → {model}){reset}")
+            got = _choose_model(base, model, user[len("/model"):].strip())
+            model = got or model
+            print(f"{dim}({'model → ' + model if got else 'model: ' + model + ', as it was'}){reset}")
             continue
         if user == "/think" or user.startswith("/think "):
             arg = user[len("/think"):].strip().lower()
@@ -2073,14 +2188,12 @@ def _chat_mode(args: argparse.Namespace) -> int:
                   f"gateway: {base} ({'up' if up else 'down'}) · turns: {n_turns} · "
                   f"system: {'set' if has_sys else 'none'}{reset}")
             continue
-        if user == "/save" or user.startswith("/save "):
-            path = user[len("/save"):].strip() or "hearth-chat.md"
+        if user == "/export" or user.startswith("/export "):
+            path = os.path.expanduser(user[len("/export"):].strip() or "hearth-chat.md")
             try:
-                kept = [h for h in history if h["role"] in ("system", "user", "assistant") and h.get("content")]
-                body = "\n".join(f"### {h['role']}\n\n" + (h["content"] if isinstance(h["content"], str) else " ".join(
-                    p.get("text", "[image]") for p in h["content"] if isinstance(p, dict))) + "\n" for h in kept)
+                body, n = _export_md(history)
                 Path(path).write_text(body, encoding="utf-8")
-                print(f"{dim}(saved {len(kept)} messages → {path}){reset}")
+                print(f"{dim}(saved {n} messages → {path}){reset}")
             except OSError as e:
                 print(f"{dim}(save failed: {e}){reset}")
             continue
@@ -2100,10 +2213,10 @@ def _chat_mode(args: argparse.Namespace) -> int:
                 continue
             user = last_user
             retry_content = last_user  # (4.19: sent again as it was, its @files and pictures already in it)
-        elif (custom := slash.expand(user, slash.load(os.getcwd() if _trusted(Path.cwd()) is None else None))) is not None:  # (4.21)
-            user = custom
+        elif mine is not None or (mine := slash.expand(user, _custom())) is not None:  # (4.21)
+            user = mine
         elif user.startswith("/"):
-            print(f"{dim}(unknown command {user.split()[0]!r} — /help for the list){reset}")
+            print(f"{dim}(unknown command {user.split()[0]!r} — /help lists them){reset}")
             continue
 
         if retry_content is not None:

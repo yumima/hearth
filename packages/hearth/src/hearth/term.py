@@ -9,6 +9,10 @@
 - !command runs a shell line here, its output kept for the next turn
 - Esc stops an answer as it streams (as Ctrl-C does)
 - /paste takes a picture from the clipboard (wl-paste or xclip)
+
+On a POSIX terminal the turn is typed in hearth's own editor (lineedit: a menu
+under the line for /commands and @paths, Shift+Tab, pickers); readline is what
+is used elsewhere, and where HEARTH_PLAIN_INPUT is set.
 """
 
 from __future__ import annotations
@@ -75,13 +79,140 @@ def setup(commands: list[str] | None = None) -> None:
     atexit.register(_save)
 
 
+# ── the editor's part (4.23) ──
+class _UI:
+    """What the line editor shows for the session that is asking: its commands
+    (/name → (what it does, what may follow)), what Shift+Tab does, and the
+    line under the prompt."""
+    commands: dict[str, tuple[str, str]] = {}
+    shift_tab = None
+    footer = None
+
+
+ui = _UI()
+_lines: list[str] | None = None   # what was typed before, a turn each (the editor's history)
+
+
+def interactive() -> bool:
+    """Whether the editor and the pickers can be used: a POSIX terminal, both ways."""
+    from . import lineedit
+    return lineedit.usable()
+
+
+def _lines_path() -> Path:
+    return history_path().with_name("history.jsonl")
+
+
+def _unescape(line: str) -> str:
+    """A line of libedit's history file as it was typed (it writes \\040 for a space)."""
+    if "\\" not in line:
+        return line
+    raw = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8) & 0xFF]), line.encode("utf-8", "replace"))
+    return raw.decode("utf-8", "replace")
+
+
+def _history() -> list[str]:
+    """The turns typed before: the editor's own file, or (the first time) readline's."""
+    global _lines
+    if _lines is not None:
+        return _lines
+    import json
+    _lines = []
+    try:
+        for row in _lines_path().read_text(encoding="utf-8").splitlines()[-HISTORY_LINES:]:
+            with contextlib.suppress(ValueError):
+                if isinstance(got := json.loads(row), str):
+                    _lines.append(got)
+    except OSError:
+        with contextlib.suppress(OSError):
+            old = history_path().read_text(encoding="utf-8", errors="replace").splitlines()
+            _lines = [_unescape(x) for x in old if x and x != "_HiStOrY_V2_"][-HISTORY_LINES:]
+        if _lines:  # (kept in the editor's file from now on: the next line typed is added to these)
+            _write_lines(_lines_path(), _lines)
+    return _lines
+
+
+def _write_lines(p: Path, lines: list[str]) -> None:
+    """The editor's history file, whole and private; left as it was if that fails."""
+    import json
+    with contextlib.suppress(OSError):
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = p.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in lines)
+        os.replace(tmp, p)
+
+
+def _remember(text: str) -> None:
+    import json
+    lines = _history()
+    if not text.strip() or len(text) > 20_000 or (lines and lines[-1] == text):
+        return
+    lines.append(text)
+    p = _lines_path()
+    with contextlib.suppress(OSError):
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)  # (private before anything is in it)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(text, ensure_ascii=False) + "\n")
+        if len(lines) > HISTORY_LINES * 2:  # (kept to a size: rewritten now and then)
+            del lines[:-HISTORY_LINES]
+            _write_lines(p, lines)
+
+
+_AT_TYPED = re.compile(r'(?<![\w@])@((?:\\ |[^\s"])*)$')
+
+
+def menu(text: str, cursor: int):
+    """What the menu under the line offers for what is typed up to the cursor:
+    the commands a leading /word could be (those that start with it first, then
+    those that have it in them), or the paths an @word could be."""
+    head = text[:cursor]
+    if head.startswith("/") and not any(c in head for c in " \n") and "\n" not in text:
+        word = head.lower()
+        first = [n for n in ui.commands if n.startswith(word)]
+        rest = [n for n in ui.commands if word[1:] and word[1:] in n and n not in first]
+        return 0, [(n, f"{n} {ui.commands[n][1]}".rstrip(), ui.commands[n][0], bool(ui.commands[n][1]))
+                   for n in sorted(first) + sorted(rest)]
+    m = _AT_TYPED.search(head)
+    if m:
+        return m.start(), [(c, c, "", False) for c in completions("@" + m.group(1), head)[:200]]
+    return None
+
+
+def pick(title: str, items: list[tuple[str, str, str]], current: str | None = None, subtitle: str = "",
+         esc: str = "Esc to leave it as it is", **how) -> str | None:
+    """One of `items` ((value, label, what it is) each), chosen with the arrow
+    keys; None if left as it is. Where there is no terminal for that: a numbered
+    list, and the number (or the value itself) typed."""
+    if not items:
+        return None
+    if interactive():
+        from . import lineedit
+        with _watch_paused():
+            return lineedit.pick(title, items, current, subtitle, esc=esc, **how)
+    print(f"\033[2m{title}:\033[0m")
+    for i, (value, label, desc) in enumerate(items, 1):
+        tag = " (current)" if value == current else (f" ·{desc}" if desc else "")
+        print(f"  \033[2m{i:>2}\033[0m {label}\033[2m{tag}\033[0m")
+    try:
+        said = ask("\033[1m#/name>\033[0m ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+    if said.isascii() and said.isdigit() and 1 <= int(said) <= len(items):
+        return items[int(said) - 1][0]
+    return said or None
+
+
 def completions(text: str, line: str) -> list[str]:
     """What Tab may put for `text` (the word being typed) in `line`."""
     if text.startswith("/") and line.lstrip() == text:
         return [c for c in _commands if c.startswith(text)]
     at = text.startswith("@")
     word = text[1:] if at else text
-    takes_path = at or re.match(r"^\s*/(image|save|cd)\s", line) or "/" in word or word.startswith(("~", "."))
+    takes_path = at or re.match(r"^\s*/(image|save|export|add|cd)\s", line) or "/" in word or word.startswith(("~", "."))
     if not takes_path:
         return []
     exp = os.path.expanduser(word.replace("\\ ", " "))
@@ -120,6 +251,13 @@ def ask(prompt: str, keep: bool = False) -> str:
         lead, nl, rest = prompt.rpartition("\n")
         sys.stdout.write(lead + nl)
         sys.stdout.flush()
+        if keep and interactive():  # (a turn: typed in the editor, with its menu and keys)
+            from . import lineedit
+            text, _typeahead = _typeahead, ""
+            got = lineedit.Editor(_history(), menu=menu, complete=completions, footer=ui.footer,
+                                  keys={"shift-tab": ui.shift_tab} if ui.shift_tab else None).read(rest, prefill=text)
+            _remember(got)
+            return got
         rl = _rl if sys.stdin.isatty() else None
         before = rl.get_current_history_length() if rl else 0
         if rl and keep and _typeahead:  # (what was typed while an answer streamed, put back: at a turn, never a y/n)
