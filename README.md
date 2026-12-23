@@ -11,13 +11,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-25)
+## Today's commits (2026-12-26)
 
 Latest first.
 
-- [`d02eb42`](https://github.com/yumima/hearth/commit/d02eb42) The page gives the commands to update and uninstall, to copy
-- [`f0f51a9`](https://github.com/yumima/hearth/commit/f0f51a9) Release notes 0.5.9: without the note on the website's count
-- [`e19009b`](https://github.com/yumima/hearth/commit/e19009b) The website serves the install scripts exactly as released
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
