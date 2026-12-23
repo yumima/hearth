@@ -12,8 +12,9 @@ loopback API with no client reconfiguration: just
 The request is already in OpenAI shape, so this is a near-pure passthrough: we
 attach an Authorization header and stream the response bytes unchanged. The
 gateway pops hearth's `think` extension before we ever see the payload, so cloud
-APIs never receive a non-standard field. Model lifecycle (pull/delete) is not
-applicable to a remote API.
+APIs never receive a non-standard field; for a server on this machine or network
+the gateway adds what `think_fields` gives instead. Model lifecycle (pull/delete)
+is not applicable to a remote API.
 """
 
 from __future__ import annotations
@@ -47,6 +48,23 @@ _TRANSIENT_STATUS = frozenset({408, 409, 425, 500, 502, 503, 504})
 _RETRY_AFTER_CAP_S = 10.0
 
 T = TypeVar("T")
+
+
+def think_fields(think: bool | str, payload: dict) -> dict:
+    """hearth's `think` as a local OpenAI-compatible server takes it.
+
+    vLLM, llama-server and Strata all read the chat template's enable_thinking
+    from chat_template_kwargs; a level goes as reasoning_effort as well. Off is
+    not sent as a reasoning_effort: vLLM refuses values it does not know. What
+    the request set itself is kept. (2026-12-22, Strata 0.2.37: with `think`
+    only dropped, a request for no thinking spent its tokens on thought.)
+    """
+    kwargs = payload.get("chat_template_kwargs")
+    kwargs = kwargs if isinstance(kwargs, dict) else {}
+    out: dict = {"chat_template_kwargs": {"enable_thinking": bool(think), **kwargs}}
+    if isinstance(think, str) and "reasoning_effort" not in payload:
+        out["reasoning_effort"] = think
+    return out
 
 
 def _retry_delay(exc: Exception, attempt: int) -> float | None:
@@ -162,6 +180,8 @@ class OpenAIBackend:
                     raise
                 await asyncio.sleep(delay)
         raise AssertionError("unreachable")  # pragma: no cover
+
+    think_fields = staticmethod(think_fields)  # (the route asks the backend, and only for one that is not remote)
 
     # ---- chat ------------------------------------------------------------
     async def chat(self, payload: dict) -> dict:

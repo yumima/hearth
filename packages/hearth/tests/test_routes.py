@@ -570,3 +570,38 @@ def test_hearth_chat_tells_an_uncensored_model_so():
     s = prompts.default_system(uncensored=True)
     assert prompts.UNCENSORED.strip() in s and "{today}" not in s
     assert "biological" in s and "minors" in s  # its two exceptions
+
+
+def _provider_client(base_url):
+    from hearth.backends.openai import OpenAIBackend
+
+    class Recording(OpenAIBackend):
+        async def chat(self, payload):
+            self.last_payload = payload
+            return {"id": "c", "object": "chat.completion", "model": payload["model"],
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}]}
+
+    cfg = cfgmod.default_config()
+    cfg.backends["other"] = cfgmod.Backend(name="other", type="openai", base_url=base_url)
+    cfg.roles["fast_chat"].backend, cfg.roles["fast_chat"].model, cfg.roles["fast_chat"].context = "other", "m", 0
+    backend = Recording("other", base_url)
+    app = create_app(cfg, allow_any_host=True, backends_override={"ollama": FakeBackend(), "other": backend})
+    return TestClient(app), backend
+
+
+def test_think_reaches_an_openai_server_on_this_machine_in_the_fields_it_reads():
+    client, backend = _provider_client("http://127.0.0.1:8095/v1")
+    ask = lambda **kw: client.post("/v1/chat/completions", json={"model": "fast_chat", "messages": [], **kw}) and backend.last_payload
+    off = ask(think=False)
+    assert off["chat_template_kwargs"] == {"enable_thinking": False} and "think" not in off and "reasoning_effort" not in off
+    low = ask(think="low")
+    assert low["chat_template_kwargs"] == {"enable_thinking": True} and low["reasoning_effort"] == "low"
+    own = ask(think="high", reasoning_effort="low", chat_template_kwargs={"enable_thinking": False, "x": 1})
+    assert own["reasoning_effort"] == "low" and own["chat_template_kwargs"] == {"enable_thinking": False, "x": 1}
+    assert "chat_template_kwargs" not in ask()  # unset: the request as it came
+
+
+def test_think_is_only_dropped_for_an_openai_server_off_this_network():
+    client, backend = _provider_client("https://api.example.com/v1")
+    client.post("/v1/chat/completions", json={"model": "fast_chat", "messages": [], "think": False})
+    assert not {"think", "chat_template_kwargs", "reasoning_effort"} & set(backend.last_payload)
