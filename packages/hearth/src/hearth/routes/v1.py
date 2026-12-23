@@ -186,11 +186,11 @@ async def chat_completions(request: Request):
         and hasattr(backend, "chat_stream_native")
 
     payload = {**payload, "model": concrete}
-    if think is not None and not use_native and hasattr(backend, "think_fields") and not backend_cfg.is_remote:
-        # An OpenAI-compatible server here or on the network (vLLM, Strata): the
-        # switch in the fields such servers read. One off this network gets none,
-        # as before: a cloud API may refuse a field it does not know.
-        payload.update(backend.think_fields(think, payload))
+    # An OpenAI-compatible server here or on the network (vLLM, Strata) gets the
+    # switch in the fields such servers read. One off this network gets none, as
+    # before: a cloud API may refuse a field it does not know.
+    think_openai = (think is not None and not use_native and hasattr(backend, "chat_stream_think")
+                    and backend_cfg.on_network)
     if use_native and think is None:
         # Unset means no thinking, as it always has down this path (a consumer
         # like finterm counts on the latency); a request that wants thought
@@ -305,6 +305,7 @@ async def chat_completions(request: Request):
     if payload.get("stream"):
         def stream_fn(body: dict):
             return (backend.chat_stream_native(body, think) if use_native
+                    else backend.chat_stream_think(body, think) if think_openai
                     else backend.chat_stream(body))
 
         async def gen():
@@ -333,6 +334,8 @@ async def chat_completions(request: Request):
     async def chat_fn(body: dict) -> dict:
         if use_native:
             return await backend.chat_native(body, think)
+        if think_openai:
+            return await backend.chat_think(body, think)
         return await backend.chat(body)
 
     try:

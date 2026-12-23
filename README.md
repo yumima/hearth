@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`333a4c5`](https://github.com/yumima/hearth/commit/333a4c5) think reaches an OpenAI-compatible server on this machine or network
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
@@ -156,7 +157,7 @@ system memory while the rest, and the context, stay on the GPU. Ollama places
 them so by itself, and reads the model's 13 GB n-gram embedding table from disk
 as it needs it. Such a model is offered ("split") where the GPU holds its dense
 part and context and the system memory the experts left over, with room to
-spare: from 8 GB of GPU memory with 32 GB of RAM. Each request gets Qwen's
+spare: from 8 GB of GPU memory with 32 GB of RAM. Each request to Ollama or llama-server gets Qwen's
 recommended sampling for thinking or not (a request's own values win) and the
 model's fixed options (`catalog.json`: `sampling`, `options`): one drafted word ahead
 and a 2048-token batch, which read a 21K-token prompt 3.2 times as fast with the

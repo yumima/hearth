@@ -597,7 +597,9 @@ def test_think_reaches_an_openai_server_on_this_machine_in_the_fields_it_reads()
     low = ask(think="low")
     assert low["chat_template_kwargs"] == {"enable_thinking": True} and low["reasoning_effort"] == "low"
     own = ask(think="high", reasoning_effort="low", chat_template_kwargs={"enable_thinking": False, "x": 1})
-    assert own["reasoning_effort"] == "low" and own["chat_template_kwargs"] == {"enable_thinking": False, "x": 1}
+    assert own["reasoning_effort"] == "high" and own["chat_template_kwargs"] == {"enable_thinking": True, "x": 1}  # think decides
+    assert "reasoning_effort" not in ask(think=False, reasoning_effort="high")  # (off, and nothing that says otherwise)
+    assert ask(think=True, reasoning_effort="low")["reasoning_effort"] == "low"
     assert "chat_template_kwargs" not in ask()  # unset: the request as it came
 
 
@@ -605,3 +607,10 @@ def test_think_is_only_dropped_for_an_openai_server_off_this_network():
     client, backend = _provider_client("https://api.example.com/v1")
     client.post("/v1/chat/completions", json={"model": "fast_chat", "messages": [], "think": False})
     assert not {"think", "chat_template_kwargs", "reasoning_effort"} & set(backend.last_payload)
+
+
+def test_think_reaches_a_server_the_network_names_or_an_overlay_holds():
+    for url in ("http://gpu-box.local:8095/v1", "http://100.101.1.2:8000/v1", "http://nas:8000/v1"):
+        client, backend = _provider_client(url)
+        client.post("/v1/chat/completions", json={"model": "fast_chat", "messages": [], "think": False})
+        assert backend.last_payload["chat_template_kwargs"] == {"enable_thinking": False}, url
