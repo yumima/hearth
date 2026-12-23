@@ -60,7 +60,8 @@ fetches a page, showing the diff; answer **Yes**, **Always** (this session),
 **Always in this project**, or **No**. The bar above the input picks the mode
 (Ask first · Accept edits · Plan only · Don't ask) and has **Undo**, which puts
 the files and the conversation back as they were before the last request. Also
-`/mode`, `/plan`, `/undo`, `/resume <folder>` and `/chat` (back to chat). The
+`/mode`, `/plan`, `/model`, `/effort`, `/rewind` (or `/undo`), `/review`, `/init`,
+`/resume <folder>` and `/chat` (back to chat): the terminal's names. The
 window's server adds the agent's token; the page never has it.
 
 **Think** steps through low, medium and high reasoning, then off.
@@ -114,8 +115,10 @@ command palette that filters as you type; pick a command and it completes the
 **argument too** — `/enable ` lists your servers (with on/off state), `/provider `
 your backends, `/model ` the available models — so there's nothing to memorize.
 ↑/↓ to move, Enter/Tab to run, Esc to dismiss. Commands: `/tools`, `/servers`,
-`/enable` / `/disable` (applied **live**, no restart), `/provider`, `/model`,
-`/status`, `/clear`, `/help`.
+`/enable` / `/disable` (applied **live**, no restart), `/provider`, `/model`
+(opens on the model in use, marked ✓), `/think`, `/research`, `/retry`, `/copy`,
+`/export`, `/context`, `/status`, `/clear`, `/help` — the same names as in the
+terminal.
 
 ## Voice
 Press the waveform button (shown when the composer is empty) to talk. Hearth

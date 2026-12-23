@@ -303,7 +303,7 @@
   .chip .x:hover { color: var(--err); }
   /* slash-command palette */
   .palette { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; background: var(--bg-elev);
-    border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); max-height: 300px; overflow-y: auto; padding: 5px; }
+    border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); max-height: 340px; overflow-y: auto; padding: 5px; }
   .pitem { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
   .pitem.active { background: var(--bg-hover); }
   .pname { color: var(--accent); font-family: "SFMono-Regular", Consolas, monospace; font-size: 13px; white-space: nowrap; }
@@ -1690,36 +1690,107 @@ function populateModels(data){
 }
 
 // ── slash commands ───────────────────────────────────────────────────────────
+// The same names as `hearth` in a terminal, which are Claude Code's where hearth has the same thing.
 const COMMANDS = [
-  { name: "tools",    desc: "list available tools" },
-  { name: "servers",  desc: "list configured MCP servers" },
-  { name: "enable",   desc: "turn an MCP server on (live)",  arg: "server" },
-  { name: "disable",  desc: "turn an MCP server off (live)", arg: "server" },
-  { name: "provider", desc: "switch backend",                arg: "provider" },
-  { name: "model",    desc: "switch model",                  arg: "model" },
-  { name: "learn",    desc: "open language lessons" },
-  { name: "voice",    desc: "start a voice conversation" },
+  { name: "model",    desc: "choose the model from a list",  arg: "model", opt: true },
+  { name: "clear",    desc: "start a new conversation" },
+  { name: "think",    desc: "thinking before the answer: off · low · medium · high", arg: "level", opt: true },
+  { name: "research", desc: "research mode on or off: plan, search several angles, check quotes, write" },
+  { name: "retry",    desc: "answer the last message again" },
+  { name: "copy",     desc: "the last answer, to the clipboard" },
+  { name: "export",   desc: "save this conversation as Markdown" },
+  { name: "context",  desc: "how full the context is" },
   { name: "status",   desc: "backend, model, tool count" },
   { name: "code",     desc: "work on a folder with the coding agent", arg: "folder" },
   { name: "chat",     desc: "back to chat from Code mode" },
-  { name: "mode",     desc: "Code mode: default · accept_edits · plan · bypass", arg: "mode" },
+  { name: "mode",     desc: "Code mode: what the agent may do unasked", arg: "mode", opt: true },
   { name: "plan",     desc: "Code mode: read and plan only, then approve the plan" },
-  { name: "undo",     desc: "Code mode: put back the files and conversation of the last request" },
+  { name: "effort",   desc: "Code mode: how much the agent thinks", arg: "effort", opt: true },
+  { name: "rewind",   desc: "Code mode: put back the files and conversation of the last request (also /undo)" },
   { name: "compact",  desc: "Code mode: summarise the conversation to make room (reset: the summary alone)", arg: "[reset] [focus]" },
   { name: "resume",   desc: "Code mode: go on with the last session in the folder", arg: "folder" },
-  { name: "clear",    desc: "start a new conversation" },
+  { name: "review",   desc: "Code mode: review the changes not yet committed", arg: "[what to look at]" },
+  { name: "init",     desc: "Code mode: write (or bring up to date) the project's AGENTS.md" },
+  { name: "tools",    desc: "list available tools" },
+  { name: "servers",  desc: "list configured MCP servers (also /mcp)" },
+  { name: "enable",   desc: "turn an MCP server on (live)",  arg: "server" },
+  { name: "disable",  desc: "turn an MCP server off (live)", arg: "server" },
+  { name: "provider", desc: "switch backend",                arg: "provider" },
+  { name: "learn",    desc: "open language lessons" },
+  { name: "voice",    desc: "start a voice conversation" },
   { name: "help",     desc: "show all commands" },
 ];
+const CMD_ALIAS = { new: "clear", reset: "clear", undo: "rewind", checkpoint: "rewind", mcp: "servers", save: "export", "?": "help" };
+const _isCommand = (name) => COMMANDS.some(c => c.name === name) || name in CMD_ALIAS;
+// What the window answered to before 4.23: a command of your own under any other name (a /review of yours) stays yours.
+const _BEFORE_CMDS = new Set(["tools", "servers", "enable", "disable", "provider", "model", "learn", "voice", "status", "code", "chat", "mode", "plan", "undo", "compact", "resume", "clear", "help", "new", "mcp"]);
+const _mineFirst = (name) => !_BEFORE_CMDS.has(name) && customCmds.some(c => c.name === name);
+const MODE_SAYS = { default: "asks before it edits, runs a command or goes to the web", accept_edits: "edits without asking; still asks for commands and the web",
+                    plan: "reads and plans only; you approve the plan", bypass: "asks nothing: edits, commands and the web" };
+const EFFORT_SAYS = { low: "little thinking: the fastest (the default)", high: "more thinking before each step", deep: "several tries, the project's tests choose" };
+// (the engine's own words for /review and /init: hearth/cli.py REVIEW_PROMPT, hearth/termstatus.py INIT_PROMPT)
+const REVIEW_PROMPT = "Review the changes in this folder that are not yet committed: `git status`, `git diff HEAD`, and the untracked files. {focus}\n\nReport, the most serious first:\n- bugs and wrong behaviour, each with file:line and the case that goes wrong\n- risks: security, lost data, races, what breaks for whoever calls this\n- what is missing: a test for the new behaviour, an error not handled\n\nDon't retell what the change does, don't list matters of style, and don't change any file. If nothing is wrong, say so in one line.";
+const INIT_PROMPT = "Write an AGENTS.md for this project, at its root: the file that tells a coding agent (you, next time, or another) what it needs to know to work here. If there is one already: read it, keep what is right, fix what is out of date, add what is missing.\n\nLook first: the README, the build and package files, the test setup, the CI config, the folder layout, a few central source files. Then write, briefly and only what is true of this project:\n- what it is, in two or three sentences\n- how to build, run, test (a single test too) and lint, as exact commands\n- the layout: which folder holds what\n- conventions a newcomer would get wrong (style, naming, error handling, where tests go, commit rules)\n- anything surprising: generated files not to edit, required services, environment variables\n\nNo generic advice (\"write clean code\"), nothing you didn't see in the files, at most about 100 lines.";
+function openPicker(cmd){ $("input").value = "/" + cmd + " "; autogrow(); syncSendBtn(); $("input").focus(); return updatePalette(); }
 async function handleSlash(text){
   _argCache = { cmd: null, items: [] };
   const esc = escapeHtml;
   const parts = text.slice(1).trim().split(/\s+/);
-  const cmd = (parts.shift() || "").toLowerCase();
+  const typed = (parts.shift() || "").toLowerCase(), cmd = CMD_ALIAS[typed] || typed;
   const arg = parts.join(" ");
   const sys = (html) => sysMsg(html, true);
+  const sendAs = (words) => { $("input").value = words; autogrow(); return sendExpanded(); };  // (a command that is a request)
   try {
-    if (cmd === "" || cmd === "help") return sys("<b>Commands</b><br>" + COMMANDS.map(c => `<code>/${c.name}${c.arg ? " &lt;" + c.arg + "&gt;" : ""}</code> — ${esc(c.desc)}`).join("<br>"));
-    if (cmd === "clear" || cmd === "new") return newChat();
+    if (cmd === "" || cmd === "help") return sys("<b>Commands</b><br>" + COMMANDS.map(c => `<code>/${c.name}${c.arg ? (c.arg[0] === "[" ? " " + esc(c.arg) : c.opt ? " [" + c.arg + "]" : " &lt;" + c.arg + "&gt;") : ""}</code> — ${esc(c.desc)}`).join("<br>")
+      + "<br><br>Type <code>/</code> for the list: ↑ ↓ move, Tab completes, Enter takes it. Your own: <code>~/.hearth/commands/*.md</code>.");
+    if (cmd === "clear") return newChat();
+    if (cmd === "think") {
+      if (agent) return sys("In Code mode the agent's thinking is <code>/effort</code>.");
+      if (!arg) return openPicker("think");
+      const want = arg === "off" ? false : arg === "on" ? "low" : arg;
+      if (!THINK_LEVELS.includes(want)) return sys("Thinking is one of <code>off</code>, <code>low</code>, <code>medium</code>, <code>high</code>.");
+      for (let i = 0; i < THINK_LEVELS.length && deepThink !== want; i++) $("think").click();
+      return sys(`Thinking → <b>${esc(deepThink || "off")}</b>.`);
+    }
+    if (cmd === "research") {
+      if (agent) return sys("Research is the chat's: <code>/chat</code> first.");
+      $("research").click(); return sys(`Research → <b>${esc(researchMode || "off")}</b>${researchMode ? ": plan, search several angles, check every quotation, then write" : ""}.`);
+    }
+    if (cmd === "retry") {
+      const all = [...document.querySelectorAll("#thread .msg.assistant")];
+      if (!all.length || history[history.length - 1]?.role !== "assistant") return sys("Nothing to answer again yet.");
+      return retryLast(all[all.length - 1]);
+    }
+    if (cmd === "copy") {
+      const last = [...history].reverse().find(m => m.role === "assistant" && typeof m.content === "string" && m.content.trim());
+      if (!last) return sys("No answer to copy yet.");
+      await navigator.clipboard.writeText(plainText(last.content));
+      return sys("Copied the last answer.");
+    }
+    if (cmd === "export") {
+      if (!currentConvId || !history.length) return sys("Nothing to save yet.");
+      const a = document.createElement("a"); a.href = `/api/chats/${encodeURIComponent(currentConvId)}/export?format=md`;
+      a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+      return sys("Saved this conversation as Markdown, to your downloads.");
+    }
+    if (cmd === "context") {
+      const c = lastContext;
+      if (agent || !c || !c.limit) return sys(agent ? "In Code mode the agent keeps its own context: <code>/compact</code> summarises it to make room." : "Nothing sent yet: the context is counted with each message.");
+      const room = c.budget || c.limit;
+      return sys(`Context: about <b>${Math.round(100 * Math.min(1, c.used / room))}%</b> of the room for this chat (${c.used.toLocaleString()} of ${room.toLocaleString()} tokens)` + (c.trimmed ? ` — the oldest ${c.trimmed} message(s) are left out.` : "."));
+    }
+    if (cmd === "review" || cmd === "init") {
+      if (!agent) return sys("Not in Code mode — <code>/code &lt;folder&gt;</code> first.");
+      return sendAs(cmd === "init" ? INIT_PROMPT : REVIEW_PROMPT.replace("{focus}", arg ? `Look especially at: ${arg}.` : "").trim());
+    }
+    if (cmd === "effort") {
+      if (!agent) return sys("Not in Code mode — <code>/code &lt;folder&gt;</code> first.");
+      if (!arg) return openPicker("effort");
+      const [level, n] = arg.split(/\s+/);
+      const j = await agentApi("POST", `sessions/${agent.sid}/settings`, { effort: level, ...(n ? { attempts: +n } : {}) });
+      agent.effort = j.effort || level;
+      return sys(`Effort → <b>${esc(agent.effort)}</b>${agent.effort === "deep" ? ` (up to ${esc(String(j.attempts || 3))} tries, the tests choose)` : ""}.`);
+    }
     if (cmd === "learn") return showLearn();
     if (cmd === "voice") return startVoice();
     if (cmd === "tools") {
@@ -1727,13 +1798,13 @@ async function handleSlash(text){
       if (!(j.tools || []).length) return sys("No tools yet. Enable a server: <code>/enable &lt;name&gt;</code> (see <code>/servers</code>).");
       return sys("<b>Tools</b><br>" + j.tools.map(t => `<code>${esc(t.name)}</code> — ${esc((t.description || "").slice(0, 80))}`).join("<br>"));
     }
-    if (cmd === "servers" || cmd === "mcp") {
+    if (cmd === "servers") {
       const j = await (await fetch("/api/servers")).json();
       if (!(j.servers || []).length) return sys("No MCP servers configured. Add them via the config file, then <code>/enable</code>.");
       return sys("<b>MCP servers</b><br>" + j.servers.map(s => `${s.enabled ? "🟢" : "⚪"} <code>${esc(s.name)}</code> — ${esc(s.command)} ${esc((s.args || []).join(" "))}`).join("<br>"));
     }
     if (cmd === "enable" || cmd === "disable") {
-      if (!arg) return sys(`Usage: <code>/${cmd} &lt;server&gt;</code>`);
+      if (!arg) return openPicker(cmd);
       const r = await fetch(`/api/mcp/${encodeURIComponent(arg)}/${cmd}`, { method: "POST" });
       const j = await r.json();
       if (!r.ok) return sys(`⚠ ${esc(j.error || "failed")}`);
@@ -1741,16 +1812,21 @@ async function handleSlash(text){
       return sys(`<code>${esc(arg)}</code> ${cmd}d — ${j.tools} tool(s) available now.${errs}`);
     }
     if (cmd === "provider") {
-      if (!arg) return sys("Usage: <code>/provider &lt;name&gt;</code>");
+      if (!arg) return openPicker("provider");
       const r = await fetch(`/api/provider/${encodeURIComponent(arg)}`, { method: "POST" });
       const j = await r.json();
       if (r.ok) { await loadConfig(); refreshStatus(); return sys(`Backend → <code>${esc(arg)}</code> (${esc(j.backend)}).`); }
       return sys(`⚠ ${esc(j.error || "failed")}`);
     }
     if (cmd === "model") {
-      if (!arg) return sys("Usage: <code>/model &lt;name&gt;</code>");
+      if (!arg) return openPicker("model");   // (the list, the current one marked: ↑ ↓ and Enter)
       const sel = $("model"), ids = [...sel.options].filter(o => !o.disabled).map(o => o.value);
       if (!ids.includes(arg)) return sys(`⚠ No model <code>${esc(arg)}</code>. ` + (ids.length ? "Models: " + ids.map(i => `<code>${esc(i)}</code>`).join(", ") : "The model list is empty: is the engine running?"));
+      if (agent) {   // (Code mode: the agent's session answers with it from the next request)
+        const j = await agentApi("POST", `sessions/${agent.sid}/settings`, { model: arg });
+        agent.model = j.model || arg;
+        return sys(`The agent's model → <code>${esc(agent.model)}</code>.`);
+      }
       model = sel.value = arg;
       return sys(`Model → <code>${esc(arg)}</code>.`);
     }
@@ -1772,21 +1848,21 @@ async function handleSlash(text){
         const hit = hits[0];
         const j = await agentApi("GET", "sessions/" + hit.id);
         await newChat();
-        agent = { sid: hit.id, root: j.root, mode: j.mode || (j.auto ? "bypass" : "default") };
+        agent = { sid: hit.id, root: j.root, mode: j.mode || (j.auto ? "bypass" : "default"), model: j.model, effort: j.effort };
         currentConvId = _uuid(); rememberAgent(); renderAgentBar();
         return sys(`Going on with <b>${esc(hit.title || hit.id)}</b> in <code>${esc(agent.root)}</code>.`);
       }
       const j = await agentApi("POST", "sessions", { root, model: "coding" });
       await newChat();
-      agent = { sid: j.id, root: j.root || root, mode: j.mode || "default" };
+      agent = { sid: j.id, root: j.root || root, mode: j.mode || "default", model: j.model, effort: j.effort };
       currentConvId = _uuid(); rememberAgent(); renderAgentBar();
-      return sys(`Code mode in <code>${esc(agent.root)}</code>. The agent asks before it edits, runs or fetches; <code>/mode</code>, <code>/plan</code>, <code>/undo</code>, <code>/chat</code>.`);
+      return sys(`Code mode in <code>${esc(agent.root)}</code>. The agent asks before it edits, runs or fetches; <code>/mode</code>, <code>/plan</code>, <code>/model</code>, <code>/rewind</code>, <code>/chat</code>.`);
     }
     if (cmd === "chat") { if (agent) { agent = null; rememberAgent(); renderAgentBar(); } return sys("Chat mode."); }
     if (cmd === "mode" || cmd === "plan") {
       if (!agent) return sys("Not in Code mode — <code>/code &lt;folder&gt;</code> first.");
       const m = cmd === "plan" ? "plan" : arg.replace(/-/g, "_");
-      if (!m) return sys(`Mode: <b>${esc(agent.mode)}</b> (${AGENT_MODES.map(x => `<code>${x}</code>`).join(" · ")})`);
+      if (!m) return openPicker("mode");
       await setAgentMode(m); return sys(`Mode → <b>${esc(agent.mode)}</b>.`);
     }
     if (cmd === "compact") {
@@ -1796,7 +1872,7 @@ async function handleSlash(text){
       const j = await agentApi("POST", `sessions/${agent.sid}/compact`, { how: reset ? "reset" : "summary", focus: arg.replace(/^reset\b\s*/, "") });
       return sys(esc(j.said || "done") + (/^summarised/.test(j.said || "") ? " — the agent goes on from its summary; this window keeps the whole conversation." : ""));
     }
-    if (cmd === "undo") {
+    if (cmd === "rewind") {
       if (!agent) return sys("Not in Code mode.");
       const j = await agentApi("POST", `sessions/${agent.sid}/undo`, {});
       if (/^undid ['"]/.test(j.said || "")) {   // the last request and what came of it leave the window as well (not one from before a summary)
@@ -1828,8 +1904,14 @@ async function _argValues(cmd){
     }
     if (cmd === "model") {
       const j = await (await fetch("/api/models", { cache: "no-store" })).json();
-      return (j.data || []).filter(m => !/embed/i.test(m.id)).map(m => ({ value: m.id, desc: m.owned_by === "hearth-role" ? "role" : (m.owned_by || "") }));
+      const now = agent ? (agent.model || "coding") : model;
+      const all = (j.data || []).filter(m => !/embed/i.test(m.id));   // (roles first, as the model menu has them)
+      return [...all.filter(m => m.owned_by === "hearth-role"), ...all.filter(m => m.owned_by !== "hearth-role")]
+        .map(m => ({ value: m.id, desc: m.owned_by === "hearth-role" ? "role" : (m.owned_by || ""), current: m.id === now }));
     }
+    if (cmd === "mode") return AGENT_MODES.map(m => ({ value: m, desc: MODE_SAYS[m], current: m === agent?.mode }));
+    if (cmd === "effort") return Object.keys(EFFORT_SAYS).map(e => ({ value: e, desc: EFFORT_SAYS[e], current: e === (agent?.effort || "low") }));
+    if (cmd === "think") return THINK_LEVELS.map(l => ({ value: l || "off", desc: l ? "" : "the fast lane", current: l === deepThink }));
   } catch {}
   return [];
 }
@@ -1842,12 +1924,13 @@ async function updatePalette(){
   if (!spaced) {
     palMode = "cmd";
     if (!cmd) refreshCustomCmds();  // (picked up as they are added)
-    return showPalette([...COMMANDS.filter(c => c.name.startsWith(cmd)).map(c => ({ value: c.name, label: "/" + c.name, desc: c.desc, arg: c.arg })),
-      ...customCmds.filter(c => c.name.startsWith(cmd) && !COMMANDS.some(b => b.name === c.name))
+    const fits = [...COMMANDS.filter(c => c.name.startsWith(cmd)), ...COMMANDS.filter(c => cmd && !c.name.startsWith(cmd) && c.name.includes(cmd))];  // (those that start with it first)
+    return showPalette([...fits.filter(c => !_mineFirst(c.name)).map(c => ({ value: c.name, label: "/" + c.name, desc: c.desc, arg: c.arg })),
+      ...customCmds.filter(c => c.name.startsWith(cmd) && (!_isCommand(c.name) || _mineFirst(c.name)))
         .map(c => ({ value: c.name, label: "/" + c.name + (c.hint ? " " + c.hint : ""), desc: c.description + " (yours)", custom: true }))]);
   }
   const c = COMMANDS.find(x => x.name === cmd);
-  if (!c || !_PICK_CMDS.has(cmd)) return hidePalette();
+  if (!c || !_PICK_CMDS.has(cmd) || ((cmd === "mode" || cmd === "effort") && !agent)) return hidePalette();
   if (_argCache.cmd !== cmd) {
     const items = await _argValues(cmd);
     if (palSeq !== seq) return;
@@ -1855,15 +1938,18 @@ async function updatePalette(){
   }
   palMode = "arg";
   const hit = _argCache.items.filter(it => it.value.toLowerCase().includes(argText.toLowerCase()));
-  showPalette((hit.length ? hit : _argCache.items).map(it => ({ value: it.value, label: it.value, desc: it.desc })),
-              _argCache.items.length ? "" : `no ${c.arg}s available`);
+  const shown = hit.length ? hit : _argCache.items;
+  showPalette(shown.map(it => ({ value: it.value, label: it.value + (it.current ? " ✓" : ""), desc: it.desc })),
+              _argCache.items.length ? "↑ ↓ to move · Enter to choose · Esc to leave it as it is" : `no ${c.arg}s available`,
+              argText ? 0 : Math.max(0, shown.findIndex(it => it.current)));   // (it opens on the one in use)
 }
-function showPalette(items, foot){
-  palItems = items; palActive = 0;
+function showPalette(items, foot, active = 0){
+  palItems = items; palActive = active;
   if (!items.length && !foot) return hidePalette();
-  palEl().innerHTML = items.map((it, i) => `<div class="pitem${i === 0 ? " active" : ""}" data-i="${i}"><span class="pname">${escapeHtml(it.label || it.value)}</span><span class="pdesc">${escapeHtml(it.desc || "")}</span></div>`).join("")
+  palEl().innerHTML = items.map((it, i) => `<div class="pitem${i === active ? " active" : ""}" data-i="${i}"><span class="pname">${escapeHtml(it.label || it.value)}</span><span class="pdesc">${escapeHtml(it.desc || "")}</span></div>`).join("")
     + (foot ? `<div class="phint">${escapeHtml(foot)}</div>` : "");
   palEl().classList.remove("hidden");
+  palEl().querySelector(".pitem.active")?.scrollIntoView({ block: "nearest" });
 }
 function hidePalette(){ palSeq++; palItems = []; palMode = null; palEl().classList.add("hidden"); }
 function renderActive(){ [...palEl().querySelectorAll(".pitem")].forEach((el, i) => { const on = i === palActive; el.classList.toggle("active", on); if (on) el.scrollIntoView({ block: "nearest" }); }); }
@@ -1879,14 +1965,14 @@ function acceptPalette(){
   $("input").value = "/" + cmd + " " + it.value; hidePalette(); send();
 }
 palEl().addEventListener("mousedown", (e) => { const row = e.target.closest(".pitem"); if (!row) return; e.preventDefault(); palActive = +row.dataset.i; acceptPalette(); });
-const _PICK_CMDS = new Set(["enable", "disable", "provider", "model"]);  // (their arguments have a list to pick from)
+const _PICK_CMDS = new Set(["enable", "disable", "provider", "model", "mode", "effort", "think"]);  // (their arguments have a list to pick from)
 const _ARG_CMDS = new Set(COMMANDS.filter(c => c.arg).map(c => c.name));  // /code <folder>, /mode plan … are commands too
 function looksLikeCommand(text){
   const m = text.match(/^\/(\w[\w-]*)(?:\s+(.*))?$/);
   if (!m) return false;
   const cmd = m[1].toLowerCase(), rest = (m[2] || "").trim();
-  if (!(COMMANDS.some(c => c.name === cmd) || cmd === "new" || cmd === "mcp")) return false;
-  return _ARG_CMDS.has(cmd) ? true : rest === "";
+  if (!_isCommand(cmd) || _mineFirst(cmd)) return false;
+  return _ARG_CMDS.has(CMD_ALIAS[cmd] || cmd) ? true : rest === "";
 }
 
 // ── attachments ──────────────────────────────────────────────────────────────
@@ -2367,7 +2453,9 @@ async function leaveConversation(){
   if (lesson) await endLesson(false);
 }
 // ── composer (4.15): the "+" menu, and the context meter ──
+let lastContext = null;   // (what /context says)
 function showContext(c){
+  lastContext = c || null;
   const el = $("ctxmeter"); if (!el) return;
   if (!c || !c.limit) { el.classList.add("hidden"); return; }
   // what the history may fill is its share of the context (the rest: the answer, tools)
@@ -2568,13 +2656,13 @@ function renderAgentBar(){
 }
 async function startAgent(root){
   const j = await agentApi("POST", "sessions", { root, model: "coding" });
-  agent = { sid: j.id, root: j.root || root, mode: j.mode || "default" };
+  agent = { sid: j.id, root: j.root || root, mode: j.mode || "default", model: j.model, effort: j.effort };
   if (!currentConvId) { currentConvId = _uuid(); saveChatOpts(); }  // (options chosen before the first message stay with it)
   rememberAgent(); renderAgentBar();
 }
 async function resumeAgent(sid){
   const j = await agentApi("GET", "sessions/" + sid);
-  agent = { sid, root: j.root, mode: j.mode || (j.auto ? "bypass" : "default") };
+  agent = { sid, root: j.root, mode: j.mode || (j.auto ? "bypass" : "default"), model: j.model, effort: j.effort };
   renderAgentBar();
 }
 async function setAgentMode(m){
@@ -2729,7 +2817,7 @@ async function refreshCustomCmds(){ try { customCmds = (await (await fetch("/api
 refreshCustomCmds();
 function _customCmd(text){  // (any /word not built in: the server says whether it's one of yours)
   const m = text.match(/^\/([a-z0-9][a-z0-9_:-]*)(?:\s|$)/);
-  return m && !COMMANDS.some(c => c.name === m[1]) && m[1] !== "new" && m[1] !== "mcp" ? m[1] : null;
+  return m && (!_isCommand(m[1]) || _mineFirst(m[1])) ? m[1] : null;
 }
 async function send(){
   if (streaming) { controller?.abort(); return; }

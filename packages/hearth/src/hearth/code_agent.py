@@ -659,6 +659,20 @@ class CodeAgent:
         session), "p" (always in this project: the rule `keep` is saved) or "n"."""
         if shown:
             print(shown)
+        from . import term
+        if term.interactive():  # (4.23) a list to choose from, as Claude Code asks: arrows or a digit; Esc is no
+            items = [("y", "Yes", "")]
+            if always_is is not None:
+                items.append(("a", f"Yes, and always {_plain(always_is)}", "for this session"))
+            if keep:
+                items.append(("p", f"Yes, and always in this project: {_plain(keep)}", "kept as a rule"))
+            items.append(("n", "No", "esc"))
+            # What is asked stays on the screen in full, above the list: a long command is
+            # not cut to one line there. Ctrl-C ends the task, as it did at the [y/N].
+            print(f"  {_YEL}⚠ {_plain(what)}?{_RST}")
+            got = term.pick("May it?", items, esc="Esc or n says no", letters=True, fresh=True, interrupt=True) or "n"
+            print(f"  {_DIM}↳ {next(label for value, label, _ in items if value == got)}{_RST}")
+            return got
         choices = (f"[y]es / [a]lways {always_is} / [N]o" if always_is is not None else "[y/N]")
         if keep:
             choices = choices.replace(" / [N]o", "").replace("[y/N]", "[y]es") + f" / [p]roject: {_plain(keep)} / [N]o"

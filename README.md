@@ -11,11 +11,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-22)
+## Today's commits (2026-12-23)
 
 Latest first.
 
-- [`333a4c5`](https://github.com/yumima/hearth/commit/333a4c5) think reaches an OpenAI-compatible server on this machine or network
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
@@ -69,9 +68,9 @@ it. What was in use stays in use if that fails.
 
 | Command | What it does |
 |---|---|
-| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another. A long session is summarised before it outgrows the model's window (kept in `~/.hearth/agent/progress`); `/compact` does it by hand. Its commands run in a sandbox (no network, writes only in the project; `/sandbox`), long ones in the background; hooks (`~/.hearth/agent/hooks.json`, Claude Code's format) can check its steps. After its changes it runs the project's tests (`/verify` sets the command), and hands broad questions to a read-only helper (`explore`; more in `.hearth/agents/*.md`), and pages that need clicking through to a browser helper (`browse`) with a browser of its own. Skills in `~/.hearth/skills` (and a trusted project's `.hearth/skills`) are loaded when a task fits them. `/help` lists the rest |
+| `hearth` | a coding agent for the folder you are in: it reads, and asks before it changes a file, runs a command or goes to the web. A file that runs things by itself is asked about each time, even after "always". It asks once whether you trust the folder, and starts the engine if need be. `hearth code FOLDER` for another. A long session is summarised before it outgrows the model's window (kept in `~/.hearth/agent/progress`); `/compact` does it by hand. Its commands run in a sandbox (no network, writes only in the project; `/sandbox`), long ones in the background; hooks (`~/.hearth/agent/hooks.json`, Claude Code's format) can check its steps. After its changes it runs the project's tests (`/verify` sets the command), and hands broad questions to a read-only helper (`explore`; more in `.hearth/agents/*.md`), and pages that need clicking through to a browser helper (`browse`) with a browser of its own. Skills in `~/.hearth/skills` (and a trusted project's `.hearth/skills`) are loaded when a task fits them. Typing `/` lists the commands under the line (↑ ↓, Tab, Enter), `@` the files; `/model`, `/mode`, `/effort` and `/resume` open a list to choose from with the arrow keys, as approvals do; Shift+Tab goes to the next mode. The commands have Claude Code's names where hearth has the same thing (`/rewind`, `/permissions`, `/cost`, `/export`, `/review`, …). `/help` lists the rest |
 | `hearth -p "…"` | one task and its answer, for scripts: in a folder you trust, it edits without asking — not files that run things by themselves (git config and hooks, `.envrc`, editor, CI and test settings) — and runs no commands and uses no web. `--yolo` does all of it unasked |
-| `hearth chat` | chat in the terminal, without files (`/chat` and `/code` go from one to the other) |
+| `hearth chat` | chat in the terminal, without files (`/chat` and `/code` go from one to the other); the same line, menus and command names as the coding agent's (`/model` lists the models) |
 | `hearth client` | the chat window, with the engine started. `client install` builds it and adds **Hearth** to the app menu, `client uninstall` takes it out; `client --help` has its own commands |
 | `hearth setup` | install the model that suits this computer, and natural voices |
 | `hearth model` · `model suggest` | what is here and what it is used for (`--json` for scripts) · what suits this computer |

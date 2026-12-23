@@ -24,6 +24,9 @@ Judged by a person, once per release, in the window and in the terminal, against
 - [ ] `-p` reads stdin and prints only the answer with `-q`
 - [ ] Status line: model, context used, tokens/s
 - [ ] `/help` lists every command; `/compact`, `/context`, `/clear` work
+- [ ] Typing `/` shows the commands under the line, `@` the files; ↑ ↓ move, Tab completes, Enter takes it
+- [ ] `/model` lists every model with the one in use marked; ↑ ↓ and Enter switch, Esc leaves it — the same in `hearth`, `hearth chat` and the window
+- [ ] Shift+Tab goes to the next mode (shown under the line); an approval is a list (Yes / always / No), Esc is no
 
 ## Parity notes
 For each failed line, note what Claude and Gemini do instead.
