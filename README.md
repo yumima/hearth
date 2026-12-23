@@ -11,17 +11,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-21)
+## Today's commits (2026-12-22)
 
 Latest first.
 
-- [`026a3a1`](https://github.com/yumima/hearth/commit/026a3a1) model check: 2,000 tokens for one that thinks all the same (R.13)
-- [`314109b`](https://github.com/yumima/hearth/commit/314109b) 0.5.7: Muse Glimmer 1.5 in its own chat format; hearth update is counted (R.13)
-- [`8f48f10`](https://github.com/yumima/hearth/commit/8f48f10) site: why Muse Glimmer 1.5 doesn't work yet, and a command that names a build
-- [`a334c58`](https://github.com/yumima/hearth/commit/a334c58) comfyui: found beside the checkout, wherever that is
-- [`abd63c5`](https://github.com/yumima/hearth/commit/abd63c5) 0.5.6 is out (R.12)
-- [`50417a7`](https://github.com/yumima/hearth/commit/50417a7) 0.5.6: hearth update ollama, hearth model update, the command line gone over (R.12)
-- [`dd4b2fa`](https://github.com/yumima/hearth/commit/dd4b2fa) cli: gone over; `hearth update ollama` and `hearth model update` (R.12)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
