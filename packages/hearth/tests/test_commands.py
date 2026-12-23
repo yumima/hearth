@@ -1,5 +1,7 @@
 """The terminal's command table (4.23): one list for the chat and the coding agent."""
 
+import os
+
 from hearth import commands, term
 
 
@@ -53,7 +55,8 @@ def test_the_editors_history_takes_over_readlines(monkeypatch, tmp_path):
     term._remember("two\nlines")                                            # (said twice running: kept once)
     monkeypatch.setattr(term, "_lines", None)
     assert term._history() == ["git status", "plain", "two\nlines"]         # (its own file now, the old lines in it)
-    assert (tmp_path / "hearth" / "history.jsonl").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":  # (private to the person; Windows has no such bits)
+        assert (tmp_path / "hearth" / "history.jsonl").stat().st_mode & 0o777 == 0o600
     monkeypatch.setattr(term, "_lines", None)
 
 
