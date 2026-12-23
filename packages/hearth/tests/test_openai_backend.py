@@ -186,3 +186,39 @@ def test_stream_does_not_replay_after_first_byte():
     with pytest.raises(httpx.ReadError):
         asyncio.run(drain())
     assert calls["n"] == 1, f"stream was re-issued {calls['n']}x — bytes would be replayed"
+
+
+def _strict(seen):
+    """A local proxy to an API that refuses fields it does not know."""
+    def handler(request):
+        import json
+        body = json.loads(request.content)
+        seen.append(body)
+        if "chat_template_kwargs" in body or "reasoning_effort" in body:
+            return httpx.Response(400, json={"error": {"message": "unknown parameter"}})
+        if body.get("stream"):
+            return httpx.Response(200, stream=httpx.ByteStream(b"data: {}\n\ndata: [DONE]\n\n"))
+        return httpx.Response(200, json={"ok": True})
+    return handler
+
+
+def test_a_server_that_refuses_the_think_fields_is_asked_again_without_them_and_then_spared():
+    seen = []
+    b = _backend(_strict(seen))
+    assert asyncio.run(b.chat_think({"model": "m"}, "low")) == {"ok": True}
+    assert [("chat_template_kwargs" in s, "reasoning_effort" in s) for s in seen] == [(True, True), (False, False)]
+    assert asyncio.run(b.chat_think({"model": "m"}, False)) == {"ok": True} and len(seen) == 3  # (not tried again)
+
+
+def test_the_same_for_a_stream_and_another_refusal_stands():
+    seen = []
+    b = _backend(_strict(seen))
+
+    async def read(payload):
+        return b"".join([c async for c in b.chat_stream_think(payload, False)])
+
+    assert b"[DONE]" in asyncio.run(read({"model": "m"})) and len(seen) == 2 and b._plain_think
+    c = _backend(lambda request: httpx.Response(400, text="bad request"))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(c.chat_think({"model": "m"}, False))
+    assert not c._plain_think  # (refused without the fields too: not theirs to answer for)

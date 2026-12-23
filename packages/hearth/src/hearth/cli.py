@@ -1013,25 +1013,7 @@ def cmd_token(args: argparse.Namespace) -> int:
     return 2
 
 
-def _where(url: str) -> str | None:
-    """'local' (this computer or its private network), 'off', or None (not an address)."""
-    import ipaddress
-    from urllib.parse import urlsplit
-    try:
-        u = urlsplit(url or "")
-        host = u.hostname
-    except ValueError:
-        return None
-    if u.scheme not in ("http", "https") or not host:
-        return None
-    if host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".home.arpa", ".internal")) or "." not in host:
-        return "local"  # (a one-word name is one the local network answers for)
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return "off"  # (a name: where it points can change; treated as off the machine)
-    shared = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")  # (a private overlay: Tailscale's)
-    return "local" if shared or ((ip.is_loopback or ip.is_private or ip.is_link_local) and not ip.is_global) else "off"
+_where = cfgmod.where  # (config's: the same answer for what a provider is sent)
 
 
 def cmd_provider(args: argparse.Namespace) -> int:

@@ -13,13 +13,14 @@ The request is already in OpenAI shape, so this is a near-pure passthrough: we
 attach an Authorization header and stream the response bytes unchanged. The
 gateway pops hearth's `think` extension before we ever see the payload, so cloud
 APIs never receive a non-standard field; for a server on this machine or network
-the gateway adds what `think_fields` gives instead. Model lifecycle (pull/delete)
+the gateway sends it as `with_think` writes it instead. Model lifecycle (pull/delete)
 is not applicable to a remote API.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import AsyncIterator, Awaitable, Callable, TypeVar
 
@@ -48,23 +49,30 @@ _TRANSIENT_STATUS = frozenset({408, 409, 425, 500, 502, 503, 504})
 _RETRY_AFTER_CAP_S = 10.0
 
 T = TypeVar("T")
+log = logging.getLogger("hearth.backends.openai")
+# What a server answers to a field it does not take.
+_REFUSED_FIELD = frozenset({400, 422})
 
 
-def think_fields(think: bool | str, payload: dict) -> dict:
-    """hearth's `think` as a local OpenAI-compatible server takes it.
+def with_think(payload: dict, think: bool | str) -> dict:
+    """The request with hearth's `think` as a local OpenAI-compatible server takes it.
 
     vLLM, llama-server and Strata all read the chat template's enable_thinking
-    from chat_template_kwargs; a level goes as reasoning_effort as well. Off is
-    not sent as a reasoning_effort: vLLM refuses values it does not know. What
-    the request set itself is kept. (2026-12-22, Strata 0.2.37: with `think`
-    only dropped, a request for no thinking spent its tokens on thought.)
+    from chat_template_kwargs; a level goes as reasoning_effort as well. `think`
+    decides, as on the llama-server path: off also takes out a reasoning_effort
+    the request carried (the two would contradict), and is not itself sent as
+    one, since vLLM refuses values it does not know. (2026-12-22, Strata 0.2.37:
+    with `think` only dropped, a request for no thinking spent its tokens on
+    thought.)
     """
     kwargs = payload.get("chat_template_kwargs")
-    kwargs = kwargs if isinstance(kwargs, dict) else {}
-    out: dict = {"chat_template_kwargs": {"enable_thinking": bool(think), **kwargs}}
-    if isinstance(think, str) and "reasoning_effort" not in payload:
-        out["reasoning_effort"] = think
-    return out
+    body = {**payload, "chat_template_kwargs": {**(kwargs if isinstance(kwargs, dict) else {}),
+                                                "enable_thinking": bool(think)}}
+    if isinstance(think, str):
+        body["reasoning_effort"] = think
+    elif think is False:
+        body.pop("reasoning_effort", None)
+    return body
 
 
 def _retry_delay(exc: Exception, attempt: int) -> float | None:
@@ -114,6 +122,7 @@ class OpenAIBackend:
         self._models_cache: tuple[float, list[ModelInfo]] | None = None
         # (checked_at_monotonic, healthy) — see health().
         self._health_cache: tuple[float, bool] | None = None
+        self._plain_think = False  # see _think_refused()
 
     async def health(self) -> bool:
         """Reachability, cached briefly.
@@ -181,7 +190,41 @@ class OpenAIBackend:
                 await asyncio.sleep(delay)
         raise AssertionError("unreachable")  # pragma: no cover
 
-    think_fields = staticmethod(think_fields)  # (the route asks the backend, and only for one that is not remote)
+    # ---- chat, with hearth's `think` (the route asks only of a server on this network)
+    async def chat_think(self, payload: dict, think: bool | str) -> dict:
+        if self._plain_think:
+            return await self.chat(payload)
+        try:
+            return await self.chat(with_think(payload, think))
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in _REFUSED_FIELD:
+                raise
+        out = await self.chat(payload)  # (refused again: it was not our fields, and that error stands)
+        self._think_refused()
+        return out
+
+    async def chat_stream_think(self, payload: dict, think: bool | str) -> AsyncIterator[bytes]:
+        if not self._plain_think:
+            try:
+                async for chunk in self.chat_stream(with_think(payload, think)):
+                    yield chunk
+                return
+            except httpx.HTTPStatusError as e:  # (the status comes before any byte of an answer)
+                if e.response.status_code not in _REFUSED_FIELD:
+                    raise
+            async for chunk in self.chat_stream(payload):
+                yield chunk
+            self._think_refused()
+            return
+        async for chunk in self.chat_stream(payload):
+            yield chunk
+
+    def _think_refused(self) -> None:
+        """A local proxy to a stricter API, say: it took the request without the
+        fields and not with them, so they are left out from here on."""
+        self._plain_think = True
+        log.warning("%s refuses chat_template_kwargs or reasoning_effort: `think` is dropped for it, as for a "
+                    "provider off this network", self.name)
 
     # ---- chat ------------------------------------------------------------
     async def chat(self, payload: dict) -> dict:
