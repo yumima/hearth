@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`15ab1da`](https://github.com/yumima/hearth/commit/15ab1da) 0.5.8: the terminals and the window as Claude Code is used (4.23)
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
