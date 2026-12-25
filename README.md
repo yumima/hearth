@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`e19009b`](https://github.com/yumima/hearth/commit/e19009b) The website serves the install scripts exactly as released
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
