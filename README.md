@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`f0f51a9`](https://github.com/yumima/hearth/commit/f0f51a9) Release notes 0.5.9: without the note on the website's count
 - [`e19009b`](https://github.com/yumima/hearth/commit/e19009b) The website serves the install scripts exactly as released
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
