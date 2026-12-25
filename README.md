@@ -11,12 +11,10 @@ This repository is all of it: `packages/hearth` (the engine and the command) and
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
 users; hearth knows nothing of finance.
 
-## Today's commits (2026-12-24)
+## Today's commits (2026-12-25)
 
 Latest first.
 
-- [`89f7f98`](https://github.com/yumima/hearth/commit/89f7f98) 0.5.9: hearth reports nothing; the count of downloads is the website's
-- [`28a1b8a`](https://github.com/yumima/hearth/commit/28a1b8a) The count of downloads is the website's: not in the install scripts, nor in hearth update
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
@@ -40,8 +38,7 @@ whose hashes it carries. Then the setup page opens: it says what the computer ca
 do, and lists the models that suit it. Options: `--no-client`, `--no-autostart`,
 `--no-open`.
 
-hearth reports nothing. The website counts installs by country; its install command says so
-and how to turn it off.
+hearth reports nothing.
 
 | | |
 |---|---|
