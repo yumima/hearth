@@ -95,6 +95,8 @@ class FakeOllama:
                     outer.created.append(body)
                     outer.models[body["model"]] = outer.serves.get(body["model"], catalog.digest_of(body["model"]) or "d" * 64)
                     return self._reply({"status": "success"})
+                if self.path == "/api/show":
+                    return self._reply({"details": {"format": "gguf"}})
                 if self.path == "/api/copy":
                     outer.models[body["destination"]] = outer.models[body["source"]]
                     return self._reply({})

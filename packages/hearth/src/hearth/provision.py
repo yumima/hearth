@@ -62,6 +62,7 @@ class Job:
     vision: bool = False   # with its image reader, whether or not there is room for it
     only_get: bool = False  # neither checked nor used
     model: str = ""        # the name of the one an address turned out to be
+    orders: str = ""       # what its template has that none needs, used in spite of it
     stop: threading.Event = field(default_factory=threading.Event)
 
     def as_dict(self) -> dict:
@@ -315,19 +316,23 @@ def reformat(base_url: str, model: str) -> bool:
     return True
 
 
+class Orders(Problem):
+    """A text that comes with the model has orders to an agent in it, or can't be read."""
+
+
 def _no_orders(model: str, texts: dict[str, str]) -> None:
-    """Raises Problem if a text that comes with the model has orders to an agent in it."""
+    """Raises Orders if a text that comes with the model has orders to an agent in it."""
     for name, text in texts.items():
         if what := orders.found(text):
-            raise Problem(f"{model} is not installed: its {name} has in it what none needs, {what}. Such text can make an "
-                          "agent run a stranger's program. Nothing of it was run. Look for another publisher's copy.")
+            raise Orders(f"{model} is refused: its {name} has in it what none needs, {what}. Such text can make an "
+                         "agent run a stranger's program. Nothing of it was run. Look for another publisher's copy.")
 
 
 def _templates(model: str, read: Callable[[int], bytes]) -> dict[str, str]:
     try:
         return {"chat template": "\n".join(orders.templates(read).values())}
     except orders.Unreadable as e:
-        raise Problem(f"{model} is not installed: what its file says of itself could not be read ({e}).") from None
+        raise Orders(f"{model} is refused: what its file says of itself could not be read ({e}).") from None
 
 
 def _look_ahead(model: str, url: str, headers: dict) -> None:
@@ -339,11 +344,14 @@ def _look_ahead(model: str, url: str, headers: dict) -> None:
 
 
 def look_at(base_url: str, model: str) -> None:
-    """The same of one that Ollama got by itself: its template and system prompt, and
-    the template in its file, where that may be read (a system service's may not)."""
-    known = about(base_url, model)
-    if not known:
-        log.warning("%s: Ollama did not say what is in it: its chat template was not looked at", model)
+    """The same of one that Ollama has: its template and system prompt, and the
+    template in its file, where that may be read (a system service's may not)."""
+    for wait in (0, 1, 3):
+        time.sleep(wait)
+        if known := about(base_url, model):
+            break
+    else:
+        raise Problem(f"Ollama does not say what is in {model}, so its chat template could not be looked at. Try again.")
     said = known.get("messages")
     _no_orders(model, {"template": str(known.get("template") or ""), "system prompt": str(known.get("system") or ""),
                        "example conversation": "\n".join(str(m.get("content") or "") for m in said if isinstance(m, dict))
@@ -383,7 +391,7 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
                 try:
                     with open(where / f["name"], "rb") as got:  # what came, whatever was shown before
                         _no_orders(model, _templates(model, got.read))
-                except Problem:
+                except Orders:
                     finished_with(where)
                     raise
             job.done = sum(g["size"] for g in files[:files.index(f) + 1])
@@ -617,7 +625,7 @@ class Provisioner:
             overrule: set = set()
             if anyway:  # in spite of what they were told, and of nothing else
                 overrule = {*before.overrule, before.reason} - {""} if before and (before.reason or before.overrule) \
-                    else {"changed", "checks"}
+                    else {"changed", "checks", "orders"}
             if before is not None and not before.finished:
                 before.overrule |= overrule
                 return before  # asked for twice is asked for once
@@ -708,17 +716,28 @@ class Provisioner:
             else:
                 self._need_disk(size, self.models_dir())
                 pull(base, model, job)
-                if not catalog.digest_of(model):
-                    try:
-                        look_at(base, model)
-                    except Problem:
-                        self._delete(model)
-                        raise
             have = _named(_models(base), model)
             if have is None:
                 raise Problem(f"{model} was downloaded, and Ollama does not list it")
+            if not self._tested(model, have):
+                try:
+                    look_at(base, model)
+                except Orders:
+                    try:
+                        self._delete(model)
+                    except (Problem, httpx.HTTPError) as e:  # (it is looked at again before it is used)
+                        log.warning("%s is refused, and could not be removed: %s", model, e)
+                    raise
             changed = f"{model} has changed since it was tested with hearth. Update hearth, or use it anyway."
         else:
+            if not self._tested(model, have):  # got with Ollama itself, or by an earlier hearth
+                try:
+                    look_at(base, model)
+                except Orders as e:
+                    if "orders" not in job.overrule:
+                        job.reason = "orders"
+                        raise
+                    job.orders = str(e)
             changed = (f"The {model} that is here is not the build that was tested with hearth. Use it anyway, or remove "
                        "it and install it again.")
         want = catalog.digest_of(model)
@@ -726,6 +745,11 @@ class Provisioner:
             job.reason = "changed"
             raise Problem(changed)
         return have
+
+    @staticmethod
+    def _tested(model: str, have: dict) -> bool:
+        """Is it, to the byte, what hearth was tested with?"""
+        return bool(want := catalog.digest_of(model)) and have.get("digest") == want
 
     def _model(self, job: Job) -> None:
         base = self.ollama().base_url
@@ -776,6 +800,8 @@ class Provisioner:
         job.message = self._outcome(res, on_gpu, hw, model, split)
         if res.failed:
             job.message += " In use although " + "; ".join(res.failed) + "."
+        if job.orders:
+            job.message += f" In use although: {job.orders}"
         if model != job.what:
             job.message += f" It is called {model}."
         if note:
@@ -811,9 +837,9 @@ class Provisioner:
                 build(base, model, recipe, self.build_dir(model), job)
             else:
                 pull(base, model, job)
-                if not catalog.digest_of(model):
-                    look_at(base, model)
             info = _named(_models(base), model) or {}
+            if not self._tested(model, info):
+                look_at(base, model)
             if (want := catalog.digest_of(model)) and info.get("digest") != want:
                 raise Problem("what is published now is not what was tested with hearth. Update hearth")
             if "completion" in (about(base, model).get("capabilities") or []):
