@@ -45,7 +45,6 @@ from .provision import Problem, fetch
 
 RELEASES = "https://github.com/yumima/hearth/releases"
 MARKER = ".hearth-install"
-COUNTER = "https://yumima-downloads.yumima.workers.dev/hit?p=hearth"  # (the install scripts have it, too)
 OLLAMA_PORT = 11436  # its own, beside an Ollama the person may have on 11434
 _WIN = sys.platform == "win32"
 # What can go wrong on a person's computer, said in a line rather than a traceback.
@@ -744,19 +743,6 @@ def _back(old: dict, saved: Path | None, run: bool, changed: bool = True) -> tup
     return not trouble, "; ".join(trouble)
 
 
-def _count(rel: Release, say: Say) -> None:
-    """One more download, for the map, as the install scripts do it: the country and
-    nothing else is kept. Only of a published release, not a test's; it may fail."""
-    if (os.environ.get("CI") or os.environ.get("HEARTH_NO_COUNT") or os.environ.get("DO_NOT_TRACK", "") not in ("", "0")
-            or not rel.base.startswith("https://github.com/")):
-        return
-    say("(Counted by country only, for the map on yumima.github.io; DO_NOT_TRACK=1 turns that off.)")
-    try:
-        httpx.post(COUNTER, timeout=5.0)
-    except httpx.HTTPError:
-        pass
-
-
 def update(rel: Release, say: Say) -> None:
     if not managed():
         raise Problem("This hearth was not made by its installer (a source checkout?): update it where it came from.")
@@ -770,7 +756,6 @@ def update(rel: Release, say: Say) -> None:
     run = _running()
     _switch({"version": rel.version, "ollama": ollama, "client": client}, old, run, say)
     _tidy()
-    _count(rel, say)
     say(f"hearth {rel.version} is ready.")
 
 
