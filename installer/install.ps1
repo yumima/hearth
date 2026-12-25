@@ -7,9 +7,6 @@
 # Everything goes into one folder, and `hearth uninstall` removes it. An Ollama, a
 # hearth or a Python that is already here is not touched. This script fetches uv
 # and hearth, checks both against the hashes below, and lets hearth do the rest.
-# It adds one to the count of downloads by country on https://yumima.github.io/ (the
-# country and nothing else is kept). $env:DO_NOT_TRACK = '1' or $env:HEARTH_NO_COUNT = '1'
-# turns that off; automated runs (CI) are not counted.
 # (Plain ASCII: PowerShell 5.1 reads a file without a byte-order mark as ANSI.)
 & {
     $ErrorActionPreference = 'Stop'
@@ -68,12 +65,6 @@
     $Requirements = Join-Path $Down 'hearth-requirements.txt'
     Get-Checked "$BaseUrl$Wheel" $WheelFile $WheelSha256
     Get-Checked "${BaseUrl}hearth-requirements.txt" $Requirements $RequirementsSha256
-    # One more download, for the map; the install does not mind when it fails. Only of
-    # a published release, not a test's.
-    if (-not $env:CI -and -not $env:HEARTH_NO_COUNT -and (-not $env:DO_NOT_TRACK -or $env:DO_NOT_TRACK -eq '0') -and $BaseUrl -like 'https://github.com/*') {
-        Write-Output '(Counted by country only, for the map on yumima.github.io; DO_NOT_TRACK=1 turns that off.)'
-        try { Invoke-WebRequest -UseBasicParsing -Method Post -TimeoutSec 5 -Uri 'https://yumima-downloads.yumima.workers.dev/hit?p=hearth' | Out-Null } catch { }
-    }
 
     # Nothing of the person's own Python or uv settings has a part in it.
     $Saved = @{}

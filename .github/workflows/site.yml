@@ -38,6 +38,25 @@ jobs:
           gh release download --repo "${{ github.repository }}" --pattern 'install.*' --pattern SHA256SUMS --dir scripts
           (cd scripts && grep ' install\.' SHA256SUMS | sha256sum -c -)
           cp scripts/install.sh scripts/install.ps1 site/
+      # As released, but for a few lines the landing page's source keeps for the copies served
+      # here (as it keeps the clone record). They go after the check of the download. A fork
+      # serves the scripts as released.
+      - name: The served copies' own lines
+        if: github.repository == 'yumima/hearth'
+        run: |
+          set -euo pipefail
+          for f in sh ps1; do
+            if grep -qi 'counted by country' "site/install.$f"; then continue; fi  # 0.5.4 to 0.5.8 were released with them
+            after='^    \(fetch\|Get-Checked\) .*hearth-requirements\.txt"'
+            if curl -fsS --retry 3 "https://yumima.github.io/hearth-install-lines.$f" -o "lines.$f" &&
+               head -n 1 "lines.$f" | grep -q '^    # Added by https://yumima.github.io/' &&
+               [ "$(grep -c "$after" "site/install.$f")" = 1 ]; then
+              sed -i "/$after/r lines.$f" "site/install.$f"
+            else
+              echo "::warning::install.$f is served as released, without its own lines"
+            fi
+          done
+          sh -n site/install.sh
       - name: Its version, date and download count
         env:
           GH_TOKEN: ${{ github.token }}
