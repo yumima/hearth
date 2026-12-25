@@ -94,9 +94,10 @@ then used. `--download-only` stops before the check. An image reader (mmproj) co
 it where there is room; `--vision` insists on it (as a model of its own, `…-vision`). `use` and `remove` take the address, too.
 
 A model whose chat template or system prompt has a command, a program or hidden text in it
-is not installed, by address or from ollama.com: such text can make an agent run a
+is refused by `hearth model install`, by address or from ollama.com: such text can make an agent run a
 stranger's program. The template of one from an address is looked at before the download.
-This finds plain cases; it does not judge the weights. Where Ollama runs as a system service
+One that is here already is looked at before `hearth model use` gives it the chat; if you know
+it to be harmless, `--force` uses it. This finds plain cases; it does not judge the weights. Where Ollama runs as a system service
 whose files hearth can't read, only what Ollama tells of a model it got itself is looked at.
 
 Whether Ollama can run a model's architecture shows when it is loaded: if it can't, what
