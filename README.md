@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`89f7f98`](https://github.com/yumima/hearth/commit/89f7f98) 0.5.9: hearth reports nothing; the count of downloads is the website's
 - [`28a1b8a`](https://github.com/yumima/hearth/commit/28a1b8a) The count of downloads is the website's: not in the install scripts, nor in hearth update
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
