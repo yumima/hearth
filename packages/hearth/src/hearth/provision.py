@@ -23,7 +23,7 @@ from typing import Callable
 
 import httpx
 
-from . import catalog, filelock, hardware, paths, source
+from . import catalog, filelock, hardware, orders, paths, source
 from . import config as cfgmod
 from .model_check import SLOW_CPU, SLOW_GPU, Checker, Stopped
 from .source import Problem
@@ -315,6 +315,47 @@ def reformat(base_url: str, model: str) -> bool:
     return True
 
 
+def _no_orders(model: str, texts: dict[str, str]) -> None:
+    """Raises Problem if a text that comes with the model has orders to an agent in it."""
+    for name, text in texts.items():
+        if what := orders.found(text):
+            raise Problem(f"{model} is not installed: its {name} has in it what none needs, {what}. Such text can make an "
+                          "agent run a stranger's program. Nothing of it was run. Look for another publisher's copy.")
+
+
+def _templates(model: str, read: Callable[[int], bytes]) -> dict[str, str]:
+    try:
+        return {"chat template": "\n".join(orders.templates(read).values())}
+    except orders.Unreadable as e:
+        raise Problem(f"{model} is not installed: what its file says of itself could not be read ({e}).") from None
+
+
+def _look_ahead(model: str, url: str, headers: dict) -> None:
+    """The template of a file that is still to be downloaded: some megabytes, not all of them."""
+    with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=httpx.Timeout(60.0, connect=15.0)) as r:
+        if r.status_code != 200:
+            raise Problem(f"{model}: the download answered HTTP {r.status_code}")
+        _no_orders(model, _templates(model, orders.reader(r.iter_bytes(1 << 16))))
+
+
+def look_at(base_url: str, model: str) -> None:
+    """The same of one that Ollama got by itself: its template and system prompt, and
+    the template in its file, where that may be read (a system service's may not)."""
+    known = about(base_url, model)
+    if not known:
+        log.warning("%s: Ollama did not say what is in it: its chat template was not looked at", model)
+    said = known.get("messages")
+    _no_orders(model, {"template": str(known.get("template") or ""), "system prompt": str(known.get("system") or ""),
+                       "example conversation": "\n".join(str(m.get("content") or "") for m in said if isinstance(m, dict))
+                       if isinstance(said, list) else ""})
+    for path in re.findall(r"^FROM (.*sha256-[0-9a-f]{64})\s*$", str(known.get("modelfile") or ""), re.M):
+        try:
+            with open(path, "rb") as f:
+                _no_orders(model, _templates(model, f.read))
+        except OSError as e:
+            log.warning("%s: its chat template could not be looked at: %s", model, e)
+
+
 def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
     """A model built here from its published files: each downloaded whole and
     checked (an interrupted one goes on where it was), handed to Ollama, and
@@ -322,6 +363,8 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
     removed once Ollama has its own copy."""
     _knows(base_url, recipe.get("renderer", ""))
     files = recipe["files"]
+    for f in files if "url" not in recipe else ():  # (the catalog's are known by their SHA-256)
+        _look_ahead(model, *source.link(recipe["repo"], f))
     job.done, job.total = 0, sum(f["size"] for f in files)
     begun(model)
     where.mkdir(parents=True, exist_ok=True)
@@ -337,6 +380,12 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
                     (where / (f["name"] + ".part")).unlink(missing_ok=True)
                 of.write_text(f["sha256"])
                 fetch(url, where / f["name"], f["sha256"], job, headers)
+                try:
+                    with open(where / f["name"], "rb") as got:  # what came, whatever was shown before
+                        _no_orders(model, _templates(model, got.read))
+                except Problem:
+                    finished_with(where)
+                    raise
             job.done = sum(g["size"] for g in files[:files.index(f) + 1])
         job.message = f"Adding {model} to Ollama…"
         for f in files:
@@ -659,6 +708,12 @@ class Provisioner:
             else:
                 self._need_disk(size, self.models_dir())
                 pull(base, model, job)
+                if not catalog.digest_of(model):
+                    try:
+                        look_at(base, model)
+                    except Problem:
+                        self._delete(model)
+                        raise
             have = _named(_models(base), model)
             if have is None:
                 raise Problem(f"{model} was downloaded, and Ollama does not list it")
@@ -756,6 +811,8 @@ class Provisioner:
                 build(base, model, recipe, self.build_dir(model), job)
             else:
                 pull(base, model, job)
+                if not catalog.digest_of(model):
+                    look_at(base, model)
             info = _named(_models(base), model) or {}
             if (want := catalog.digest_of(model)) and info.get("digest") != want:
                 raise Problem("what is published now is not what was tested with hearth. Update hearth")

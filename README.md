@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`f0f51a9`](https://github.com/yumima/hearth/commit/f0f51a9) Release notes 0.5.9: without the note on the website's count
 - [`e19009b`](https://github.com/yumima/hearth/commit/e19009b) The website serves the install scripts exactly as released
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
@@ -102,6 +103,13 @@ token is used. hearth takes the largest file, up to Q4_K_M, that fits this compu
 compared with its published SHA-256, given to Ollama, checked like any other model, and
 then used. `--download-only` stops before the check. An image reader (mmproj) comes with
 it where there is room; `--vision` insists on it (as a model of its own, `…-vision`). `use` and `remove` take the address, too.
+
+A model whose chat template or system prompt has a command, a program or hidden text in it
+is not installed, by address or from ollama.com: such text can make an agent run a
+stranger's program. The template of one from an address is looked at before the download.
+This finds plain cases; it does not judge the weights. Where Ollama runs as a system service
+whose files hearth can't read, only what Ollama tells of a model it got itself is looked at.
+
 Whether Ollama can run a model's architecture shows when it is loaded: if it can't, what
 was in use stays.
 
