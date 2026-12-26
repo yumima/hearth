@@ -6,8 +6,6 @@ hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice
 agents and MCP tools. Free to use, no signup. Linux, Windows, macOS. `hearth` in a
 folder starts the coding agent; **Hearth** in the app menu, the chat window.
 
-♥ Free to use. If you find it useful, you can [help keep its development going](https://github.com/sponsors/yumima).
-
 This repository is all of it: `packages/hearth` (the engine and the command) and
 `packages/client` (the [chat window](packages/client/README.md)). Two programs,
 installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
