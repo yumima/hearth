@@ -150,7 +150,6 @@ class Supervisor:
         self._cached: bool | None = None  # started with the expert cache? None: an earlier run's, not known
         self.reading: threading.Thread | None = None  # the experts being read ahead
         self._version: tuple[int, ...] = ()  # of the Ollama last started
-        self._served: list[str] = []  # the models in use when it was last started
         self._turn = threading.Lock()  # the watcher and renew() do not both start one
 
     # ── one start ────────────────────────────────────────────────────────────
@@ -171,7 +170,7 @@ class Supervisor:
             try:
                 models = list(self.models())
                 self._version = _version_of(binary)
-                self._cached, self._served = _cache_wanted(models, self._version), models
+                self._cached = _cache_wanted(models, self._version)
                 with open(p, "ab") as out:
                     self._proc = subprocess.Popen(
                         [binary, "serve"], env=_env(self.base_url, self.models_dir, self._cached),
@@ -240,9 +239,9 @@ class Supervisor:
         return True
 
     # ── the expert cache follows the models in use ───────────────────────────
-    def _read_ahead(self, left: Iterable[str] = ()) -> None:
+    def _read_ahead(self) -> None:
         if self._cached and is_up(self.base_url):
-            self.reading = readahead.start(self.base_url, [m for m in dict.fromkeys(self.models()) if catalog.expert_cache([m])], left)
+            self.reading = readahead.start(self.base_url, [m for m in dict.fromkeys(self.models()) if catalog.expert_cache([m])])
 
     def stale(self) -> bool:
         """Do the models in use now want the other setting than Ollama was started with?"""
@@ -255,7 +254,6 @@ class Supervisor:
         sees to it that nothing is using it."""
         if not self._turn.acquire(blocking=False):
             return False  # it ended by itself, and is being started, with the setting wanted now
-        left = self._served
         try:
             with self._lock:
                 if self._stopping.is_set() or not self._pid:
@@ -270,7 +268,7 @@ class Supervisor:
                 time.sleep(0.2)
         finally:
             self._turn.release()
-        self._read_ahead(left)
+        self._read_ahead()
         self.read_ahead_done()
         return is_up(self.base_url)
 

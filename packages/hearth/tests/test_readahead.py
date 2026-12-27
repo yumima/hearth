@@ -59,13 +59,19 @@ def test_a_slow_disk_is_not_waited_for(tmp_path, monkeypatch):
     assert readahead.read(f) == 0
 
 
-def test_the_model_left_is_let_go_of_before_the_next_is_read(monkeypatch):
+def test_models_not_in_use_are_let_go_of_first_but_never_the_file_of_one_that_is(monkeypatch):
+    files = {"used": "/f/a", "its-other-name": "/f/a", "old": "/f/b", "elsewhere": None}
     did = []
-    monkeypatch.setattr(readahead, "file_of", lambda _, m: None if m == "gone" else m)
+
+    class Tags:
+        def json(self):
+            return {"models": [{"name": n} for n in files]}
+    monkeypatch.setattr(readahead.httpx, "get", lambda *a, **k: Tags())
+    monkeypatch.setattr(readahead, "file_of", lambda _, m: files[m])
     monkeypatch.setattr(readahead, "let_go", lambda p: did.append(("let go", p)))
     monkeypatch.setattr(readahead, "read", lambda p: did.append(("read", p)) or 1)
-    readahead.start("http://o", ["new", "both"], ["old", "both", "old", "gone"]).join(5)
-    assert did == [("let go", "old"), ("read", "new"), ("read", "both")]
+    readahead.start("http://o", ["used"]).join(5)
+    assert did == [("let go", "/f/b"), ("read", "/f/a")]
 
 
 def test_an_ollama_that_does_not_answer_costs_nothing():

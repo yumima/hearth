@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`94f5ce2`](https://github.com/yumima/hearth/commit/94f5ce2) 0.5.10: Qwen4-35B-A3B answers faster, with Ollama 0.40.24 or newer
 - [`3e37b07`](https://github.com/yumima/hearth/commit/3e37b07) The expert cache follows the model in use, and the first reply is not slow
 - [`30df08e`](https://github.com/yumima/hearth/commit/30df08e) The expert cache for models that gain: Qwen4-35B-A3B answers 40-95% faster
 - [`294fbc5`](https://github.com/yumima/hearth/commit/294fbc5) The page's counts are the landing page's own

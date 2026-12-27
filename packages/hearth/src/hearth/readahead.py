@@ -16,7 +16,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import BinaryIO, Iterable
+from typing import BinaryIO
 
 import httpx
 
@@ -112,9 +112,9 @@ def read(path: Path) -> int:
 
 
 def let_go(path: Path) -> None:
-    """The file of a model no longer in use may leave the cache now. Its pages, in
-    use until just now, otherwise outlive the ones read ahead: a third of those
-    were gone again by the first reply, which ran at 13 tokens/s instead of 68."""
+    """The file of a model not in use may leave the cache now. Pages of one that ran
+    otherwise outlive the ones read ahead: a third of those were gone again by the
+    first reply, which ran at 12 tokens/s instead of 68. Reading twice did not help."""
     if hasattr(os, "posix_fadvise"):
         fd = os.open(path, os.O_RDONLY)
         try:
@@ -130,19 +130,24 @@ def file_of(ollama: str, model: str) -> Path | None:
     return path if path is not None and path.is_absolute() and path.is_file() else None
 
 
-def start(ollama: str, models: list[str], left: Iterable[str] = ()) -> threading.Thread | None:
-    """In the background, once the models `left` for them are let go of; one at a time, and what goes wrong costs only the head start."""
+def _others(ollama: str, used: set[Path]) -> set[Path]:
+    """The files of the models here that are not in use (two names may have one file)."""
+    here = httpx.get(f"{ollama}/api/tags", timeout=10.0).json().get("models") or []
+    return {p for m in here if (p := file_of(ollama, m["name"])) is not None} - used
+
+
+def start(ollama: str, models: list[str]) -> threading.Thread | None:
+    """In the background, as Ollama starts and has none loaded; one at a time, and what goes wrong costs only the head start."""
     def work() -> None:
         if not _running.acquire(blocking=False):
             return
         try:
-            for model in dict.fromkeys(left):
-                if model not in models and (path := file_of(ollama, model)) is not None:
-                    let_go(path)
-            for model in dict.fromkeys(models):
+            files = {m: p for m in dict.fromkeys(models) if (p := file_of(ollama, m)) is not None}
+            for path in _others(ollama, set(files.values())):
+                let_go(path)
+            for model, path in files.items():
                 t = time.monotonic()
-                path = file_of(ollama, model)
-                if path is not None and (n := read(path)):
+                if n := read(path):
                     log.info("%s: %.1f GB of experts read ahead in %.1f s", model, n / 1e9, time.monotonic() - t)
         except Exception as e:  # noqa: BLE001
             log.debug("read ahead: %s", e)
