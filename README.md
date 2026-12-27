@@ -15,7 +15,8 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
-- [`e01b152`](https://github.com/yumima/hearth/commit/e01b152) The Sponsor button (FUNDING.yml), and the page's support link
+- [`9f15b91`](https://github.com/yumima/hearth/commit/9f15b91) The page's shared script; no support line or button file in the source
+- [`1394c8f`](https://github.com/yumima/hearth/commit/1394c8f) The Sponsor button (FUNDING.yml), and the page's support link
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
