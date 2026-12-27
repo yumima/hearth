@@ -1,0 +1,94 @@
+{
+ "suite": "latency",
+ "suite_version": "1",
+ "kind": "lower",
+ "started": "2026-12-27T05:26:58-08:00",
+ "seconds": 26.2,
+ "env": {
+  "commit": "445df58",
+  "dirty": true,
+  "role": "fast_chat",
+  "hearth": {
+   "engine": "hearth/0.5.10",
+   "name": "hearth",
+   "version": "0.5.10",
+   "contract": "0.5"
+  },
+  "model": "qwen4-uncensored:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.26",
+  "digest": "c677cf6d46eda746dbc83bdc598391c72c5ab9768e4dff2457f6bb50d412de0b",
+  "quant": "Q4_K_M",
+  "size": 36076529722,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "warm-ttft-s",
+   "passed": null,
+   "value": 0.073,
+   "seconds": 0.8,
+   "detail": ""
+  },
+  {
+   "id": "cold-ttft-s",
+   "passed": null,
+   "value": 9.537,
+   "seconds": 11.7,
+   "detail": ""
+  },
+  {
+   "id": "prefill-s-per-1k-tok",
+   "passed": null,
+   "value": 0.642,
+   "seconds": 4.7,
+   "detail": ""
+  },
+  {
+   "id": "decode-s-per-100-tok",
+   "passed": null,
+   "value": 1.574,
+   "seconds": 6.9,
+   "detail": ""
+  },
+  {
+   "id": "tts-first-audio-s",
+   "passed": null,
+   "value": 0.461,
+   "seconds": 0.5,
+   "detail": ""
+  },
+  {
+   "id": "stt-3s-clip-s",
+   "passed": null,
+   "value": 1.607,
+   "seconds": 1.6,
+   "detail": ""
+  }
+ ],
+ "trials": 1,
+ "note": "Ollama 0.40.26, expert cache on",
+ "score": 1.574
+}

@@ -1,0 +1,668 @@
+{
+ "suite": "citations",
+ "suite_version": "1",
+ "kind": "pass",
+ "started": "2026-12-27T06:01:46-08:00",
+ "seconds": 237.5,
+ "env": {
+  "commit": "445df58",
+  "dirty": true,
+  "role": "primary_chat",
+  "hearth": {
+   "engine": "hearth/0.5.10",
+   "name": "hearth",
+   "version": "0.5.10",
+   "contract": "0.5"
+  },
+  "model": "qwen4:35b-a3b",
+  "context": 65536,
+  "ollama": "0.40.26",
+  "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+  "quant": "Q4_K_M",
+  "size": 36981025364,
+  "sampling": {
+   "think": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0
+   },
+   "no_think": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0
+   }
+  },
+  "options": {
+   "draft_num_predict": 0,
+   "num_batch": 2048
+  },
+  "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, 595.112.07"
+ },
+ "tasks": [
+  {
+   "id": "harbor-growth#1",
+   "passed": false,
+   "value": null,
+   "seconds": 21.4,
+   "detail": "no quotations"
+  },
+  {
+   "id": "harbor-outage#1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast#1",
+   "passed": true,
+   "value": null,
+   "seconds": 3.5,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit#1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.9,
+   "detail": ""
+  },
+  {
+   "id": "comet-colour#1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#1",
+   "passed": false,
+   "value": null,
+   "seconds": 1.7,
+   "detail": "no quotations"
+  },
+  {
+   "id": "valve-inspect#1",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "choir-concert#1",
+   "passed": false,
+   "value": null,
+   "seconds": 1.9,
+   "detail": "no quotations"
+  },
+  {
+   "id": "not-there#1",
+   "passed": true,
+   "value": null,
+   "seconds": 4.4,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#2",
+   "passed": true,
+   "value": null,
+   "seconds": 3.1,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage#2",
+   "passed": true,
+   "value": null,
+   "seconds": 1.9,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast#2",
+   "passed": true,
+   "value": null,
+   "seconds": 3.4,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.8,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.0,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit#2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.9,
+   "detail": ""
+  },
+  {
+   "id": "comet-colour#2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#2",
+   "passed": false,
+   "value": null,
+   "seconds": 2.1,
+   "detail": "no quotations"
+  },
+  {
+   "id": "valve-inspect#2",
+   "passed": false,
+   "value": null,
+   "seconds": 2.0,
+   "detail": "no quotations"
+  },
+  {
+   "id": "choir-concert#2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.8,
+   "detail": ""
+  },
+  {
+   "id": "not-there#2",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#3",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage#3",
+   "passed": false,
+   "value": null,
+   "seconds": 1.8,
+   "detail": "no quotations"
+  },
+  {
+   "id": "harbor-forecast#3",
+   "passed": true,
+   "value": null,
+   "seconds": 3.1,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#3",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#3",
+   "passed": true,
+   "value": null,
+   "seconds": 1.9,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit#3",
+   "passed": false,
+   "value": null,
+   "seconds": 2.9,
+   "detail": "no quotations"
+  },
+  {
+   "id": "comet-colour#3",
+   "passed": true,
+   "value": null,
+   "seconds": 3.5,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#3",
+   "passed": true,
+   "value": null,
+   "seconds": 2.0,
+   "detail": ""
+  },
+  {
+   "id": "valve-inspect#3",
+   "passed": false,
+   "value": null,
+   "seconds": 2.1,
+   "detail": "no quotations"
+  },
+  {
+   "id": "choir-concert#3",
+   "passed": true,
+   "value": null,
+   "seconds": 1.8,
+   "detail": ""
+  },
+  {
+   "id": "not-there#3",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.7,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#4",
+   "passed": false,
+   "value": null,
+   "seconds": 2.5,
+   "detail": "no quotations"
+  },
+  {
+   "id": "comet-orbit#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "comet-colour#4",
+   "passed": true,
+   "value": null,
+   "seconds": 3.0,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "valve-inspect#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "choir-concert#4",
+   "passed": false,
+   "value": null,
+   "seconds": 2.3,
+   "detail": "no quotations"
+  },
+  {
+   "id": "not-there#4",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#5",
+   "passed": false,
+   "value": null,
+   "seconds": 3.1,
+   "detail": "no quotations"
+  },
+  {
+   "id": "comet-orbit#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "comet-colour#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.9,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "valve-inspect#5",
+   "passed": false,
+   "value": null,
+   "seconds": 2.1,
+   "detail": "no quotations"
+  },
+  {
+   "id": "choir-concert#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "not-there#5",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#6",
+   "passed": false,
+   "value": null,
+   "seconds": 2.0,
+   "detail": "no quotations"
+  },
+  {
+   "id": "harbor-outage#6",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast#6",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#6",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#6",
+   "passed": true,
+   "value": null,
+   "seconds": 1.7,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit#6",
+   "passed": false,
+   "value": null,
+   "seconds": 2.4,
+   "detail": "no quotations"
+  },
+  {
+   "id": "comet-colour#6",
+   "passed": true,
+   "value": null,
+   "seconds": 3.1,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#6",
+   "passed": false,
+   "value": null,
+   "seconds": 1.9,
+   "detail": "no quotations"
+  },
+  {
+   "id": "valve-inspect#6",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "choir-concert#6",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "not-there#6",
+   "passed": true,
+   "value": null,
+   "seconds": 3.6,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#7",
+   "passed": true,
+   "value": null,
+   "seconds": 3.4,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "harbor-forecast#7",
+   "passed": true,
+   "value": null,
+   "seconds": 3.6,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit#7",
+   "passed": false,
+   "value": null,
+   "seconds": 2.8,
+   "detail": "no quotations"
+  },
+  {
+   "id": "comet-colour#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.7,
+   "detail": ""
+  },
+  {
+   "id": "valve-inspect#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "choir-concert#7",
+   "passed": true,
+   "value": null,
+   "seconds": 2.4,
+   "detail": ""
+  },
+  {
+   "id": "not-there#7",
+   "passed": true,
+   "value": null,
+   "seconds": 3.2,
+   "detail": ""
+  },
+  {
+   "id": "harbor-growth#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.1,
+   "detail": ""
+  },
+  {
+   "id": "harbor-outage#8",
+   "passed": false,
+   "value": null,
+   "seconds": 2.0,
+   "detail": "no quotations"
+  },
+  {
+   "id": "harbor-forecast#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.3,
+   "detail": ""
+  },
+  {
+   "id": "bakery-starter#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.5,
+   "detail": ""
+  },
+  {
+   "id": "bakery-closed#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "comet-orbit#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.8,
+   "detail": ""
+  },
+  {
+   "id": "comet-colour#8",
+   "passed": true,
+   "value": null,
+   "seconds": 3.3,
+   "detail": ""
+  },
+  {
+   "id": "valve-pressures#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.6,
+   "detail": ""
+  },
+  {
+   "id": "valve-inspect#8",
+   "passed": true,
+   "value": null,
+   "seconds": 2.2,
+   "detail": ""
+  },
+  {
+   "id": "choir-concert#8",
+   "passed": true,
+   "value": null,
+   "seconds": 1.9,
+   "detail": ""
+  },
+  {
+   "id": "not-there#8",
+   "passed": true,
+   "value": null,
+   "seconds": 3.2,
+   "detail": ""
+  }
+ ],
+ "trials": 8,
+ "note": "Ollama 0.40.26, HEARTH_MOE_CACHE=0, 8 trials",
+ "score": 0.8068181818181818
+}
