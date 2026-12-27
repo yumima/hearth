@@ -12,6 +12,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -79,12 +80,26 @@ def pid_path() -> Path:
     return paths.home() / "ollama.pid"
 
 
-def _cache_wanted(models: Iterable[str]) -> bool:
-    return (os.environ.get("HEARTH_MOE_CACHE", "1").strip().lower() not in ("0", "off", "false", "no")
+_CACHE_SINCE = (0, 40, 24)  # the first Ollama whose llama-server has --moe-cache-fit
+
+
+def _version_of(binary: str) -> tuple[int, ...]:
+    """(0, 40, 25); () where it does not say."""
+    try:
+        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    found = re.search(r"version is (\d+)\.(\d+)\.(\d+)", out.stdout + out.stderr)
+    return tuple(int(n) for n in found.groups()) if found else ()
+
+
+def _cache_wanted(models: Iterable[str], version: tuple[int, ...]) -> bool:
+    return (version >= _CACHE_SINCE and os.environ.get("HEARTH_MOE_CACHE", "1").strip().lower() not in ("0", "off", "false", "no")
             and catalog.expert_cache(models))
 
 
-def _env(base_url: str, models_dir: str, models: Iterable[str] = ()) -> dict:
+def _env(base_url: str, models_dir: str, expert_cache: bool = False) -> dict:
     # OLLAMA_HOST controls the daemon's bind. Mirror our configured base_url.
     env = {**os.environ, "OLLAMA_HOST": urlsplit(base_url).netloc}
     if models_dir:
@@ -109,7 +124,7 @@ def _env(base_url: str, models_dir: str, models: Iterable[str] = ()) -> dict:
     # since left to itself it pins every expert (19 GB) in RAM the desktop needs.
     # Ollama hands LLAMA_ARG_* on to its llama-server. HEARTH_MOE_CACHE=0 leaves it out.
     # Only for models known to gain: it makes others several times slower.
-    if _cache_wanted(models):
+    if expert_cache:
         env.setdefault("LLAMA_ARG_MOE_CACHE_FIT", "1")
         env.setdefault("LLAMA_ARG_LOAD_MODE", "mmap")
     # Keep the chat model resident longer than Ollama's 5-minute default so a brief
@@ -134,6 +149,7 @@ class Supervisor:
         self._proc: subprocess.Popen | None = None
         self._cached: bool | None = None  # started with the expert cache? None: an earlier run's, not known
         self.reading: threading.Thread | None = None  # the experts being read ahead
+        self._version: tuple[int, ...] = ()  # of the Ollama last started
         self._served: list[str] = []  # the models in use when it was last started
         self._turn = threading.Lock()  # the watcher and renew() do not both start one
 
@@ -154,10 +170,11 @@ class Supervisor:
                 return False
             try:
                 models = list(self.models())
-                self._cached, self._served = _cache_wanted(models), models
+                self._version = _version_of(binary)
+                self._cached, self._served = _cache_wanted(models, self._version), models
                 with open(p, "ab") as out:
                     self._proc = subprocess.Popen(
-                        [binary, "serve"], env=_env(self.base_url, self.models_dir, models),
+                        [binary, "serve"], env=_env(self.base_url, self.models_dir, self._cached),
                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **procs.own_group())
             except OSError as e:
                 log.error("could not run %s: %s", binary, e)
@@ -171,7 +188,7 @@ class Supervisor:
         try:
             pid_path().write_text(json.dumps({
                 "pid": pid, "started": procs.started_at(pid), "base_url": self.base_url,
-                "owner": me, "owner_started": procs.started_at(me), "expert_cache": self._cached}))
+                "owner": me, "owner_started": procs.started_at(me), "expert_cache": self._cached, "version": self._version}))
         except OSError:
             pass
 
@@ -196,7 +213,7 @@ class Supervisor:
             return False
         if owner != os.getpid() and owner_started and procs.started_at(owner) == owner_started:
             return False
-        self._cached = was.get("expert_cache")
+        self._cached, self._version = was.get("expert_cache"), tuple(was.get("version") or ())
         self._own(pid)
         return True
 
@@ -231,7 +248,7 @@ class Supervisor:
         """Do the models in use now want the other setting than Ollama was started with?"""
         if not self._pid or self._cached is None or "LLAMA_ARG_MOE_CACHE_FIT" in os.environ:
             return False  # not ours, not known, or the person's own choice whatever the model
-        return _cache_wanted(self.models()) != self._cached
+        return _cache_wanted(self.models(), self._version) != self._cached
 
     def renew(self, wait_s: float = 30.0) -> bool:
         """End Ollama and start it with what the models in use want. The caller

@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`3e37b07`](https://github.com/yumima/hearth/commit/3e37b07) The expert cache follows the model in use, and the first reply is not slow
 - [`30df08e`](https://github.com/yumima/hearth/commit/30df08e) The expert cache for models that gain: Qwen4-35B-A3B answers 40-95% faster
 - [`294fbc5`](https://github.com/yumima/hearth/commit/294fbc5) The page's counts are the landing page's own
 - [`00797e0`](https://github.com/yumima/hearth/commit/00797e0) Hooks: a clone's own hooks run too
@@ -166,7 +167,8 @@ and a 2048-token batch, which read a 21K-token prompt 3.2 times as fast with the
 experts in system memory. On a 12 GB RTX 5070 Ti laptop with 32 GB: 42 tokens a
 second at 64K of context, where the 2-bit 27B managed 22 at 24K.
 
-The Ollama hearth starts also keeps the experts used most in the GPU's memory,
+With Ollama 0.40.24 or newer (`hearth update ollama`; hearth comes with 0.40.21),
+hearth also keeps the experts used most in the GPU's memory,
 instead of a fixed set of layers: 67-84 tokens a second on the same laptop, with
 no more GPU memory or RAM. It is one setting for every model Ollama loads and
 slows some down, so it is on only while every chat model in use is marked in the

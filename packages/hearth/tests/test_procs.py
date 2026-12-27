@@ -86,6 +86,8 @@ def test_who_listens():
 
 FAKE = textwrap.dedent("""
     import http.server, json, os, sys
+    if sys.argv[1:] == ["--version"]:
+        sys.exit(print("Warning: client version is " + os.environ.get("FAKE_VERSION", "0.40.25")))
     print("fake ollama here", sys.argv[1:], flush=True)
     if os.environ.get("FAKE_DIES"):
         sys.exit(3)
@@ -155,23 +157,27 @@ def test_it_is_started_with_our_settings_and_its_own_models(ollama, tmp_path):
 
 
 def test_the_expert_cache_is_for_models_that_gain_and_can_be_turned_off(monkeypatch):
-    for k in ("HEARTH_MOE_CACHE", "LLAMA_ARG_MOE_CACHE_FIT", "LLAMA_ARG_LOAD_MODE"):
-        monkeypatch.delenv(k, raising=False)
-
-    def env(*models):
-        return osup._env("http://127.0.0.1:11434", "", models)
-
-    gains, loses, embeds = "qwen4:35b-a3b", "nemotron-cascade-3:30b-a3b", "nomic-embed-text"
-    on = env(gains, gains, embeds)
-    assert on["LLAMA_ARG_MOE_CACHE_FIT"] == "1" and on["LLAMA_ARG_LOAD_MODE"] == "mmap"
+    monkeypatch.delenv("HEARTH_MOE_CACHE", raising=False)
+    gains, loses, embeds, new = "qwen4:35b-a3b", "nemotron-cascade-3:30b-a3b", "nomic-embed-text", (0, 40, 25)
+    assert osup._cache_wanted((gains, gains, embeds), new)
     # it is one setting for everything Ollama loads: one that loses, or is unknown, keeps it off
     for models in ((), (embeds,), (loses,), (gains, loses), (gains, "somebody/unknown:7b")):
-        assert "LLAMA_ARG_MOE_CACHE_FIT" not in env(*models) and "LLAMA_ARG_LOAD_MODE" not in env(*models)
-    monkeypatch.setenv("LLAMA_ARG_LOAD_MODE", "dio")  # a person's own choice is kept
-    assert env(gains)["LLAMA_ARG_LOAD_MODE"] == "dio"
-    monkeypatch.delenv("LLAMA_ARG_LOAD_MODE")
+        assert not osup._cache_wanted(models, new)
+    for old in ((0, 40, 21), ()):  # an Ollama without the setting, or one that does not say
+        assert not osup._cache_wanted((gains,), old)
     monkeypatch.setenv("HEARTH_MOE_CACHE", "off")
-    assert "LLAMA_ARG_MOE_CACHE_FIT" not in env(gains)
+    assert not osup._cache_wanted((gains,), new)
+
+
+def test_the_expert_cache_does_not_pin_ram_and_a_persons_own_choice_is_kept(monkeypatch):
+    for k in ("LLAMA_ARG_MOE_CACHE_FIT", "LLAMA_ARG_LOAD_MODE"):
+        monkeypatch.delenv(k, raising=False)
+    on = osup._env("http://127.0.0.1:11434", "", True)
+    assert on["LLAMA_ARG_MOE_CACHE_FIT"] == "1" and on["LLAMA_ARG_LOAD_MODE"] == "mmap"
+    off = osup._env("http://127.0.0.1:11434", "")
+    assert "LLAMA_ARG_MOE_CACHE_FIT" not in off and "LLAMA_ARG_LOAD_MODE" not in off
+    monkeypatch.setenv("LLAMA_ARG_LOAD_MODE", "dio")
+    assert osup._env("http://127.0.0.1:11434", "", True)["LLAMA_ARG_LOAD_MODE"] == "dio"
 
 
 GAINS, LOSES = "qwen4:35b-a3b", "nemotron-cascade-3:30b-a3b"
@@ -251,6 +257,15 @@ def test_a_switch_that_changes_nothing_or_a_persons_own_setting_restarts_nothing
     assert s.stale()
     monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FIT", "1")
     assert not s.stale()
+
+
+def test_an_ollama_without_the_cache_is_neither_given_it_nor_restarted(ollama, monkeypatch):
+    monkeypatch.setenv("FAKE_VERSION", "0.40.21")
+    used = [LOSES]
+    s = ollama(models=lambda: used)
+    assert s.start()
+    used[:] = [GAINS]
+    assert not s.stale() and not _cache_on(s.base_url) and s.reading is None
 
 
 def test_without_a_folder_of_its_own_ollamas_is_used(ollama):
