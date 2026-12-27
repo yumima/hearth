@@ -15,6 +15,7 @@ users; hearth knows nothing of finance.
 
 Latest first.
 
+- [`29b5fb5`](https://github.com/yumima/hearth/commit/29b5fb5) 0.5.11: comes with Ollama 0.40.26, so Qwen4-35B-A3B is faster without a further step
 
 [See all commits →](https://github.com/yumima/hearth/commits/main)
 
@@ -166,7 +167,7 @@ instead of a fixed set of layers: 67-84 tokens a second on the same laptop, with
 no more GPU memory or RAM. It is one setting for every model Ollama loads and
 slows some down, so it is on only while every chat model in use is marked in the
 catalog as gaining (`expert_cache`; Qwen4-35B-A3B is, its uncensored build is not: it is faster too,
-but makes more mistakes with tools). After a switch to a model
+but failed two more tasks of the tools suite). After a switch to a model
 that wants it otherwise, hearth starts its Ollama again by itself, once no reply or
 download is under way; a message sent meanwhile waits. On Linux, with the memory to
 spare, it also reads the experts into the file cache as Ollama starts, so the first
