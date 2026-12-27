@@ -20,7 +20,7 @@ from . import config as cfgmod
 from . import tts
 from . import kokoro_tts
 from . import searxng
-from . import gpu, power, schedule
+from . import gpu, ollama_supervisor, power, schedule
 from .gpu import GpuLeaseMiddleware
 from .middleware import SecurityMiddleware
 from .provision import Provisioner
@@ -60,12 +60,17 @@ def create_app(
     async def lifespan(app: FastAPI):
         ollama = next((b.base_url for b in cfg.backends.values() if b.type == "ollama"), None)
         saver = asyncio.create_task(power.saver(app.state.gpu, ollama)) if ollama else None  # (4.14)
+        sup = app.state.supervisor
+        follow = asyncio.create_task(ollama_supervisor.follow(
+            app.state.gpu, sup, lambda: app.state.pulling > 0 or app.state.provisioner.busy())) if sup else None
         timer = asyncio.create_task(schedule.loop()) if owned and not os.environ.get("HEARTH_NO_SCHEDULE") else None  # (5.9)
         try:
             yield
         finally:
             if saver is not None:
                 saver.cancel()
+            if follow is not None:
+                follow.cancel()
             if timer is not None:
                 timer.cancel()
                 schedule.stop_running()
@@ -84,6 +89,8 @@ def create_app(
     app.state.backends = registry
     app.state.provisioner = Provisioner(cfg)
     app.state.gpu = gpu.Scheduler()  # (4.12: who has the GPU)
+    app.state.supervisor = None  # `hearth serve` sets it, where Ollama is its to start
+    app.state.pulling = 0  # downloads through /admin/models/pull
     app.state.at_shutdown = []  # called as the server goes down, before anything else is closed
     app.state.shutdown = None  # `hearth serve` sets it: /admin/shutdown ends the server
     app.add_middleware(GpuLeaseMiddleware)  # (inside the security check: 4.12)

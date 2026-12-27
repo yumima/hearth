@@ -3,12 +3,14 @@ Ollama (a small HTTP server), real processes, and no model."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -16,7 +18,7 @@ import httpx
 import pytest
 
 from hearth import ollama_supervisor as osup
-from hearth import paths, procs
+from hearth import gpu, paths, procs
 from hearth.ollama_supervisor import Supervisor
 
 
@@ -91,7 +93,7 @@ FAKE = textwrap.dedent("""
         def do_GET(self):
             if self.path == "/die":
                 os._exit(9)
-            body = json.dumps({"version": "fake", **{k: v for k, v in os.environ.items() if k.startswith("OLLAMA_")}}).encode()
+            body = json.dumps({"version": "fake", **{k: v for k, v in os.environ.items() if k.startswith(("OLLAMA_", "LLAMA_"))}}).encode()
             self.send_response(200); self.end_headers(); self.wfile.write(body)
         def log_message(self, *_): pass
     class Server(http.server.HTTPServer):
@@ -119,13 +121,13 @@ def ollama(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_OLLAMA_BIN", str(exe))
     monkeypatch.setattr(osup, "_LOOK_S", 0.2)
     monkeypatch.setattr(osup, "_BACKOFF_S", (0.1, 0.2))
-    for name in [n for n in os.environ if n.startswith("OLLAMA_")]:
+    for name in [n for n in os.environ if n.startswith(("OLLAMA_", "LLAMA_ARG_")) or n == "HEARTH_MOE_CACHE"]:
         monkeypatch.delenv(name)
     base = f"http://127.0.0.1:{_free_port()}"
     started = []
 
-    def make(models_dir=""):
-        started.append(Supervisor(base, models_dir))
+    def make(models_dir="", models=tuple):
+        started.append(Supervisor(base, models_dir, models))
         return started[-1]
 
     yield make
@@ -170,6 +172,85 @@ def test_the_expert_cache_is_for_models_that_gain_and_can_be_turned_off(monkeypa
     monkeypatch.delenv("LLAMA_ARG_LOAD_MODE")
     monkeypatch.setenv("HEARTH_MOE_CACHE", "off")
     assert "LLAMA_ARG_MOE_CACHE_FIT" not in env(gains)
+
+
+GAINS, LOSES = "qwen4:35b-a3b", "nemotron-cascade-3:30b-a3b"
+
+
+def _cache_on(base):
+    return "LLAMA_ARG_MOE_CACHE_FIT" in httpx.get(base + "/api/version").json()
+
+
+def test_ollama_follows_the_model_in_use_once_nothing_is_using_it(ollama):
+    used = [GAINS]
+    s = ollama(models=lambda: used)
+    assert s.start() and _cache_on(s.base_url) and not s.stale()
+    first, sched, downloading = s._pid, gpu.Scheduler(), [True]
+
+    async def go():
+        t = asyncio.create_task(osup.follow(sched, s, lambda: downloading[0], every=0.05))
+        async with sched.share():  # a reply under way
+            used[:] = [LOSES]
+            downloading[0] = False
+            await asyncio.sleep(1.2)
+            assert s._pid == first  # is not cut off
+            downloading[0] = True
+        await asyncio.sleep(0.6)
+        assert s._pid == first  # nor is a download
+        downloading[0] = False
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            if s._pid != first and not sched.exclusive:
+                break
+        async with sched.share():  # the next message finds it up, with the other setting
+            assert not await asyncio.to_thread(_cache_on, s.base_url)
+        t.cancel()
+    asyncio.run(go())
+    second = s._pid
+    time.sleep(0.6)
+    assert s._pid == second and s._failures == 0 and not s.stale()  # the watcher took it for no failure
+    s.stop()
+    assert not osup.is_up(s.base_url)
+
+
+def test_a_message_waits_for_the_experts_being_read_as_the_engine_starts(ollama, monkeypatch):
+    read = threading.Event()
+
+    def start(*_):
+        t = threading.Thread(target=read.wait, args=(10,), daemon=True)
+        t.start()
+        return t
+    monkeypatch.setattr(osup.readahead, "start", start)
+    s = ollama(models=lambda: [GAINS])
+    assert s.start() and s.reading.is_alive()
+    sched = gpu.Scheduler()
+
+    async def go():
+        t = asyncio.create_task(osup.follow(sched, s, lambda: False, every=0.05))
+        await asyncio.sleep(0.1)
+
+        async def message():
+            async with sched.share():
+                return read.is_set()
+        m = asyncio.create_task(message())
+        await asyncio.sleep(0.3)
+        assert not m.done()
+        read.set()
+        assert await asyncio.wait_for(m, 5)
+        t.cancel()
+    asyncio.run(go())
+
+
+def test_a_switch_that_changes_nothing_or_a_persons_own_setting_restarts_nothing(ollama, monkeypatch):
+    used = [LOSES]
+    s = ollama(models=lambda: used)
+    assert s.start()
+    used[:] = ["somebody/unknown:7b"]
+    assert not s.stale()
+    used[:] = [GAINS]
+    assert s.stale()
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FIT", "1")
+    assert not s.stale()
 
 
 def test_without_a_folder_of_its_own_ollamas_is_used(ollama):

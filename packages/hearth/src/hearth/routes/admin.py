@@ -241,8 +241,12 @@ async def pull_model(request: Request):
         return JSONResponse({"error": f"backend {backend_name!r} not running"}, 503)
 
     async def gen():
-        async for line in backend.pull(model):
-            yield line
+        request.app.state.pulling += 1
+        try:
+            async for line in backend.pull(model):
+                yield line
+        finally:
+            request.app.state.pulling -= 1
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 

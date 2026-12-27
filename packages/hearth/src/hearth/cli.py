@@ -287,6 +287,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     app.state.shutdown = lambda: setattr(server, "should_exit", True)
     if supervisor is not None:
         app.state.at_shutdown.append(supervisor.stop_watching)
+        app.state.supervisor = supervisor
     if threading.current_thread() is threading.main_thread():
         # uvicorn, done, raises the SIGTERM that ended it once more: as the system takes
         # it, nothing registered for the exit would run, and Ollama would stay.

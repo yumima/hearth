@@ -581,6 +581,10 @@ class Provisioner:
             self._wake.notify_all()
             return job
 
+    def busy(self) -> bool:
+        with self._lock:
+            return any(not j.finished for j in self._jobs)
+
     def stop_job(self, job_id: int) -> bool:
         with self._lock:
             for j in self._jobs:

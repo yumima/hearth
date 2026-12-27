@@ -7,6 +7,7 @@ starts one, keeps its output, starts it again when it dies, and ends it on exit.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import json
 import logging
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import catalog, paths, procs
+from . import catalog, paths, procs, readahead
 
 log = logging.getLogger("hearth.ollama")
 
@@ -78,6 +79,11 @@ def pid_path() -> Path:
     return paths.home() / "ollama.pid"
 
 
+def _cache_wanted(models: Iterable[str]) -> bool:
+    return (os.environ.get("HEARTH_MOE_CACHE", "1").strip().lower() not in ("0", "off", "false", "no")
+            and catalog.expert_cache(models))
+
+
 def _env(base_url: str, models_dir: str, models: Iterable[str] = ()) -> dict:
     # OLLAMA_HOST controls the daemon's bind. Mirror our configured base_url.
     env = {**os.environ, "OLLAMA_HOST": urlsplit(base_url).netloc}
@@ -103,8 +109,7 @@ def _env(base_url: str, models_dir: str, models: Iterable[str] = ()) -> dict:
     # since left to itself it pins every expert (19 GB) in RAM the desktop needs.
     # Ollama hands LLAMA_ARG_* on to its llama-server. HEARTH_MOE_CACHE=0 leaves it out.
     # Only for models known to gain: it makes others several times slower.
-    wanted = os.environ.get("HEARTH_MOE_CACHE", "1").strip().lower() not in ("0", "off", "false", "no")
-    if wanted and catalog.expert_cache(models):
+    if _cache_wanted(models):
         env.setdefault("LLAMA_ARG_MOE_CACHE_FIT", "1")
         env.setdefault("LLAMA_ARG_LOAD_MODE", "mmap")
     # Keep the chat model resident longer than Ollama's 5-minute default so a brief
@@ -127,6 +132,10 @@ class Supervisor:
         self._stopping = threading.Event()
         self._lock = threading.Lock()  # a start and the stop do not cross
         self._proc: subprocess.Popen | None = None
+        self._cached: bool | None = None  # started with the expert cache? None: an earlier run's, not known
+        self.reading: threading.Thread | None = None  # the experts being read ahead
+        self._served: list[str] = []  # the models in use when it was last started
+        self._turn = threading.Lock()  # the watcher and renew() do not both start one
 
     # ── one start ────────────────────────────────────────────────────────────
     def _spawn(self) -> bool:
@@ -144,9 +153,11 @@ class Supervisor:
             if self._stopping.is_set():
                 return False
             try:
+                models = list(self.models())
+                self._cached, self._served = _cache_wanted(models), models
                 with open(p, "ab") as out:
                     self._proc = subprocess.Popen(
-                        [binary, "serve"], env=_env(self.base_url, self.models_dir, self.models()),
+                        [binary, "serve"], env=_env(self.base_url, self.models_dir, models),
                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **procs.own_group())
             except OSError as e:
                 log.error("could not run %s: %s", binary, e)
@@ -160,7 +171,7 @@ class Supervisor:
         try:
             pid_path().write_text(json.dumps({
                 "pid": pid, "started": procs.started_at(pid), "base_url": self.base_url,
-                "owner": me, "owner_started": procs.started_at(me)}))
+                "owner": me, "owner_started": procs.started_at(me), "expert_cache": self._cached}))
         except OSError:
             pass
 
@@ -185,6 +196,7 @@ class Supervisor:
             return False
         if owner != os.getpid() and owner_started and procs.started_at(owner) == owner_started:
             return False
+        self._cached = was.get("expert_cache")
         self._own(pid)
         return True
 
@@ -206,28 +218,73 @@ class Supervisor:
                 break  # started again below; what it said is in the log
             time.sleep(0.5)
         if keep_up:
+            self._read_ahead()
             threading.Thread(target=self._watch, name="ollama-watch", daemon=True).start()
         return True
+
+    # ── the expert cache follows the models in use ───────────────────────────
+    def _read_ahead(self, left: Iterable[str] = ()) -> None:
+        if self._cached and is_up(self.base_url):
+            self.reading = readahead.start(self.base_url, [m for m in dict.fromkeys(self.models()) if catalog.expert_cache([m])], left)
+
+    def stale(self) -> bool:
+        """Do the models in use now want the other setting than Ollama was started with?"""
+        if not self._pid or self._cached is None or "LLAMA_ARG_MOE_CACHE_FIT" in os.environ:
+            return False  # not ours, not known, or the person's own choice whatever the model
+        return _cache_wanted(self.models()) != self._cached
+
+    def renew(self, wait_s: float = 30.0) -> bool:
+        """End Ollama and start it with what the models in use want. The caller
+        sees to it that nothing is using it."""
+        if not self._turn.acquire(blocking=False):
+            return False  # it ended by itself, and is being started, with the setting wanted now
+        left = self._served
+        try:
+            with self._lock:
+                if self._stopping.is_set() or not self._pid:
+                    return False
+                procs.end_tree(self._pid)
+                if self._proc is not None:
+                    self._proc.wait(10)
+            if not self._spawn():
+                return False
+            deadline = time.monotonic() + wait_s
+            while time.monotonic() < deadline and not is_up(self.base_url) and not self._ended():
+                time.sleep(0.2)
+        finally:
+            self._turn.release()
+        self._read_ahead(left)
+        self.read_ahead_done()
+        return is_up(self.base_url)
+
+    def read_ahead_done(self) -> None:
+        """Waits for it, so that a reply does not compete with it for the disk."""
+        if self.reading is not None:
+            self.reading.join(readahead.MOST_S + 5)
 
     # ── staying up ───────────────────────────────────────────────────────────
     def _watch(self) -> None:
         while not self._stopping.wait(_LOOK_S):
-            if not self._ended():
-                continue
-            if time.monotonic() - self._since > _SETTLED_S:
-                self._failures = 0
-            wait = _BACKOFF_S[min(self._failures, len(_BACKOFF_S) - 1)]
-            self._failures += 1
-            log.error("Ollama ended (exit %s) — starting it again in %s s; its output is in %s",
-                      self._proc.returncode if self._proc else "?", wait, log_path())
-            if self._stopping.wait(wait):
+            with self._turn:
+                self._look()
+
+    def _look(self) -> None:
+        if not self._ended():
+            return
+        if time.monotonic() - self._since > _SETTLED_S:
+            self._failures = 0
+        wait = _BACKOFF_S[min(self._failures, len(_BACKOFF_S) - 1)]
+        self._failures += 1
+        log.error("Ollama ended (exit %s) — starting it again in %s s; its output is in %s",
+                  self._proc.returncode if self._proc else "?", wait, log_path())
+        if self._stopping.wait(wait):
+            return
+        # Somebody else's may have the address now (a command's own, say).
+        # It is used while it is there, and ours comes back when it goes.
+        while is_up(self.base_url):
+            if self._stopping.wait(_LOOK_S):
                 return
-            # Somebody else's may have the address now (a command's own, say).
-            # It is used while it is there, and ours comes back when it goes.
-            while is_up(self.base_url):
-                if self._stopping.wait(_LOOK_S):
-                    return
-            self._spawn()
+        self._spawn()
 
     def stop_watching(self) -> None:
         """The gateway is going down: what ends now stays ended."""
@@ -246,6 +303,32 @@ class Supervisor:
                     pid_path().unlink()
             except (OSError, ValueError, AttributeError):
                 pass
+
+
+async def follow(sched, supervisor: Supervisor, downloading: Callable[[], bool], every: float = 1.0) -> None:
+    """Runs for the engine's life: after a switch to a model that wants the other
+    setting, starts Ollama again. With the GPU held: a reply under way is finished
+    first, and a message that comes meanwhile waits. Not during a download, which
+    goes through Ollama. First, a message that comes as the engine starts waits
+    for the experts being read."""
+    if supervisor.reading is not None and supervisor.reading.is_alive():
+        try:
+            async with sched.own("reading the model ahead", timeout=0.5):
+                await asyncio.to_thread(supervisor.read_ahead_done)
+        except Exception as e:  # noqa: BLE001 (a message was first: it goes on)
+            log.debug("follow: %s", e)
+    while True:
+        await asyncio.sleep(every)
+        try:
+            if not supervisor.stale() or downloading():
+                continue
+            async with sched.own("starting Ollama for another model", timeout=0.5):
+                if supervisor.stale() and not downloading():
+                    up = await asyncio.to_thread(supervisor.renew)
+                    log.info("Ollama started again for the models in use now (expert cache %s)%s",
+                             "on" if supervisor._cached else "off", "" if up else ": not up yet")
+        except Exception as e:  # noqa: BLE001 (busy after all: next time; never takes the engine down)
+            log.debug("follow: %s", e)
 
 
 def last_lines(count: int = 8) -> str:
