@@ -61,6 +61,9 @@ class Model:
     # Ollama options sent with every request for it (one that is part of how it is
     # loaded must be the same every time, or Ollama loads it again).
     options: dict = field(default_factory=dict)
+    # Measured faster with llama.cpp's expert cache. Not every mixture of experts
+    # is: nemotron-cascade-3 fell from 21-26 tokens/s to 5.
+    expert_cache: bool = False
     # Its makers' sampling, with thinking and without: what a request does not set.
     sampling: dict = field(default_factory=dict)
     # A model no registry has as hearth needs it, built here by Ollama from its
@@ -165,6 +168,13 @@ def splits(model: str) -> bool:
     """A mixture of experts, whose experts may be in system memory by design."""
     m = find(model)
     return bool(m and m.experts_mib)
+
+
+def expert_cache(models: Iterable[str]) -> bool:
+    """Should Ollama run with the expert cache? It is one setting for all it loads,
+    so only where every chat model in use is known to gain."""
+    chat = {m for m in models if m.removesuffix(":latest") != embedding()["model"]}
+    return bool(chat) and all((f := find(m)) is not None and f.expert_cache for m in chat)
 
 
 def verdict(hw: Hardware) -> tuple[str, str]:

@@ -76,6 +76,7 @@
    "license": "Apache-2.0",
    "vision": true,
    "tested": "43-46 tokens/s (MTP off), 1,470 a second reading a 12K prompt, 64K context; RTX 5070 Ti Laptop 12 GB + 32 GB RAM",
+   "expert_cache": true,
    "options": {
     "draft_num_predict": 0,
     "num_batch": 2048

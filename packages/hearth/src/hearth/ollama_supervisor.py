@@ -17,11 +17,12 @@ import threading
 import time
 from pathlib import Path
 from shutil import which
+from typing import Callable, Iterable
 from urllib.parse import urlsplit
 
 import httpx
 
-from . import paths, procs
+from . import catalog, paths, procs
 
 log = logging.getLogger("hearth.ollama")
 
@@ -77,7 +78,7 @@ def pid_path() -> Path:
     return paths.home() / "ollama.pid"
 
 
-def _env(base_url: str, models_dir: str) -> dict:
+def _env(base_url: str, models_dir: str, models: Iterable[str] = ()) -> dict:
     # OLLAMA_HOST controls the daemon's bind. Mirror our configured base_url.
     env = {**os.environ, "OLLAMA_HOST": urlsplit(base_url).netloc}
     if models_dir:
@@ -96,6 +97,16 @@ def _env(base_url: str, models_dir: str) -> dict:
     # f16 otherwise, which reads as an unexplained OOM), so the two are set together.
     env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
     env.setdefault("OLLAMA_KV_CACHE_TYPE", "q8_0")
+    # A mixture-of-experts model bigger than the card keeps experts in RAM. Let
+    # llama.cpp hold the most used ones in VRAM, not a fixed set of layers: on a
+    # 12 GB laptop card qwen4:35b-a3b answers 40-95% faster at the same VRAM. mmap,
+    # since left to itself it pins every expert (19 GB) in RAM the desktop needs.
+    # Ollama hands LLAMA_ARG_* on to its llama-server. HEARTH_MOE_CACHE=0 leaves it out.
+    # Only for models known to gain: it makes others several times slower.
+    wanted = os.environ.get("HEARTH_MOE_CACHE", "1").strip().lower() not in ("0", "off", "false", "no")
+    if wanted and catalog.expert_cache(models):
+        env.setdefault("LLAMA_ARG_MOE_CACHE_FIT", "1")
+        env.setdefault("LLAMA_ARG_LOAD_MODE", "mmap")
     # Keep the chat model resident longer than Ollama's 5-minute default so a brief
     # pause between messages doesn't trigger a ~15-20s cold reload. (Image-gen still
     # evicts explicitly via keep_alive:0, then re-warms — see routes/v1.py.)
@@ -106,9 +117,10 @@ def _env(base_url: str, models_dir: str) -> dict:
 class Supervisor:
     """One Ollama, ours. start() → (kept up by a thread) → stop()."""
 
-    def __init__(self, base_url: str, models_dir: str = ""):
+    def __init__(self, base_url: str, models_dir: str = "", models: Callable[[], Iterable[str]] = tuple):
         self.base_url = base_url
         self.models_dir = models_dir
+        self.models = models  # those the roles use, asked at each start: they change while it runs
         self._pid = 0
         self._since = 0.0
         self._failures = 0
@@ -134,7 +146,7 @@ class Supervisor:
             try:
                 with open(p, "ab") as out:
                     self._proc = subprocess.Popen(
-                        [binary, "serve"], env=_env(self.base_url, self.models_dir),
+                        [binary, "serve"], env=_env(self.base_url, self.models_dir, self.models()),
                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **procs.own_group())
             except OSError as e:
                 log.error("could not run %s: %s", binary, e)

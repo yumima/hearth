@@ -193,6 +193,10 @@ class Config:
     search: SearchConfig = field(default_factory=SearchConfig)
     path: Path | None = None
 
+    def models_of(self, backend: str) -> list[str]:
+        """The models the roles use from one backend."""
+        return [b.model for b in list(self.roles.values()) if b.backend == backend]
+
     # ---- role resolution -------------------------------------------------
     def resolve(self, model: str) -> tuple[str, Backend]:
         """Map an incoming ``model`` to ``(concrete_model_id, backend)``.

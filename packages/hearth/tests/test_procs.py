@@ -152,6 +152,26 @@ def test_it_is_started_with_our_settings_and_its_own_models(ollama, tmp_path):
     assert not (paths.home() / "ollama.pid").exists()
 
 
+def test_the_expert_cache_is_for_models_that_gain_and_can_be_turned_off(monkeypatch):
+    for k in ("HEARTH_MOE_CACHE", "LLAMA_ARG_MOE_CACHE_FIT", "LLAMA_ARG_LOAD_MODE"):
+        monkeypatch.delenv(k, raising=False)
+
+    def env(*models):
+        return osup._env("http://127.0.0.1:11434", "", models)
+
+    gains, loses, embeds = "qwen4:35b-a3b", "nemotron-cascade-3:30b-a3b", "nomic-embed-text"
+    on = env(gains, gains, embeds)
+    assert on["LLAMA_ARG_MOE_CACHE_FIT"] == "1" and on["LLAMA_ARG_LOAD_MODE"] == "mmap"
+    # it is one setting for everything Ollama loads: one that loses, or is unknown, keeps it off
+    for models in ((), (embeds,), (loses,), (gains, loses), (gains, "somebody/unknown:7b")):
+        assert "LLAMA_ARG_MOE_CACHE_FIT" not in env(*models) and "LLAMA_ARG_LOAD_MODE" not in env(*models)
+    monkeypatch.setenv("LLAMA_ARG_LOAD_MODE", "dio")  # a person's own choice is kept
+    assert env(gains)["LLAMA_ARG_LOAD_MODE"] == "dio"
+    monkeypatch.delenv("LLAMA_ARG_LOAD_MODE")
+    monkeypatch.setenv("HEARTH_MOE_CACHE", "off")
+    assert "LLAMA_ARG_MOE_CACHE_FIT" not in env(gains)
+
+
 def test_without_a_folder_of_its_own_ollamas_is_used(ollama):
     s = ollama()
     assert s.start()

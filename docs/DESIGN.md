@@ -337,6 +337,8 @@ The strategy therefore runs in three stages:
 
 A 2-2.5× decode gain would matter more to agent wall-clock time than any prompt tweak, which makes stage 3 the single biggest speed opportunity.
 
+**Since 2026-12-26 the expert cache comes with Ollama.** llama.cpp merged it, and Ollama 0.40.25 passes `LLAMA_ARG_*` on to its llama-server, so hearth's supervisor turns it on (`LLAMA_ARG_MOE_CACHE_FIT=1`). Measured on this laptop through Ollama, one run each, 64K context: decode 43 → 67-84 tok/s, 48 → 67 after a 21K-token prompt; prompt reading (1,067 tok/s), peak VRAM and RAM unchanged. Left to choose, llama.cpp pins all 19 GB of experts in RAM: faster still (89-95 tok/s on llama-server alone), but 4 GB of 32 stayed free, too little beside speech, images and a browser. So hearth asks for mmap (`LLAMA_ARG_LOAD_MODE=mmap`). A CPU share of the misses (0.5, 6 threads) gained nothing clear. **Not every model gains:** nemotron-cascade-3 fell from 21-26 tok/s to 4-5 (four prompts each way), and a dense model stays as it was. The setting is one for all Ollama loads, so it is on only while every bound chat model has `expert_cache` in catalog.json, looked up when Ollama is started. HorizonKV (the KV cache on NVMe) was looked at too and does not fit: its Qwen4 path is for Apple's MLX, it reads and writes slower at 64K, and the KV cache is 0.7 GB here.
+
 ### Quant choice: UD-IQ4_XS is the leading candidate, pending a measured A/B
 
 The installed model is Ollama's library Q4_K_M. The community matrix scores Unsloth's quants against BF16 at 95.3% ([lifeidle](https://github.com/lifeidle/Qwen4-35B-A3B-Benchmarks)):

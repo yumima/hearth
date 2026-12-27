@@ -224,7 +224,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     supervisor = None
     ollama = cfg.backends.get("ollama")
     if ollama and not args.no_manage:
-        supervisor = ollama_supervisor.Supervisor(ollama.base_url, ollama.models_dir)
+        supervisor = ollama_supervisor.Supervisor(ollama.base_url, ollama.models_dir, lambda: cfg.models_of(ollama.name))
         if supervisor.start():
             print(f"[ollama] started ({ollama.base_url})" if ollama_supervisor.is_up(ollama.base_url) else
                   f"[ollama] not up yet ({ollama.base_url}) — it is started again as it ends; "
@@ -362,7 +362,7 @@ def _ensure_ollama(cfg: cfgmod.Config):
             while time.monotonic() < deadline and not ollama_supervisor.is_up(ollama.base_url):
                 time.sleep(0.5)
         else:
-            ollama_supervisor.Supervisor(ollama.base_url, ollama.models_dir).start(keep_up=False)
+            ollama_supervisor.Supervisor(ollama.base_url, ollama.models_dir, lambda: cfg.models_of(ollama.name)).start(keep_up=False)
         if not ollama_supervisor.is_up(ollama.base_url):
             return None
     return ollama
