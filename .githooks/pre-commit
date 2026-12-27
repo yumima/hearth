@@ -8,6 +8,10 @@
 
 set -euo pipefail
 
+# A clone's own hook, if it has one: git does not run it when core.hooksPath is set.
+OWN="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+if [ -x "$OWN" ]; then "$OWN"; fi
+
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 SCRIPT="$REPO_ROOT/tools/update_todays_commits.py"
 
