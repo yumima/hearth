@@ -1,23 +1,11 @@
 # hearth
 
-**Local AI engine, uncensored.** Open-weight models on Ollama — by default an
-uncensored Qwen that doesn't refuse, or the standard one if you choose — fitted to local
-hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice,
-agents and MCP tools. Free to use, no signup. Linux, Windows, macOS. `hearth` in a
-folder starts the coding agent; **Hearth** in the app menu, the chat window.
+**Run open-weight AI models on your own computer, fitted to its GPU, VRAM and RAM.**
+Chat, coding agent, voice, MCP tools and an OpenAI-compatible API, on Ollama. Uncensored
+by default, or the standard model if you choose. Free to use, no signup. Linux, Windows,
+macOS.
 
-This repository is all of it: `packages/hearth` (the engine and the command) and
-`packages/client` (the [chat window](packages/client/README.md)). Two programs,
-installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
-users; hearth knows nothing of finance.
-
-## Today's commits (2026-12-27)
-
-Latest first.
-
-- [`29b5fb5`](https://github.com/yumima/hearth/commit/29b5fb5) 0.5.11: comes with Ollama 0.40.26, so Qwen4-35B-A3B is faster without a further step
-
-[See all commits →](https://github.com/yumima/hearth/commits/main)
+![hearth's setup page: it names the computer's graphics card, then lists the chat models that suit it, with their size, licence and measured speed](docs/images/setup.png)
 
 ## Install
 
@@ -54,6 +42,8 @@ hearth reports nothing.
 model on the processor, slowly. Run by us on NVIDIA under Linux; the others are
 **experimental** until somebody has told us how they do. See
 [what is installed, and its licences](THIRD_PARTY.md).
+
+`hearth` in a folder starts the coding agent; **Hearth** in the app menu, the chat window.
 
 ## The setup page
 
@@ -220,7 +210,19 @@ you (sending a form, buying, posting, deleting) is asked each time; it types no
 passwords; what it reads is untrusted (3.12), as web pages are. Scheduled tasks
 and `hearth -p` have no browser.
 
+## Today's commits (2026-12-29)
+
+Latest first.
+
+
+[See all commits →](https://github.com/yumima/hearth/commits/main)
+
 ## Develop
+
+This repository is all of it: `packages/hearth` (the engine and the command) and
+`packages/client` (the [chat window](packages/client/README.md)). Two programs,
+installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
+users; hearth knows nothing of finance. To help: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 With [uv](https://docs.astral.sh/uv):
 
