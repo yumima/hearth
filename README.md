@@ -210,13 +210,6 @@ you (sending a form, buying, posting, deleting) is asked each time; it types no
 passwords; what it reads is untrusted (3.12), as web pages are. Scheduled tasks
 and `hearth -p` have no browser.
 
-## Today's commits (2026-12-29)
-
-Latest first.
-
-
-[See all commits →](https://github.com/yumima/hearth/commits/main)
-
 ## Develop
 
 This repository is all of it: `packages/hearth` (the engine and the command) and
