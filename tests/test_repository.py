@@ -71,3 +71,21 @@ def test_one_name():
             if was in line.lower() and "](https://github.com/yumima/hearth/commit/" not in line:  # (README's list of commits)
                 found.append(f"{rel}:{n}")
     assert found == []
+
+
+def test_the_release_notes_start_with_the_line_for_the_website(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_notes", ROOT / "tools" / "release_notes.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    (tmp_path / "docs").mkdir()
+    file = tmp_path / "docs" / "release-notes-9.9.9.md"
+    with pytest.raises(SystemExit):
+        tool.notes("9.9.9", tmp_path)
+    for bad in ("# hearth 9.9.9\n\n- a list\n", "New: " + "x" * 200):
+        file.write_text(bad, encoding="utf-8")
+        with pytest.raises(SystemExit):
+            tool.notes("9.9.9", tmp_path)
+    file.write_text("# hearth 9.9.9\n\nNew: faster.\n\nSee [before](release-notes-9.9.8.md), [site](https://a.b/).\n", encoding="utf-8")
+    assert tool.notes("9.9.9", tmp_path) == ("New: faster.\n\nSee [before](https://github.com/yumima/hearth/blob/main/docs/release-notes-9.9.8.md), "
+                                             "[site](https://a.b/).\n")

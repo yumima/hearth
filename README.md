@@ -226,6 +226,7 @@ hearth client install    # the window from this tree, in the app menu
 make start     # the gateway; Ollama from vendor/ollama, or on PATH
 HEARTH_E2E=1 .venv/bin/python -m pytest tests/test_install.py   # the install scripts, with real environments
 python3 tools/release.py OUT                                    # a release's files
+python3 tools/release_notes.py VERSION                          # its notes, from docs/release-notes-VERSION.md
 ```
 
 Dependencies are locked with hashes (`uv.lock`); `make lock` after changing one.

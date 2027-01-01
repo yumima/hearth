@@ -43,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release view --repo "${{ github.repository }}" --json tagName,publishedAt > release.json
+          gh release view --repo "${{ github.repository }}" --json tagName,publishedAt,body > release.json
           v=$(jq -r '.tagName | ltrimstr("v")' release.json)
           d=$(date -u -d "$(jq -r .publishedAt release.json)" '+%-d %B %Y')
           n=$(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq '.[].assets[] | select(.name | test("^hearth-.*[.]whl$")) | .download_count' | jq -s 'add // 0')
@@ -60,8 +60,15 @@ jobs:
             unique=$(sed -n 's/.*data-unique="\([0-9]*\)".*/\1/p' <<< "${page}")
           fi
           [ -n "${clones}" ] && [ -n "${unique}" ] || { echo "::error::no clone count"; exit 1; }
-          # What is new is written for one version: left out under another.
-          grep -qF "data-for=\"$v\"" site/index.html || sed -i '/data-for="/d' site/index.html
+          # The line under the version: the first of the release notes, "New: ...". Without one, no line.
+          python3 - <<'PY'
+          import html, json, pathlib
+          first = (json.load(open("release.json"))["body"].strip().splitlines() or [""])[0].strip()
+          page = pathlib.Path("site/index.html")
+          text, line = page.read_text(encoding="utf-8"), '  <p class="dim">@NEWS@</p>\n'
+          assert line in text
+          page.write_text(text.replace(line, line.replace("@NEWS@", html.escape(first)) if first.startswith("New: ") else ""), encoding="utf-8")
+          PY
           css=$(sha256sum site/style.css | cut -c1-12)
           sed -i "s/@CSS@/$css/; s/@VERSION@/$v/g; s/@DATE@/$d/; s/@CLONES@/$clones/g; s/@UNIQUE@/$unique/g; s/@DOWNLOADS@/$n/g" site/index.html
           ! grep -n "@[A-Z]*@" site/index.html
