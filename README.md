@@ -240,6 +240,8 @@ python3 tools/release_notes.py VERSION                          # its notes, fro
 ```
 
 Dependencies are locked with hashes (`uv.lock`); `make lock` after changing one.
+The version goes up only when hearth itself changes. A change of the website or of release
+notes needs none: start the `site` workflow (`gh workflow run site.yml`).
 An installed hearth and a checkout do not replace each other: the installer steps
 aside for a hearth it did not make.
 
