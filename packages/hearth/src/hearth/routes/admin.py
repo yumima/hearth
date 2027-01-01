@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .. import catalog, CONTRACT_VERSION, __version__
 from .. import config as cfgmod
 from .. import hardware, ollama_supervisor
-from ..provision import Problem, Provisioner
+from ..provision import Orders, Problem, Provisioner, may_use
 
 router = APIRouter()
 
@@ -172,6 +172,13 @@ async def put_role(role: str, request: Request):
         return JSONResponse({"error": "'context' must be an integer"}, 400)
     if context < 0:
         return JSONResponse({"error": "'context' must be >= 0"}, 400)
+    if cfg.backends[backend].type == "ollama":
+        try:  # (`force` counts for what the person was told of)
+            await asyncio.to_thread(may_use, cfg.backends[backend].base_url, model, bool(body.get("force")))
+        except Orders as e:
+            return JSONResponse({"error": str(e)}, 409)
+        except (Problem, httpx.HTTPError, ValueError, KeyError):
+            pass  # Ollama does not answer, so the model can't either: a name may be chosen before it is here
     if body.get("remember", True):  # the CLI, applying what it saved, says false
         cfgmod.remember_roles(cfg)
     cfg.roles[role] = cfgmod.RoleBinding(model=model, backend=backend, context=context)

@@ -96,9 +96,11 @@ it where there is room; `--vision` insists on it (as a model of its own, `…-vi
 A model whose chat template or system prompt has a command, a program or hidden text in it
 is refused by `hearth model install`, by address or from ollama.com: such text can make an agent run a
 stranger's program. The template of one from an address is looked at before the download.
-One that is here already is looked at before `hearth model use` gives it the chat; if you know
-it to be harmless, `--force` uses it. This finds plain cases; it does not judge the weights. Where Ollama runs as a system service
-whose files hearth can't read, only what Ollama tells of a model it got itself is looked at.
+One that is here already is looked at before `hearth model use` gives it a role; once you were
+told what is in it and know it to be harmless, `--force` uses it, and updates with the same text
+go on. This finds plain cases; it does not judge the weights. Where Ollama runs as a system
+service whose files hearth can't read, only what Ollama tells of a model it got itself is looked
+at, and hearth says so.
 
 Whether Ollama can run a model's architecture shows when it is loaded: if it can't, what
 was in use stays.

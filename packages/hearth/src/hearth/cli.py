@@ -829,6 +829,20 @@ def cmd_model_use(args: argparse.Namespace) -> int:
             return 1
     if measured and provider == ollama:
         return _run_job("model", model, args.force)
+    if cfg.backends[provider].type == "ollama":
+        from .provision import may_use
+
+        try:
+            note = may_use(cfg.backends[provider].base_url, model, args.force) if names is not None or provider != ollama else \
+                "Ollama does not answer: its chat template could not be looked at."
+        except source.Problem as e:
+            print(e, file=sys.stderr)
+            return 1
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            print(f"Ollama did not answer: {e}", file=sys.stderr)
+            return 1
+        if note:
+            print(note, file=sys.stderr)
     cfgmod.remember_roles(cfg)  # once, before all the roles change: rollback undoes the whole of it
     return max(_bind(cfg, role, model, provider, args.context) for role in (args.roles or CHAT_ROLES))
 
@@ -2835,14 +2849,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "is taken; for another, URL:Q5_K_M")
     s.add_argument("--vision", action="store_true", help="from a URL: with its image reader, even if that leaves less room")
     s.add_argument("--download-only", action="store_true", help="neither check it nor use it")
-    s.add_argument("--force", action="store_true", help="use it even if it fails a check, or is not the tested build")
+    s.add_argument("--force", action="store_true", help="use it even if it fails a check, or is not the tested build (not one whose template is refused)")
     s = command(m, "use", cmd_model_use, "Use a model that is here", "It is checked first; `install` gets one that is not here.")
     s.add_argument("model", metavar="MODEL", help="its name, as `hearth model list` shows it")
     s.add_argument("--for", dest="roles", action="append", choices=cfgmod.ROLE_NAMES, metavar="ROLE",
                    help=f"only for this (may be repeated): {', '.join(cfgmod.ROLE_NAMES)}. Default: the chat and the agent")
     s.add_argument("--provider", metavar="NAME", help="it is on this provider, not on this computer")
     s.add_argument("--context", type=int, default=None, metavar="TOKENS", help="how much it reads at once (default: measured)")
-    s.add_argument("--force", action="store_true", help="even if it fails a check, or is not the tested build")
+    s.add_argument("--force", action="store_true", help="even if it fails a check, is not the tested build, or you were told that its template is refused")
     s = command(m, "update", cmd_model_update, "Get the newer build of a model",
                 "It is checked, and the one that was here comes back if it fails. Without a name: all that are here.")
     s.add_argument("model", nargs="?", metavar="MODEL")

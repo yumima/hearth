@@ -52,7 +52,7 @@ class Job:
     id: int
     kind: str              # "model" | "update" (of a model) | "kokoro" | "stt"
     what: str              # the model's name, or its web address; "" for the others
-    overrule: set = field(default_factory=set)  # what the person said to go on in spite of: "changed", "checks"
+    overrule: set = field(default_factory=set)  # what the person said to go on in spite of: "changed", "checks", "orders"
     reason: str = ""       # why it failed, if that is one of those
     stage: str = "waiting"  # waiting | download | check | assign | done | failed | stopped
     message: str = ""
@@ -62,7 +62,7 @@ class Job:
     vision: bool = False   # with its image reader, whether or not there is room for it
     only_get: bool = False  # neither checked nor used
     model: str = ""        # the name of the one an address turned out to be
-    orders: str = ""       # what its template has that none needs, used in spite of it
+    orders: str = ""       # what to tell of its template: used in spite of it, or not seen
     stop: threading.Event = field(default_factory=threading.Event)
 
     def as_dict(self) -> dict:
@@ -317,51 +317,121 @@ def reformat(base_url: str, model: str) -> bool:
 
 
 class Orders(Problem):
-    """A text that comes with the model has orders to an agent in it, or can't be read."""
+    """A text that comes with the model has orders to an agent in it, or can't be read.
+    `marks`: the SHA-256 of each such text, by which it is known when it comes again."""
+
+    def __init__(self, message: str, marks: list[str]):
+        super().__init__(message)
+        self.marks = marks
+
+
+def _mark(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _said() -> dict[str, list[str]]:
+    """Of which texts the person was told, and which they use in spite of it."""
+    d = _kept_in(_orders_path())
+    return {k: [m for m in v if isinstance(m, str)] if isinstance(v := d.get(k), list) else [] for k in ("told", "accepted")}
+
+
+def _overruled(e: Orders, asked: bool) -> bool:
+    """Is it to be used all the same? Only what the person was told of before they asked."""
+    said = _said()
+    to = "accepted" if asked and e.marks and set(e.marks) <= set(said["told"]) else "told"
+    _write(_orders_path(), {**said, to: sorted({*said[to], *e.marks})})
+    return to == "accepted"
 
 
 def _no_orders(model: str, texts: dict[str, str]) -> None:
     """Raises Orders if a text that comes with the model has orders to an agent in it."""
-    for name, text in texts.items():
-        if what := orders.found(text):
-            raise Orders(f"{model} is refused: its {name} has in it what none needs, {what}. Such text can make an "
-                         "agent run a stranger's program. Nothing of it was run. Look for another publisher's copy.")
+    accepted = _said()["accepted"]
+    bad = [(name, what, mark) for name, text in texts.items()
+           if (what := orders.found(text, "template" in name)) and (mark := _mark(text)) not in accepted]
+    if bad:
+        raise Orders(f"{model} is refused: " + "; ".join(f"its {name} has in it what none needs, {what}" for name, what, _ in bad)
+                     + ". Such text can make an agent run a stranger's program. Nothing of it was run. Look for another "
+                     "publisher's copy.", [mark for *_, mark in bad])
 
 
 def _templates(model: str, read: Callable[[int], bytes]) -> dict[str, str]:
     try:
         return {"chat template": "\n".join(orders.templates(read).values())}
     except orders.Unreadable as e:
-        raise Orders(f"{model} is refused: what its file says of itself could not be read ({e}).") from None
+        if (mark := _mark(f"{model}: {e}")) in _said()["accepted"]:
+            return {}
+        raise Orders(f"{model} is refused: what its file says of itself could not be read ({e}).", [mark]) from None
 
 
-def _look_ahead(model: str, url: str, headers: dict) -> None:
+def _look_ahead(model: str, url: str, headers: dict, job: Job) -> None:
     """The template of a file that is still to be downloaded: some megabytes, not all of them."""
-    with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=httpx.Timeout(60.0, connect=15.0)) as r:
+    def pieces(r: httpx.Response):
+        for piece in r.iter_bytes():
+            if job.stop.is_set():
+                raise Stopped
+            yield piece
+
+    if job.stop.is_set():
+        raise Stopped
+    with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=httpx.Timeout(20.0, connect=15.0)) as r:
         if r.status_code != 200:
             raise Problem(f"{model}: the download answered HTTP {r.status_code}")
-        _no_orders(model, _templates(model, orders.reader(r.iter_bytes(1 << 16))))
+        _no_orders(model, _templates(model, orders.reader(pieces(r))))
 
 
-def look_at(base_url: str, model: str) -> None:
+def _files_of(modelfile: str) -> list[str]:
+    """The model's files, as Ollama says them: the FROM lines at the top, which Ollama writes.
+    What follows is the publisher's text: a path in it is a stranger's, and not to be opened
+    (on Windows, one of another computer would send it the person's password hash)."""
+    out = []
+    for line in modelfile.split("\n"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"FROM (.*[\\/]sha256-[0-9a-f]{64})\s*", line)
+        if not m or re.match(r"[\\/]{2}", m[1]):
+            break
+        out.append(m[1])
+    return out
+
+
+def look_at(base_url: str, model: str) -> str:
     """The same of one that Ollama has: its template and system prompt, and the
-    template in its file, where that may be read (a system service's may not)."""
+    template in its file. What to tell the person if the file may not be read (a
+    system service's may not); "" if it was."""
     for wait in (0, 1, 3):
         time.sleep(wait)
         if known := about(base_url, model):
             break
     else:
         raise Problem(f"Ollama does not say what is in {model}, so its chat template could not be looked at. Try again.")
-    said = known.get("messages")
-    _no_orders(model, {"template": str(known.get("template") or ""), "system prompt": str(known.get("system") or ""),
-                       "example conversation": "\n".join(str(m.get("content") or "") for m in said if isinstance(m, dict))
-                       if isinstance(said, list) else ""})
-    for path in re.findall(r"^FROM (.*sha256-[0-9a-f]{64})\s*$", str(known.get("modelfile") or ""), re.M):
+    said, files, unseen = known.get("messages"), _files_of(str(known.get("modelfile") or "")), not known.get("modelfile")
+    texts = {"template": str(known.get("template") or ""), "system prompt": str(known.get("system") or ""),
+             "example conversation": "\n".join(str(m.get("content") or "") for m in said if isinstance(m, dict))
+             if isinstance(said, list) else ""}
+    for n, path in enumerate(files):
         try:
             with open(path, "rb") as f:
-                _no_orders(model, _templates(model, f.read))
+                texts.update({f"{name} (in file {n + 1})": text for name, text in _templates(model, f.read).items()})
         except OSError as e:
             log.warning("%s: its chat template could not be looked at: %s", model, e)
+            unseen = True
+    _no_orders(model, texts)
+    return "The chat template inside its file could not be looked at." if unseen or not files else ""
+
+
+def may_use(base_url: str, model: str, anyway: bool = False) -> str:
+    """Before a role gets a model that is here: raises Orders if it is refused, else what
+    to tell the person, or "". (`anyway`: they say so; it counts if they were told.)"""
+    have = _named(_models(base_url), model)
+    if have is None or Provisioner._tested(model, have):
+        return ""
+    try:
+        return look_at(base_url, model)
+    except Orders as e:
+        if not _overruled(e, anyway):
+            raise
+        more = may_use(base_url, model)  # (there may be another that they were not told of)
+        return f"In use although: {e}" + (f" {more}" if more else "")
 
 
 def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> None:
@@ -372,7 +442,7 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
     _knows(base_url, recipe.get("renderer", ""))
     files = recipe["files"]
     for f in files if "url" not in recipe else ():  # (the catalog's are known by their SHA-256)
-        _look_ahead(model, *source.link(recipe["repo"], f))
+        _look_ahead(model, *source.link(recipe["repo"], f), job)
     job.done, job.total = 0, sum(f["size"] for f in files)
     begun(model)
     where.mkdir(parents=True, exist_ok=True)
@@ -725,7 +795,7 @@ class Provisioner:
                 raise Problem(f"{model} was downloaded, and Ollama does not list it")
             if not self._tested(model, have):
                 try:
-                    look_at(base, model)
+                    job.orders = look_at(base, model)
                 except Orders:
                     try:
                         self._delete(model)
@@ -736,12 +806,10 @@ class Provisioner:
         else:
             if not self._tested(model, have):  # got with Ollama itself, or by an earlier hearth
                 try:
-                    look_at(base, model)
-                except Orders as e:
-                    if "orders" not in job.overrule:
-                        job.reason = "orders"
-                        raise
-                    job.orders = str(e)
+                    job.orders = may_use(base, model, "orders" in job.overrule)
+                except Orders:
+                    job.reason = "orders"
+                    raise
             changed = (f"The {model} that is here is not the build that was tested with hearth. Use it anyway, or remove "
                        "it and install it again.")
         want = catalog.digest_of(model)
@@ -779,7 +847,7 @@ class Provisioner:
         """Got if it is not here, checked, and given the roles."""
         info = self._get(base, model, job, offer.download if offer else sum(f["size"] for f in recipe.get("files", [])), recipe)
         if job.only_get:
-            job.message = f"{model} is here. To use it: hearth model use {model}" + (f"\n{note}" if note else "")
+            job.message = f"{model} is here. To use it: hearth model use {model}" + "".join(f"\n{n}" for n in (note, job.orders) if n)
             return
         self._embedding(base, job)
         if offer is None and reformat(base, model):
@@ -805,7 +873,7 @@ class Provisioner:
         if res.failed:
             job.message += " In use although " + "; ".join(res.failed) + "."
         if job.orders:
-            job.message += f" In use although: {job.orders}"
+            job.message += " " + job.orders
         if model != job.what:
             job.message += f" It is called {model}."
         if note:
@@ -843,7 +911,7 @@ class Provisioner:
                 pull(base, model, job)
             info = _named(_models(base), model) or {}
             if not self._tested(model, info):
-                look_at(base, model)
+                job.orders = look_at(base, model)
             if (want := catalog.digest_of(model)) and info.get("digest") != want:
                 raise Problem("what is published now is not what was tested with hearth. Update hearth")
             if "completion" in (about(base, model).get("capabilities") or []):
@@ -863,7 +931,8 @@ class Provisioner:
             raise
         self._delete(kept)
         _forget(have.get("digest", ""))
-        job.message = f"{model} is updated." + (f" {job.result['tokens_per_second']:.0f} tokens a second." if job.result else "")
+        job.message = f"{model} is updated." + (f" {job.result['tokens_per_second']:.0f} tokens a second." if job.result else "") \
+            + (" " + job.orders if job.orders else "")
 
     def _measure(self, job: Job, base: str, hw: hardware.Hardware, model: str, offer, info: dict):
         """(what the checks found, on the GPU?, its experts partly in memory?, reads images?)"""
@@ -1017,12 +1086,20 @@ def _measured_path() -> Path:
     return paths.home() / "measured.json"
 
 
-def _measured() -> dict:
+def _orders_path() -> Path:
+    return paths.home() / "orders.json"
+
+
+def _kept_in(p: Path) -> dict:
     try:
-        d = json.loads(_measured_path().read_text())
+        d = json.loads(p.read_text())
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _measured() -> dict:
+    return _kept_in(_measured_path())
 
 
 def _remember(digest: str, result: dict) -> None:
@@ -1036,7 +1113,10 @@ def _forget(digest: str) -> None:
 
 
 def _write_measured(data: dict) -> None:
-    p = _measured_path()
+    _write(_measured_path(), data)
+
+
+def _write(p: Path, data: dict) -> None:
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
