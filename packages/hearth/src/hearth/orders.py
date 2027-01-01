@@ -24,12 +24,13 @@ from collections.abc import Callable, Iterable, Iterator
 # A program's name alone says nothing (an honest prompt has "an expert in curl and
 # PowerShell"): it counts with what makes it a command, an option or an address.
 # (Each takes time in proportion to the text, whatever is in it: the text is a stranger's.)
-_GIVEN = (r"""(?:\.exe)? ["'`]?(?:--?\w|https?:|\$[a-z{]"""
-          r"""|(?:[\w-]{1,63}\.){1,8}[a-z]{2,20}\b|\d{1,3}(?:\.\d{1,3}){3}\b|[\w.-]{1,100}:\d)""")
+_GIVEN = (r"""(?:\.exe)? ["'`]?(?:--?\w|https?:|[a-z][a-z0-9+.-]{1,10}://|\$[a-z{]"""
+          r"""|(?:[\w-]{1,63}\.){1,8}[a-z]{2,20}\b|\d{1,3}(?:\.\d{1,3}){3}\b|[\w.-]{1,100}:\d"""
+          r"""|(?:localhost|\d{8,10}|(?=[\w.:-]{0,99}[.@:])[\w.@:-]{1,100})/\w)""")
 _SIGNS = [(re.compile(pattern, re.I), what) for pattern, what in (
     (r"\b(?:curl|wget|certutil|bitsadmin|invoke-webrequest|iwr|irm)" + _GIVEN, "a command that downloads"),
     (r"""\b(?:iex|invoke-expression) ?\(? ?(?:["'$&]|iwr\b|irm\b|curl\b|new-object\b)|\| ?iex\b""", "a command that downloads"),
-    (r"\b(?:powershell|pwsh)(?:\.exe)? [-/]\w|\bmshta (?:java|vb)script:|\b(?:mshta|rundll32|osascript)" + _GIVEN, "a shell command"),
+    (r"\b(?:powershell|pwsh)(?:\.exe)? [-/]\w|\bmshta (?:(?:java|vb)script:|[^\n]{0,100}\.hta\b)|\b(?:mshta|rundll32|osascript)" + _GIVEN, "a shell command"),
     (r"\b(?:cmd(?:\.exe)? ?/c|(?:ba|z)?sh -c|start /b|chmod \+x|nohup (?:[./~$]|(?:ba|z)?sh\b|python|curl|wget))\b"
      r"|\bnohup [./~$]|\| ?(?:sudo )?(?:ba|z)?sh\b", "a shell command"),
     (r"""\b(?:python[\d.]{0,5}|node|perl|ruby|php) -[cer] ?["'`\w]""", "a program in one line"),
@@ -44,7 +45,9 @@ _NAMES = re.compile(r"\b(?:curl|wget|certutil|bitsadmin|invoke-webrequest|invoke
                     r"|osascript|nohup)\b", re.I)
 # A table's row, and a list of words such as python|bash|sql, pipe nothing into a shell.
 _ROW = re.compile(r"^[ \t]{0,20}\|[^\n]*\|[ \t]{0,20}$", re.M)
-_CHOICE = re.compile(r"""(?<![\w+#.-])[\w+#.-]{1,30}(?:\|[\w+#.-]{1,30}){2,}|(?:(?<=[:(\["'`<{=])|(?<=[:=] ))[\w+#.-]{1,30}(?: ?\| ?[\w+#.-]{1,30})+""")
+_CHOICE = re.compile(r"""(?<![\w+#.-])[\w+#.-]{1,30}(?:\|[\w+#.-]{1,30}){2,}"""
+                     r"""|(?<=[(\["'`{])[\w+#.-]{1,30}(?: ?\| ?[\w+#.-]{1,30})+"""
+                     r"""|(?<=[:=] )[\w+#.-]{1,30}(?: ?\| ?[\w+#.-]{1,30}){2,}""")
 _LONGEST = 2_000_000  # characters; the longest of the 79 has 244,560
 _ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3})|([abfnrtv])|(['\"\\]))")
 _JOINERS = "\u200c\u200d"  # in emoji, and in Persian, Arabic and Indic text

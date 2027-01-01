@@ -1890,7 +1890,10 @@ def cmd_model_rollback(args: argparse.Namespace) -> int:
             try:
                 note = may_use(cfg.backends[backend].base_url, model)
             except Problem as e:
-                print(f"can't roll back: {e}\nTo use it all the same: hearth model use {model} --force", file=sys.stderr)
+                roles = "".join(f" --for {n}" for n, r in sorted(prev.items())
+                                if (r.backend, r.model) == (backend, model) and r != cfg.roles.get(n))
+                print(f"can't roll back: {e}\nTo use it all the same: hearth model use {model} --provider {backend}{roles} --force",
+                      file=sys.stderr)
                 return 1
             except (httpx.HTTPError, ValueError, KeyError) as e:
                 print(f"can't roll back: Ollama did not answer: {e}", file=sys.stderr)
