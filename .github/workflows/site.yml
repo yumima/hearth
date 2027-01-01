@@ -60,8 +60,10 @@ jobs:
             unique=$(sed -n 's/.*data-unique="\([0-9]*\)".*/\1/p' <<< "${page}")
           fi
           [ -n "${clones}" ] && [ -n "${unique}" ] || { echo "::error::no clone count"; exit 1; }
+          # What is new is written for one version: left out under another.
+          grep -qF "data-for=\"$v\"" site/index.html || sed -i '/data-for="/d' site/index.html
           css=$(sha256sum site/style.css | cut -c1-12)
-          sed -i "s/@CSS@/$css/; s/@VERSION@/$v/; s/@DATE@/$d/; s/@CLONES@/$clones/g; s/@UNIQUE@/$unique/g; s/@DOWNLOADS@/$n/g" site/index.html
+          sed -i "s/@CSS@/$css/; s/@VERSION@/$v/g; s/@DATE@/$d/; s/@CLONES@/$clones/g; s/@UNIQUE@/$unique/g; s/@DOWNLOADS@/$n/g" site/index.html
           ! grep -n "@[A-Z]*@" site/index.html
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
