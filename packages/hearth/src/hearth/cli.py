@@ -789,7 +789,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
 def cmd_model_use(args: argparse.Namespace) -> int:
     """Which model answers for what. A model of this computer, for the chat: as it
     is installed, measured and checked. Anything else is as it is said."""
-    from .provision import CHAT_ROLES
+    from . import source
+    from .provision import CHAT_ROLES, UNSEEN, may_use
 
     cfg = cfgmod.load()
     ollama = next((n for n, b in cfg.backends.items() if b.type == "ollama"), "ollama")
@@ -800,14 +801,12 @@ def cmd_model_use(args: argparse.Namespace) -> int:
     if args.context is not None and args.context < 0:
         print("--context must be >= 0", file=sys.stderr)
         return 2
-    model, measured = args.model, not args.roles and args.context is None
+    model, measured, names = args.model, not args.roles and args.context is None, None
     if provider == ollama:  # one that is here, by its name, its short one or its address; never a download
         import difflib
 
-        from . import source
         from .provision import same_model
 
-        names = None
         try:
             if _ensure_ollama(cfg) is not None:
                 names = _names_here(cfg.backends[ollama].base_url)
@@ -830,11 +829,9 @@ def cmd_model_use(args: argparse.Namespace) -> int:
     if measured and provider == ollama:
         return _run_job("model", model, args.force)
     if cfg.backends[provider].type == "ollama":
-        from .provision import may_use
-
         try:
-            note = may_use(cfg.backends[provider].base_url, model, args.force) if names is not None or provider != ollama else \
-                "Ollama does not answer: its chat template could not be looked at."
+            note = UNSEEN if provider == ollama and names is None else \
+                may_use(cfg.backends[provider].base_url, model, args.force)
         except source.Problem as e:
             print(e, file=sys.stderr)
             return 1
@@ -1886,6 +1883,20 @@ def cmd_model_rollback(args: argparse.Namespace) -> int:
     if prev == cfg.roles:
         print("the roles are already as they were before the last change")
         return 0
+    from .provision import Problem, may_use
+
+    for backend, model in sorted({(r.backend, r.model) for n, r in prev.items() if r != cfg.roles.get(n)}):
+        if cfg.backends[backend].type == "ollama":  # (it may have come before hearth looked, or have changed since)
+            try:
+                note = may_use(cfg.backends[backend].base_url, model)
+            except Problem as e:
+                print(f"can't roll back: {e}\nTo use it all the same: hearth model use {model} --force", file=sys.stderr)
+                return 1
+            except (httpx.HTTPError, ValueError, KeyError) as e:
+                print(f"can't roll back: Ollama did not answer: {e}", file=sys.stderr)
+                return 1
+            if note:
+                print(f"{model}: {note}", file=sys.stderr)
     cfgmod.remember_roles(cfg)  # what they are now: a second rollback comes back here
     for role in sorted(set(cfg.roles) | set(prev)):
         old, new = cfg.roles.get(role), prev.get(role)

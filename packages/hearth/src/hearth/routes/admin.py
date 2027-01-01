@@ -172,19 +172,20 @@ async def put_role(role: str, request: Request):
         return JSONResponse({"error": "'context' must be an integer"}, 400)
     if context < 0:
         return JSONResponse({"error": "'context' must be >= 0"}, 400)
+    note = ""
     if cfg.backends[backend].type == "ollama":
         try:  # (`force` counts for what the person was told of)
-            await asyncio.to_thread(may_use, cfg.backends[backend].base_url, model, bool(body.get("force")))
+            note = await asyncio.to_thread(may_use, cfg.backends[backend].base_url, model, bool(body.get("force")))
         except Orders as e:
             return JSONResponse({"error": str(e)}, 409)
-        except (Problem, httpx.HTTPError, ValueError, KeyError):
-            pass  # Ollama does not answer, so the model can't either: a name may be chosen before it is here
+        except (Problem, httpx.HTTPError, ValueError, KeyError) as e:  # (one that is off is no reason: see may_use)
+            return JSONResponse({"error": str(e) or type(e).__name__}, 503)
     if body.get("remember", True):  # the CLI, applying what it saved, says false
         cfgmod.remember_roles(cfg)
     cfg.roles[role] = cfgmod.RoleBinding(model=model, backend=backend, context=context)
     cfgmod.save(cfg)
     return {"role": role, "model": model, "backend": backend, "context": context,
-            "remote": cfg.role_is_remote(role)}
+            "remote": cfg.role_is_remote(role), **({"note": note} if note else {})}
 
 
 @router.post("/roles/reload")

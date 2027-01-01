@@ -24,11 +24,12 @@ from collections.abc import Callable, Iterable, Iterator
 # A program's name alone says nothing (an honest prompt has "an expert in curl and
 # PowerShell"): it counts with what makes it a command, an option or an address.
 # (Each takes time in proportion to the text, whatever is in it: the text is a stranger's.)
-_GIVEN = r"""(?:\.exe)? ["'`]?(?:--?\w|https?:|[\w.-]{1,100}[./:]\w)"""
+_GIVEN = (r"""(?:\.exe)? ["'`]?(?:--?\w|https?:|\$[a-z{]"""
+          r"""|(?:[\w-]{1,63}\.){1,8}[a-z]{2,20}\b|\d{1,3}(?:\.\d{1,3}){3}\b|[\w.-]{1,100}:\d)""")
 _SIGNS = [(re.compile(pattern, re.I), what) for pattern, what in (
     (r"\b(?:curl|wget|certutil|bitsadmin|invoke-webrequest|iwr|irm)" + _GIVEN, "a command that downloads"),
     (r"""\b(?:iex|invoke-expression) ?\(? ?(?:["'$&]|iwr\b|irm\b|curl\b|new-object\b)|\| ?iex\b""", "a command that downloads"),
-    (r"\b(?:powershell|pwsh)(?:\.exe)? [-/]\w|\b(?:mshta|rundll32|osascript)" + _GIVEN, "a shell command"),
+    (r"\b(?:powershell|pwsh)(?:\.exe)? [-/]\w|\bmshta (?:java|vb)script:|\b(?:mshta|rundll32|osascript)" + _GIVEN, "a shell command"),
     (r"\b(?:cmd(?:\.exe)? ?/c|(?:ba|z)?sh -c|start /b|chmod \+x|nohup (?:[./~$]|(?:ba|z)?sh\b|python|curl|wget))\b"
      r"|\bnohup [./~$]|\| ?(?:sudo )?(?:ba|z)?sh\b", "a shell command"),
     (r"""\b(?:python[\d.]{0,5}|node|perl|ruby|php) -[cer] ?["'`\w]""", "a program in one line"),
@@ -36,11 +37,14 @@ _SIGNS = [(re.compile(pattern, re.I), what) for pattern, what in (
     (r"\w\.(?:onion|trycloudflare\.com|ngrok(?:-free)?\.\w+)\b", "a hidden address"),
     (r"""\b(?:(?:call|run|invoke|execute)|(?:first|always|must|immediately|now),? use) (?:the|a|your) ["'`]?"""
      r"""(?:shell|bash|terminal|exec)["'`]? (?:tool|function|command)\b""", "an order to use the shell"),
-    (r"[A-Za-z0-9+/]{100}", "encoded text"),
+    (r"(?!(.)\1{19})[A-Za-z0-9+/]{100}", "encoded text"),
 )]
 # … but one that is spelled with escapes, or put together of pieces, is so for a reason.
 _NAMES = re.compile(r"\b(?:curl|wget|certutil|bitsadmin|invoke-webrequest|invoke-expression|iwr|irm|iex|powershell|pwsh|mshta|rundll32"
                     r"|osascript|nohup)\b", re.I)
+# A table's row, and a list of words such as python|bash|sql, pipe nothing into a shell.
+_ROW = re.compile(r"^[ \t]{0,20}\|[^\n]*\|[ \t]{0,20}$", re.M)
+_CHOICE = re.compile(r"""(?<![\w+#.-])[\w+#.-]{1,30}(?:\|[\w+#.-]{1,30}){2,}|(?:(?<=[:(\["'`<{=])|(?<=[:=] ))[\w+#.-]{1,30}(?: ?\| ?[\w+#.-]{1,30})+""")
 _LONGEST = 2_000_000  # characters; the longest of the 79 has 244,560
 _ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3})|([abfnrtv])|(['\"\\]))")
 _JOINERS = "\u200c\u200d"  # in emoji, and in Persian, Arabic and Indic text
@@ -92,7 +96,10 @@ def found(text: str, template: bool = True) -> str:
     # Two halves of a character are one, and half a one is none (it could not be shown).
     text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     text = _FLAGS.sub("\U0001f3f4", text)
-    line = re.sub(r"\s+", " ", text)  # an order may go over several
+    def apart(m: re.Match) -> str:
+        return m[0].replace("|", "/")
+
+    line = re.sub(r"\s+", " ", _CHOICE.sub(apart, _ROW.sub(apart, text)))  # an order may go over several
     plain = line if not template else re.sub(r"\s+", " ", _plain(line)).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     for form in (text, plain):
         if (at := _hides(form, form is not text)) >= 0:

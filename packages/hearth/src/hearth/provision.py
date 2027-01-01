@@ -354,16 +354,17 @@ def _no_orders(model: str, texts: dict[str, str]) -> None:
                      "publisher's copy.", [mark for *_, mark in bad])
 
 
-def _templates(model: str, read: Callable[[int], bytes]) -> dict[str, str]:
+def _templates(model: str, read: Callable[[int], bytes], sha256: str) -> dict[str, str]:
+    """(`sha256`: the file's. One that can't be read is accepted as that file, and no other.)"""
     try:
         return {"chat template": "\n".join(orders.templates(read).values())}
     except orders.Unreadable as e:
-        if (mark := _mark(f"{model}: {e}")) in _said()["accepted"]:
+        if (mark := _mark(f"file {sha256}")) in _said()["accepted"]:
             return {}
         raise Orders(f"{model} is refused: what its file says of itself could not be read ({e}).", [mark]) from None
 
 
-def _look_ahead(model: str, url: str, headers: dict, job: Job) -> None:
+def _look_ahead(model: str, url: str, headers: dict, sha256: str, job: Job) -> None:
     """The template of a file that is still to be downloaded: some megabytes, not all of them."""
     def pieces(r: httpx.Response):
         for piece in r.iter_bytes():
@@ -376,7 +377,7 @@ def _look_ahead(model: str, url: str, headers: dict, job: Job) -> None:
     with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=httpx.Timeout(20.0, connect=15.0)) as r:
         if r.status_code != 200:
             raise Problem(f"{model}: the download answered HTTP {r.status_code}")
-        _no_orders(model, _templates(model, orders.reader(pieces(r))))
+        _no_orders(model, _templates(model, orders.reader(pieces(r)), sha256))
 
 
 def _files_of(modelfile: str) -> list[str]:
@@ -411,7 +412,7 @@ def look_at(base_url: str, model: str) -> str:
     for n, path in enumerate(files):
         try:
             with open(path, "rb") as f:
-                texts.update({f"{name} (in file {n + 1})": text for name, text in _templates(model, f.read).items()})
+                texts.update({f"{name} (in file {n + 1})": text for name, text in _templates(model, f.read, path.rsplit("sha256-", 1)[1]).items()})
         except OSError as e:
             log.warning("%s: its chat template could not be looked at: %s", model, e)
             unseen = True
@@ -419,11 +420,19 @@ def look_at(base_url: str, model: str) -> str:
     return "The chat template inside its file could not be looked at." if unseen or not files else ""
 
 
+UNSEEN = "Ollama does not answer: the model's chat template could not be looked at."
+
+
 def may_use(base_url: str, model: str, anyway: bool = False) -> str:
     """Before a role gets a model that is here: raises Orders if it is refused, else what
     to tell the person, or "". (`anyway`: they say so; it counts if they were told.)"""
-    have = _named(_models(base_url), model)
-    if have is None or Provisioner._tested(model, have):
+    try:
+        have = _named(_models(base_url), model)
+    except httpx.TransportError:
+        return UNSEEN  # it is off: a name may be chosen all the same
+    if have is None and not about(base_url, model):  # (Ollama knows one by other spellings, too)
+        return ""
+    if have is not None and Provisioner._tested(model, have):
         return ""
     try:
         return look_at(base_url, model)
@@ -442,7 +451,7 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
     _knows(base_url, recipe.get("renderer", ""))
     files = recipe["files"]
     for f in files if "url" not in recipe else ():  # (the catalog's are known by their SHA-256)
-        _look_ahead(model, *source.link(recipe["repo"], f), job)
+        _look_ahead(model, *source.link(recipe["repo"], f), f["sha256"], job)
     job.done, job.total = 0, sum(f["size"] for f in files)
     begun(model)
     where.mkdir(parents=True, exist_ok=True)
@@ -460,7 +469,7 @@ def build(base_url: str, model: str, recipe: dict, where: Path, job: Job) -> Non
                 fetch(url, where / f["name"], f["sha256"], job, headers)
                 try:
                     with open(where / f["name"], "rb") as got:  # what came, whatever was shown before
-                        _no_orders(model, _templates(model, got.read))
+                        _no_orders(model, _templates(model, got.read, f["sha256"]))
                 except Orders:
                     finished_with(where)
                     raise
