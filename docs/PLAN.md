@@ -185,3 +185,4 @@ As listed in DESIGN.md ("The realigned roadmap"), in order 2.1 → 2.16, 3.1 →
 | R.16 | The website serves the install scripts exactly as released: they install, and count nothing (the step in `site.yml` that added the count is gone) | done |
 | R.17 | 0.5.10: the expert cache for Qwen4-35B-A3B (M0.12), with Ollama 0.40.24 or newer; the bundled 0.40.21 (5.7) has no such setting and runs as before. Nine suites at or above baseline with it on; refusals and hardware suites not run. Measured on one computer, Linux with an RTX 5070 Ti Laptop | done |
 | R.18 | 0.5.11: comes with Ollama 0.40.26 (5.7), so the expert cache is on for the standard Qwen4-35B-A3B without a further step. Refusals and hardware suites not run | done |
+| R.19 | 0.5.12: a model whose chat template or system prompt has orders in it is refused, whichever way it gets a role. Nothing of how models are run has changed, so the suites were not run again | done |
