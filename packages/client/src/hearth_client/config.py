@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-# hearth's OpenAI-compatible gateway on loopback (see github.com/yumima/hearth).
+# hearth's OpenAI-compatible gateway on loopback (see github.com/hanlexon/hearth).
 DEFAULT_HEARTH_URL = "http://127.0.0.1:11435/v1"
 
 log = logging.getLogger("hearth_client.config")

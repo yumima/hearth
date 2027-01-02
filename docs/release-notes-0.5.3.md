@@ -1,6 +1,6 @@
 # hearth 0.5.3
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
 
 - **Install a model from a URL.** `hearth model install https://huggingface.co/OWNER/MODEL` installs a Hugging Face repository's GGUF files. So does the address of any git host that keeps them in Git LFS (this needs `git`). hearth takes the largest file, up to Q4_K_M, that fits your computer; add `:Q5_K_M` to the address for another, or give a file's own address. The file is fetched at one commit, compared with its published SHA-256, and checked like any other model before it is used. The setup page's box for other models takes an address, too.
   - An image reader comes along where there is room for it; `--vision` insists on it, as a model of its own (`…-vision`).

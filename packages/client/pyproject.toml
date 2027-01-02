@@ -5,7 +5,7 @@ description = "Hearth's chat window: MCP-native, for the local hearth engine (or
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
-authors = [{ name = "yumima" }]
+authors = [{ name = "hanlexon" }]
 keywords = ["mcp", "chat", "llm", "ai", "desktop", "local-first", "hearth", "openai"]
 dependencies = [
     "fastapi>=0.115",

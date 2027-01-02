@@ -1,6 +1,6 @@
 # hearth 0.5.2
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
 
 - **Nemotron Cascade 3 30B-A3B can be chosen.** NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B (OpenMDW-1.1 licence) is now on the setup page's list, under "Other models". It is also available as `hearth model install nemotron-cascade-3:30b-a3b`. hearth builds it from mradermacher's Q4_K_M at a pinned commit and checks the download. It is offered, never recommended. On an RTX 5070 Ti Laptop with 32 GB of RAM it decoded at 32 tokens a second, against Qwen4-uncensored's 36. It reads text only. On hearth's eval suites it scored far below Qwen4:
 

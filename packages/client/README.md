@@ -2,7 +2,7 @@
 
 **Hearth's chat window — MCP-native, for the local hearth engine.**
 
-Hearth is a clickable chat app for the **local [hearth](https://github.com/yumima/hearth)
+Hearth is a clickable chat app for the **local [hearth](https://github.com/hanlexon/hearth)
 engine** on loopback (or another OpenAI-compatible server you run yourself). It
 hosts **MCP servers** so the model can use *your* tools — files, search,
 databases, your own services — with **you** deciding which tools. Nothing is
@@ -25,8 +25,8 @@ for downloads.
   MCP servers + system prompt.
 
 ## Quick start
-It is part of [hearth](https://github.com/yumima/hearth) and comes with its
-installer: https://yumima.github.io/hearth/. From a source checkout of it:
+It is part of [hearth](https://github.com/hanlexon/hearth) and comes with its
+installer: https://hanlexon.github.io/hearth/. From a source checkout of it:
 
 ```bash
 hearth client install       # builds it and adds it to the app menu

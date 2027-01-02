@@ -1,7 +1,7 @@
 # hearth 0.4.1
 
 A fix release for the chat window, its voice conversation and the coding agent.
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
 
 ## The chat window opens, and says why when it can't
 - A click on the desktop icon always answers. When the window can't start (its port taken by another program, a server that won't start), you're told why within seconds, naming the program in the way, not after 45 s of nothing.

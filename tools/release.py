@@ -113,7 +113,7 @@ def main() -> None:
         EXTRAS.update({k: [] for k in EXTRAS})
     out, v = args.out.resolve(), version()
     out.mkdir(parents=True, exist_ok=True)
-    base = args.base_url or f"https://github.com/yumima/hearth/releases/download/v{v}/"
+    base = args.base_url or f"https://github.com/hanlexon/hearth/releases/download/v{v}/"
     sh("uv", "lock", "--check")
     files = {}
     for name, package in PACKAGES.items():

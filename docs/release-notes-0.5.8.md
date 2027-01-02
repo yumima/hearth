@@ -1,6 +1,6 @@
 # hearth 0.5.8
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
 
 - **`/model` lists the models to choose from**, in `hearth`, `hearth chat` and the window: every role and model, the one in use marked; ↑ and ↓ move, Enter switches, Esc leaves it as it is. `/model NAME` still switches at once. In the window's Code mode it now changes the agent's model.
 - **The terminal's line is hearth's own** on Linux and macOS: typing `/` shows the commands under the line, `@` the files (↑ ↓, Tab completes, Enter takes it); Shift+Tab goes to the next mode; Ctrl-R searches what you typed before; a long paste is shown as `[Pasted text #1 +40 lines]` and sent whole. What you typed before 0.5.8 is still there with ↑. `HEARTH_PLAIN_INPUT=1` brings back the line from before; Windows and pipes have it as it was.

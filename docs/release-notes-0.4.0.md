@@ -1,4 +1,4 @@
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth rollback` goes back).
 
 ## The coding agent (`hearth`, `hearth code`, `hearth -p`)
 - **Long sessions**: summarised before they outgrow the model's window (`/compact` by hand); progress kept in `~/.hearth/agent/progress`.

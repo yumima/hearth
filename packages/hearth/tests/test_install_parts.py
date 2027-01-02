@@ -39,8 +39,8 @@ def _github(monkeypatch, body=None):
 
 def test_a_releases_files_are_beside_its_manifest_wherever_that_was_served_from(monkeypatch):
     raw = _github(monkeypatch)
-    tag = "https://github.com/yumima/hearth/releases/download/v1.2.3/"
-    for url in (tag + "manifest.json", "https://github.com/yumima/hearth/releases/latest/download/manifest.json", ""):
+    tag = "https://github.com/hanlexon/hearth/releases/download/v1.2.3/"
+    for url in (tag + "manifest.json", "https://github.com/hanlexon/hearth/releases/latest/download/manifest.json", ""):
         rel = install.release(url)
         assert rel.file("client-wheel") == (tag + "hearth_client-1.2.3.whl", "ab"), url
     assert install.release("", hashlib.sha256(raw).hexdigest()).version == "1.2.3"
@@ -51,7 +51,7 @@ def test_a_release_that_is_not_to_be_used(monkeypatch):
     with pytest.raises(Problem, match="not the one"):
         install.release("", "0" * 64)
     with pytest.raises(Problem, match="HTTPS"):
-        install.release("http://github.com/yumima/hearth/releases/download/v1/manifest.json")
+        install.release("http://github.com/hanlexon/hearth/releases/download/v1/manifest.json")
     _github(monkeypatch, {**MANIFEST, "schema": 2})
     with pytest.raises(Problem, match="newer installer"):
         install.release("")

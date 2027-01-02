@@ -68,7 +68,7 @@ def test_one_name():
         if skip & set(rel.parts) or any(x.endswith(".egg-info") or x.startswith(".venv") for x in rel.parts) or not p.is_file() or p.suffix not in text:
             continue
         for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            if was in line.lower() and "](https://github.com/yumima/hearth/commit/" not in line:  # (README's list of commits)
+            if was in line.lower() and "](https://github.com/hanlexon/hearth/commit/" not in line:  # (README's list of commits)
                 found.append(f"{rel}:{n}")
     assert found == []
 
@@ -87,5 +87,5 @@ def test_the_release_notes_start_with_the_line_for_the_website(tmp_path):
         with pytest.raises(SystemExit):
             tool.notes("9.9.9", tmp_path)
     file.write_text("# hearth 9.9.9\n\nNew: faster.\n\nSee [before](release-notes-9.9.8.md), [site](https://a.b/).\n", encoding="utf-8")
-    assert tool.notes("9.9.9", tmp_path) == ("New: faster.\n\nSee [before](https://github.com/yumima/hearth/blob/main/docs/release-notes-9.9.8.md), "
+    assert tool.notes("9.9.9", tmp_path) == ("New: faster.\n\nSee [before](https://github.com/hanlexon/hearth/blob/main/docs/release-notes-9.9.8.md), "
                                              "[site](https://a.b/).\n")

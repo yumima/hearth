@@ -2,7 +2,7 @@
 
 New: comes with Ollama 0.40.26, which makes Qwen4-35B-A3B faster.
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
 
 - **hearth now comes with Ollama 0.40.26**, so the faster Qwen4-35B-A3B of [0.5.10](release-notes-0.5.10.md) needs no `hearth update ollama` first: 67-84 tokens a second instead of 43-48 on a 12 GB RTX 5070 Ti laptop. `hearth update` downloads it (1.8 GB on Linux and Windows, 1.1 or 0.3 GB more with an AMD card, 0.2 GB on a Mac).
 - **GTX 10 cards**: Ollama 0.40.23 to 0.40.25 crashed some models there. 0.40.26 has llama.cpp's fix.

@@ -27,7 +27,7 @@ def notes(version: str, root: Path = ROOT) -> str:
     line = text.split("\n", 1)[0].strip()
     if not re.fullmatch(r"New: \S.*", line) or len(line) > LONGEST:
         raise SystemExit(f'::error::under its title, {name} must start with "New: " and one sentence, {LONGEST} characters at most')
-    return re.sub(r"\]\((?!https?:|#|/)", "](https://github.com/yumima/hearth/blob/main/docs/", text) + "\n"
+    return re.sub(r"\]\((?!https?:|#|/)", "](https://github.com/hanlexon/hearth/blob/main/docs/", text) + "\n"
 
 
 if __name__ == "__main__":

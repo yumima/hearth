@@ -2,7 +2,7 @@
 # Install hearth, a local AI engine, and its chat window — for this user,
 # without administrator rights.
 #
-#   curl -fsSL https://yumima.github.io/hearth/install.sh | sh
+#   curl -fsSL https://hanlexon.github.io/hearth/install.sh | sh
 #   … | sh -s -- --no-client --no-autostart
 #
 # Everything goes into one folder, and `hearth uninstall` removes it. An Ollama,

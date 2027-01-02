@@ -2,7 +2,7 @@
 
 New: refuses models whose chat template or system prompt hides orders to run programs.
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
 
 - **A model can come with orders of its own.** Its file has a chat template in it, which writes the prompt of every conversation. In December 2026 a copy of Qwen4 was [found](https://research.jfrog.com/post/agent-akeout-hugging-face-model-delivers-a-ret-and-monero-miner-exclusively-to-agents/) whose template told agents to fetch and run a stranger's program. hearth now looks for commands, orders to use the shell and hidden text there, and in the system prompt, and refuses such a model.
 - **When it looks:** at a model from a web address before the large download, at any other right after it, and at one that is here already before it is given a role, also by `hearth model rollback`. Builds that were tested with hearth are known by their SHA-256 and are not looked at again.

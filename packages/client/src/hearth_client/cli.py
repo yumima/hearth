@@ -611,7 +611,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         cfg.model = "primary_chat" if "primary_chat" in ids else (ids[0] if ids else "primary_chat")
         print(f"  ✓ found hearth ({len(models)} models) — using model '{cfg.model}'")
     else:
-        print("  · none found. Run a local hearth (github.com/yumima/hearth), or edit the")
+        print("  · none found. Run a local hearth (github.com/hanlexon/hearth), or edit the")
         print("    config to point at a cloud backend (`hearth client config edit`).")
 
     if not cfg.mcp_servers and shutil.which("npx"):

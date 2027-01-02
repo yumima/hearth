@@ -1,6 +1,6 @@
 # hearth 0.5.9
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
 
 - **hearth reports nothing.** `hearth update` and the install scripts no longer count themselves.
 

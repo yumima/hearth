@@ -12,13 +12,13 @@ macOS.
 Linux (x86-64) and macOS (Apple Silicon):
 
 ```bash
-curl -fsSL https://yumima.github.io/hearth/install.sh | sh
+curl -fsSL https://hanlexon.github.io/hearth/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://yumima.github.io/hearth/install.ps1 | iex
+irm https://hanlexon.github.io/hearth/install.ps1 | iex
 ```
 
 For one user, without administrator rights, into one folder. An Ollama, Python or
@@ -224,7 +224,7 @@ and `hearth -p` have no browser.
 
 This repository is all of it: `packages/hearth` (the engine and the command) and
 `packages/client` (the [chat window](packages/client/README.md)). Two programs,
-installed together, that speak over HTTP. [finterm](https://github.com/yumima/finterm) is one of hearth's
+installed together, that speak over HTTP. [finterm](https://github.com/hanlexon/finterm) is one of hearth's
 users; hearth knows nothing of finance. To help: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 With [uv](https://docs.astral.sh/uv):

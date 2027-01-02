@@ -1,6 +1,6 @@
 name: site
 
-# https://yumima.github.io/hearth/ : site/, and the latest release's install scripts.
+# https://hanlexon.github.io/hearth/ : site/, and the latest release's install scripts.
 # Only main may deploy it, and a release runs from its tag: that starts a run on main.
 on:
   release:
@@ -48,14 +48,14 @@ jobs:
           d=$(date -u -d "$(jq -r .publishedAt release.json)" '+%-d %B %Y')
           n=$(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq '.[].assets[] | select(.name | test("^hearth-.*[.]whl$")) | .download_count' | jq -s 'add // 0')
           # All clones and the daily unique cloners added up: the record
-          # yumima/site keeps (GitHub gives 14 days, to the owner only), else what
+          # hanlexon/site keeps (GitHub gives 14 days, to the owner only), else what
           # the served page shows.
-          if curl -fsS --retry 3 https://yumima.github.io/hearth-clones.json -o counts.json &&
+          if curl -fsS --retry 3 https://hanlexon.github.io/hearth-clones.json -o counts.json &&
              jq -e '(.clones | numbers) and (.unique | numbers)' counts.json > /dev/null; then
             clones=$(jq .clones counts.json) unique=$(jq .unique counts.json)
           else
             echo "::warning::no /hearth-clones.json; the served page's clones are kept"
-            page=$(curl -fsS --retry 3 https://yumima.github.io/hearth/)
+            page=$(curl -fsS --retry 3 https://hanlexon.github.io/hearth/)
             clones=$(sed -n 's/.*data-clones="\([0-9]*\)".*/\1/p' <<< "${page}")
             unique=$(sed -n 's/.*data-unique="\([0-9]*\)".*/\1/p' <<< "${page}")
           fi

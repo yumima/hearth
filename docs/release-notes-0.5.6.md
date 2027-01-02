@@ -1,6 +1,6 @@
 # hearth 0.5.6
 
-Install: see https://yumima.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
+Install: see https://hanlexon.github.io/hearth/ — or `hearth update` (`hearth update --rollback` goes back).
 
 - **`hearth update ollama`** gets the newest Ollama, for a model that needs it. It is put beside the one hearth came with, checked against its published SHA-256, and kept only if your chat model answers with it. `--rollback` goes back, `--check` only looks. hearth itself still comes with Ollama 0.40.21: from 0.40.23 to 0.40.25, some models crash on GTX 10-series cards, so stay with 0.40.21 on those.
 - **`hearth model update`** gets the newer build of a model, or of all of them. One that fails hearth's checks is not kept: the one you had comes back.

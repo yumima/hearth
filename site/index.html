@@ -8,8 +8,8 @@
 <meta property="og:title" content="hearth: AI models fitted to your own GPU">
 <meta property="og:description" content="Open-weight models on your own computer: chat, coding agent, voice and an OpenAI-compatible API. Free, no signup. Linux, Windows, macOS.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://yumima.github.io/hearth/">
-<meta property="og:image" content="https://yumima.github.io/hearth/preview.png">
+<meta property="og:url" content="https://hanlexon.github.io/hearth/">
+<meta property="og:image" content="https://hanlexon.github.io/hearth/preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="The setup page of hearth, with the chat models that suit the computer">
@@ -19,13 +19,13 @@
 </head>
 <body>
 <header class="top">
-  <nav class="projects" aria-label="Projects"><a href="/">yumima</a><a href="/finterm/">finterm</a><span aria-current="page">hearth</span><a href="/velorbit/">velorbit</a></nav>
+  <nav class="projects" aria-label="Projects"><a href="/">hanlexon</a><a href="/finterm/">finterm</a><span aria-current="page">hearth</span><a href="/velorbit/">velorbit</a></nav>
   <span class="brand">hearth</span>
   <nav class="links" aria-label="This page">
     <a href="#setup">Setup</a>
     <a href="#models">Models</a>
     <a href="#api">API</a>
-    <a href="https://github.com/yumima/hearth">GitHub</a>
+    <a href="https://github.com/hanlexon/hearth">GitHub</a>
     <a class="cta" href="#install">Install</a>
   </nav>
 </header>
@@ -33,16 +33,16 @@
   <h1>Local AI engine, uncensored</h1>
   <p class="lead">Open-weight models on Ollama — uncensored by default, or standard if you choose — fitted to local hardware (GPU, VRAM, RAM), with an OpenAI-compatible API for chat, coding, voice, agents and MCP tools. Free to use, no signup. Linux, Windows, macOS.</p>
 
-  <p class="dim">Version @VERSION@ · @DATE@ · <a href="https://github.com/yumima/hearth/releases/tag/v@VERSION@">release notes</a> · Clones (total: <span id="clones">@CLONES@</span>, unique: <span id="clones-unique">@UNIQUE@</span>), Downloads (total: <span id="count" data-project="hearth" data-clones="@CLONES@" data-unique="@UNIQUE@" data-built="@DOWNLOADS@">@DOWNLOADS@</span>)</p>
+  <p class="dim">Version @VERSION@ · @DATE@ · <a href="https://github.com/hanlexon/hearth/releases/tag/v@VERSION@">release notes</a> · Clones (total: <span id="clones">@CLONES@</span>, unique: <span id="clones-unique">@UNIQUE@</span>), Downloads (total: <span id="count" data-project="hearth" data-clones="@CLONES@" data-unique="@UNIQUE@" data-built="@DOWNLOADS@">@DOWNLOADS@</span>)</p>
   <p class="dim">@NEWS@</p>
   <!-- The counts as of the build; /page.js keeps them the landing page's. -->
 
   <section aria-labelledby="install">
     <h2 id="install">Install / Update / Uninstall</h2>
     <p>Install on Linux (x86-64), macOS (Apple Silicon):</p>
-    <div class="cmd"><code tabindex="0" data-prompt="$">curl -fsSL https://yumima.github.io/hearth/install.sh | sh</code><button type="button" class="cmd-copy" hidden aria-label="Copy the command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
+    <div class="cmd"><code tabindex="0" data-prompt="$">curl -fsSL https://hanlexon.github.io/hearth/install.sh | sh</code><button type="button" class="cmd-copy" hidden aria-label="Copy the command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
     <p>Install on Windows (PowerShell):</p>
-    <div class="cmd"><code tabindex="0" data-prompt="PS&gt;">irm https://yumima.github.io/hearth/install.ps1 | iex</code><button type="button" class="cmd-copy" hidden aria-label="Copy the command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
+    <div class="cmd"><code tabindex="0" data-prompt="PS&gt;">irm https://hanlexon.github.io/hearth/install.ps1 | iex</code><button type="button" class="cmd-copy" hidden aria-label="Copy the command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
     <p class="dim">Per-user, single folder, no administrator rights. Existing Ollama, Python and hearth installations are not modified. Disk: engine about 3.5&nbsp;GB, model 3–37&nbsp;GB. <a href="install.sh">Install script</a>.</p>
     <p>Update:</p>
     <div class="cmd"><code tabindex="0" data-prompt="$">hearth update</code><button type="button" class="cmd-copy" hidden aria-label="Copy the update command" title="Copy"><svg class="i-copy" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg><svg class="i-done" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"/></svg><span class="cmd-said" aria-live="polite"></span></button></div>
@@ -98,7 +98,7 @@
       </tbody>
     </table>
     <p class="dim">Tested on NVIDIA under Linux. AMD, Windows with a GPU, and macOS are experimental.</p>
-    <p><a href="https://github.com/yumima/hearth">Source</a> · <a href="https://github.com/yumima/hearth/releases">Releases</a> · <a href="https://github.com/yumima/hearth/blob/main/THIRD_PARTY.md">Third-party components and licences</a> · Apache-2.0</p>
+    <p><a href="https://github.com/hanlexon/hearth">Source</a> · <a href="https://github.com/hanlexon/hearth/releases">Releases</a> · <a href="https://github.com/hanlexon/hearth/blob/main/THIRD_PARTY.md">Third-party components and licences</a> · Apache-2.0</p>
   </section>
 </main>
 <script>

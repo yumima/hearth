@@ -63,7 +63,7 @@ _WIKI_API = "https://en.wikipedia.org/w/api.php"
 # string ("hearth-search/0.1") and a browser string. What it accepts is a
 # descriptive name plus a contact URL, so this identifies the project rather
 # than impersonating a browser like the other providers require.
-_WIKI_UA = "hearth/0.1 (local AI engine; https://github.com/yumima/hearth)"
+_WIKI_UA = "hearth/0.1 (local AI engine; https://github.com/hanlexon/hearth)"
 
 _MAX_REDIRECTS = 5
 _SKIP_TAGS = {"script", "style", "noscript", "template", "svg", "head",

@@ -43,7 +43,7 @@ from . import config as cfgmod
 from .paths import version_tuple
 from .provision import Problem, fetch
 
-RELEASES = "https://github.com/yumima/hearth/releases"
+RELEASES = "https://github.com/hanlexon/hearth/releases"
 MARKER = ".hearth-install"
 OLLAMA_PORT = 11436  # its own, beside an Ollama the person may have on 11434
 _WIN = sys.platform == "win32"
